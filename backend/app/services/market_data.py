@@ -106,7 +106,7 @@ class MarketDataService:
 
     def __init__(self, rule_engine: RuleEngine) -> None:
         self.rule_engine = rule_engine
-        self.scenario: str = "launch_window"  # launch_window | climax_p0_veto | ebb_nuclear | data_missing | live_feed
+        self.scenario: str = "live_feed"  # live_feed | launch_window | climax_p0_veto | ebb_nuclear | data_missing
         self.em_breaker = UpstreamCircuitBreaker(fail_threshold=3, open_seconds=60.0)
         self.orderbook_tracker = OrderbookStateTracker()
         self._tick_counter: int = 0
@@ -118,6 +118,7 @@ class MarketDataService:
         self._kline_cache: TTLCache[str, dict[str, Any]] = TTLCache(maxsize=128, ttl=120)
         self._intraday_cache: TTLCache[str, dict[str, Any]] = TTLCache(maxsize=128, ttl=20)
         self.latest_snapshot: MarketOverviewSnapshot = self._build_scenario_snapshot("launch_window")
+        self.latest_snapshot.scenario = "live_feed"
 
     def _get_freshness_tag(self, snap_date_str: Optional[str] = None) -> str:
         now = datetime.now()

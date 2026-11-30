@@ -140,7 +140,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </label>
               <select
                 id="scenario-select"
-                value={overview?.scenario || "launch_window"}
+                value={overview?.scenario || "live_feed"}
                 disabled={switching}
                 onChange={(e) => handleScenarioChange(e.target.value)}
                 className="max-w-[144px] sm:max-w-none truncate text-[11px] sm:text-xs bg-slate-50 hover:bg-slate-100 border border-slate-200/90 rounded-xl px-2 sm:px-2.5 py-1.5 text-slate-700 font-semibold focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-500 cursor-pointer transition-colors"

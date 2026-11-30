@@ -161,6 +161,19 @@ async def lifespan(_app: FastAPI):
 
     push_service.start()
 
+    if market_service.scenario == "live_feed":
+        try:
+            await market_service.refresh_market_snapshot()
+            today = date.today()
+            async with AsyncSessionLocal() as session:
+                wl_res = await session.execute(select(WatchlistPlan.stock_code).where(WatchlistPlan.trade_date == today))
+                pos_res = await session.execute(select(Position.stock_code).where(Position.status == "OPEN"))
+                codes = list({c for c in list(wl_res.scalars().all()) + list(pos_res.scalars().all()) if c})
+                if codes:
+                    await market_service.refresh_live_orderbooks(codes)
+        except Exception as exc:
+            logger.warning("Initial live_feed warmup failed (will retry on schedule): %s", exc)
+
     scheduler = AsyncIOScheduler()
     scheduler.add_job(
         _scheduled_market_tick,
