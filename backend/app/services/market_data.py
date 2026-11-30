@@ -104,14 +104,21 @@ class MarketDataService:
     - 严禁 0 值兜底：接口均失败时写入 None（MISSING）
     """
 
+    def _get_lock(self, name: str) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        cur = self._locks.get(name)
+        if cur is None or cur[0] is not loop:
+            cur = (loop, asyncio.Lock())
+            self._locks[name] = cur
+        return cur[1]
+
     def __init__(self, rule_engine: RuleEngine) -> None:
         self.rule_engine = rule_engine
         self.scenario: str = "live_feed"  # live_feed | launch_window | climax_p0_veto | ebb_nuclear | data_missing
         self.em_breaker = UpstreamCircuitBreaker(fail_threshold=3, open_seconds=60.0)
         self.orderbook_tracker = OrderbookStateTracker()
         self._tick_counter: int = 0
-        self._lock = asyncio.Lock()
-        self._ob_lock = asyncio.Lock()
+        self._locks: dict = {}
         self._pool_by_code: dict[str, dict[str, Any]] = {}
         self.live_orderbooks: dict[str, LiveOrderbookSnapshot] = {}
         self.live_orderbook_meta: dict[str, dict[str, Any]] = {}
@@ -399,7 +406,7 @@ class MarketDataService:
         In `live_feed` mode: queries real EastMoney/Tencent/Xuangubao APIs concurrently
         with 3-strike circuit breaker and strict MISSING sentinels (no zero-fill).
         """
-        async with self._lock:
+        async with self._get_lock('main'):
             self._tick_counter += 1
             if self.scenario != "live_feed":
                 self.latest_snapshot = self._build_scenario_snapshot(self.scenario)
@@ -543,7 +550,7 @@ class MarketDataService:
         if not norm_codes:
             return {}
 
-        async with self._ob_lock:
+        async with self._get_lock('ob'):
             fetched: dict[str, LiveOrderbookSnapshot] = {}
             async with httpx.AsyncClient(follow_redirects=True) as client:
                 if self.em_breaker.allow_request() and len(norm_codes) <= 6:
