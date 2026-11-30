@@ -37,6 +37,7 @@ from app.services.adapters import (
     fetch_tencent_orderbooks_batch,
     normalize_stock_code,
 )
+from app.services.fuyao import AuctionQuote, FuyaoMarketData
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +57,7 @@ class MarketOverviewSnapshot:
     trade_date: str
     updated_at: str
     freshness_tag: str  # 盘中实时 / 收盘定稿 / 非今日快照
-    data_source: str  # eastmoney_live / tencent_fallback / simulated_replay / missing
+    data_source: str  # eastmoney_live / tencent_fallback / fuyao_index / simulated_replay / missing
     data_source_label: str
     is_snapshot_delayed: bool
     scenario: str
@@ -117,6 +118,7 @@ class MarketDataService:
         self.scenario: str = "live_feed"  # live_feed | launch_window | climax_p0_veto | ebb_nuclear | data_missing
         self.em_breaker = UpstreamCircuitBreaker(fail_threshold=3, open_seconds=60.0)
         self.orderbook_tracker = OrderbookStateTracker()
+        self._fuyao = FuyaoMarketData()
         self._tick_counter: int = 0
         self._locks: dict = {}
         self._pool_by_code: dict[str, dict[str, Any]] = {}
@@ -413,7 +415,7 @@ class MarketDataService:
                 return self.latest_snapshot
 
             async with httpx.AsyncClient(follow_redirects=True) as client:
-                # 1. Indices & turnover (EastMoney primary -> Tencent fallback)
+                # 1. Indices & turnover (EastMoney -> Tencent -> Fuyao index quotes)
                 idx_payload: Optional[dict[str, Any]] = None
                 if self.em_breaker.allow_request():
                     idx_payload = await fetch_eastmoney_indices_and_breadth(client)
@@ -424,6 +426,9 @@ class MarketDataService:
 
                 if idx_payload is None:
                     idx_payload = await fetch_tencent_indices_and_turnover(client)
+
+                if idx_payload is None:
+                    idx_payload = await self._fuyao.index_snapshot(client)
 
                 # 2. Concurrently fetch ZT/ZB/DT pools, breadth fallback, and intraday series
                 pools_task = fetch_live_pools_bundle(client)
@@ -503,6 +508,10 @@ class MarketDataService:
             src_code = (idx_payload or {}).get("source", "eastmoney_live")
             if src_code == "eastmoney_live":
                 src_label = "实盘·东方财富主源"
+            elif src_code == "fuyao_index":
+                src_label = "实盘·扶摇指数"
+                if pools:
+                    src_label += "+东财涨跌停池"
             else:
                 src_label = "实盘·腾讯行情+东财涨跌停池"
 
@@ -583,6 +592,10 @@ class MarketDataService:
 
             return fetched
 
+    async def fetch_final_auction_quotes(self, codes: list[str]) -> dict[str, AuctionQuote]:
+        async with httpx.AsyncClient() as client:
+            return await self._fuyao.auction_quotes(client, codes)
+
     async def lookup_stock_quote(self, code: str) -> Optional[dict[str, Any]]:
         """On-demand real quote lookup (for Watchlist Add form auto-fill)."""
         c = normalize_stock_code(code)
@@ -661,7 +674,8 @@ class MarketDataService:
     ) -> dict[str, Any]:
         """
         Unified server-side K-line & Intraday data service (with TTLCache).
-        In `live_feed` mode pulls real EastMoney/Tencent OHLCV/minute bars;
+        In `live_feed` mode pulls Fuyao/EastMoney/Tencent daily bars and
+        EastMoney/Tencent minute bars;
         in `data_missing` returns MISSING status (no zero-fill).
         """
         c_norm = normalize_stock_code(code)
@@ -678,7 +692,8 @@ class MarketDataService:
                 "intraday": [],
             }
 
-        cache_key = f"{self.scenario}:{c_norm}:{period}:{limit}:{is_index}"
+        cache_code = code.strip().upper() if period == "day" else c_norm
+        cache_key = f"{self.scenario}:{cache_code}:{period}:{limit}:{is_index}"
         if period == "day" and cache_key in self._kline_cache:
             return self._kline_cache[cache_key]
         if period == "intraday" and cache_key in self._intraday_cache:
@@ -705,7 +720,9 @@ class MarketDataService:
                         self._intraday_cache[cache_key] = payload
                         return payload
                 else:
-                    res = await fetch_daily_kline_bars(client, c_norm, count=limit, is_index=is_index)
+                    res = await self._fuyao.daily_kline(client, code, count=limit, is_index=is_index)
+                    if res is None:
+                        res = await fetch_daily_kline_bars(client, c_norm, count=limit, is_index=is_index)
                     if res:
                         bars = res["bars"]
                         pc = bars[-2]["close"] if len(bars) >= 2 else bars[-1]["open"]

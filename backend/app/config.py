@@ -1,9 +1,31 @@
 from __future__ import annotations
 
+import os
+import sys
 from functools import lru_cache
+from pathlib import Path
 from typing import List
 
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _read_fuyao_key() -> str:
+    if sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    elif os.name == "nt":
+        base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+    else:
+        base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    path = base / "hithink-finance" / "credentials.env"
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            name, _, value = line.partition("=")
+            if name.strip() == "HITHINK_FINANCE_API_KEY":
+                return value.strip()
+    except (OSError, UnicodeError):
+        pass
+    return ""
 
 
 class Settings(BaseSettings):
@@ -29,6 +51,7 @@ class Settings(BaseSettings):
     # Account defaults
     default_account_capital: float = 200000.0
     enable_live_upstream: bool = True
+    hithink_finance_api_key: SecretStr = Field(default_factory=_read_fuyao_key)
 
     @property
     def async_database_url(self) -> str:

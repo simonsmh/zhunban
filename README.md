@@ -34,6 +34,13 @@ npm run dev
 
 默认前端访问 `http://localhost:3000`，后端访问 `http://localhost:8000`。
 
+### 扶摇行情接入
+
+后端从 `HITHINK_FINANCE_API_KEY` 或当前用户的 `hithink-finance/credentials.env` 读取凭据。
+部署时在 Northflank 后端服务配置 `HITHINK_FINANCE_API_KEY` Secret。
+个股前复权日线和指数日线优先使用扶摇，失败时回退至东方财富和腾讯。大盘指数快照在东方财富和腾讯均失败时由扶摇补充。
+预案池同步优先采用扶摇终态竞价涨跌幅及量比，开盘达到涨停价时结合五档盘口判断一字板。
+
 ## 部署清单
 
 - **Northflank (Service 1)**：基于仓库根目录 [`Dockerfile`](./Dockerfile) 构建（单 worker 多协程 Uvicorn），绑定 Postgres 16 Addon，配置 `DATABASE_URL`、`VAPID_PUBLIC_KEY`、`VAPID_PRIVATE_KEY`、`VAPID_SUBJECT`、`CORS_ORIGINS`。
