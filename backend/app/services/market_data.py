@@ -45,6 +45,25 @@ from app.services.fuyao import AuctionQuote, FuyaoMarketData
 logger = logging.getLogger(__name__)
 MARKET_TIMEZONE = ZoneInfo("Asia/Shanghai")
 
+# 交易时段轮询档位（源站限流防护：东财公开接口无明文限额，盘后空转是 502 主因之一）
+# fast: 盘中 09:15-15:05，高频轮询；slow: 收盘后/盘前，每 5 分钟刷新一次收盘定稿；
+# off: 周六日，全停（快照保持上一个交易日收盘定稿）。
+MARKET_OPEN = time(9, 15)
+MARKET_CLOSE = time(15, 5)
+OFFHOURS_REFRESH_SECONDS = 300
+POOLS_CACHE_KEY = "zhunban:pools_bundle:v1"
+INDICES_CACHE_KEY = "zhunban:indices:v1"
+
+
+def poll_mode_for(now: datetime) -> str:
+    """返回当前时刻的轮询档位：fast | slow | off。`now` 须带 Asia/Shanghai 时区。"""
+    if now.weekday() >= 5:
+        return "off"
+    t = now.time()
+    if MARKET_OPEN <= t < MARKET_CLOSE:
+        return "fast"
+    return "slow"
+
 
 @dataclass
 class IndexQuote:
@@ -132,6 +151,10 @@ class MarketDataService:
         self._pool_by_code: dict[str, dict[str, Any]] = {}
         self.live_orderbooks: dict[str, LiveOrderbookSnapshot] = {}
         self.live_orderbook_meta: dict[str, dict[str, Any]] = {}
+        # 收盘后涨停池不再变化：进程内缓存当日收盘池子，不再每 5 秒重拉 4 次
+        self._pools_cache: dict[str, Any] | None = None
+        self._pools_cache_date: date | None = None
+        self.last_snapshot_at: datetime | None = None
         self._kline_cache: TTLCache[str, dict[str, Any]] = TTLCache(maxsize=128, ttl=120)
         self._intraday_cache: TTLCache[str, dict[str, Any]] = TTLCache(maxsize=128, ttl=20)
         self._upstream_chart_misses: TTLCache[str, bool] = TTLCache(maxsize=128, ttl=2)
@@ -422,24 +445,48 @@ class MarketDataService:
                 self.latest_snapshot = self._build_scenario_snapshot(self.scenario)
                 return self.latest_snapshot
 
+            now_dt = datetime.now(MARKET_TIMEZONE)
+            shared = self.shared_chart_cache
             async with httpx.AsyncClient(follow_redirects=True) as client:
-                # 1. Indices & turnover (EastMoney -> Tencent -> Fuyao index quotes)
+                # 1. Indices & turnover (EastMoney -> Tencent -> Fuyao index quotes).
+                # 多实例共享：先读 Redis（5 秒 TTL），命中则不打源站。
                 idx_payload: Optional[dict[str, Any]] = None
-                if self.em_breaker.allow_request():
-                    idx_payload = await fetch_eastmoney_indices_and_breadth(client)
-                    if idx_payload:
-                        self.em_breaker.record_success()
-                    else:
-                        self.em_breaker.record_failure()
-
+                if shared is not None:
+                    idx_payload = await shared.get_json(INDICES_CACHE_KEY)
                 if idx_payload is None:
-                    idx_payload = await fetch_tencent_indices_and_turnover(client)
+                    if self.em_breaker.allow_request():
+                        idx_payload = await fetch_eastmoney_indices_and_breadth(client)
+                        if idx_payload:
+                            self.em_breaker.record_success()
+                        else:
+                            self.em_breaker.record_failure()
 
-                if idx_payload is None:
-                    idx_payload = await self._fuyao.index_snapshot(client)
+                    if idx_payload is None:
+                        idx_payload = await fetch_tencent_indices_and_turnover(client)
 
-                # 2. Concurrently fetch ZT/ZB/DT pools, breadth fallback, and intraday series
-                pools_task = fetch_live_pools_bundle(client)
+                    if idx_payload is None:
+                        idx_payload = await self._fuyao.index_snapshot(client)
+
+                    if idx_payload is not None and shared is not None:
+                        await shared.set_json(INDICES_CACHE_KEY, idx_payload, 5)
+
+                # 2. ZT/ZB/DT pools：收盘后池子冻结，先用进程内缓存，再用 Redis
+                # 共享缓存（盘中 30 秒 / 收盘后 1 小时），都 miss 才打东财。
+                pools: Optional[dict[str, Any]] = None
+                pools_from_cache = False
+                if (
+                    self._pools_cache is not None
+                    and self._pools_cache_date == now_dt.date()
+                    and now_dt.time() >= MARKET_CLOSE
+                ):
+                    pools = self._pools_cache
+                    pools_from_cache = True
+                elif shared is not None:
+                    pools = await shared.get_json(POOLS_CACHE_KEY)
+                    pools_from_cache = pools is not None
+
+                # 3. Concurrently fetch pools (if not cached), breadth fallback, and intraday series
+                pools_task = asyncio.sleep(0, result=pools) if pools is not None else fetch_live_pools_bundle(client)
                 series_task = fetch_live_intraday_series(client, "sh000001")
                 need_breadth = idx_payload is None or idx_payload.get("up_count") is None
                 breadth_task = fetch_market_breadth_xuangubao(client) if need_breadth else asyncio.sleep(0, result=None)
@@ -448,10 +495,18 @@ class MarketDataService:
                     pools_task, series_task, breadth_task
                 )
 
+                if pools is not None and not pools_from_cache and shared is not None:
+                    ttl = 3600 if now_dt.time() >= MARKET_CLOSE else 30
+                    await shared.set_json(POOLS_CACHE_KEY, pools, ttl)
+                if pools is not None and now_dt.time() >= MARKET_CLOSE:
+                    self._pools_cache = pools
+                    self._pools_cache_date = now_dt.date()
+
             if idx_payload is None and pools is None:
                 snap = self._build_scenario_snapshot("data_missing")
                 snap.scenario = "live_feed"
                 self.latest_snapshot = snap
+                self.last_snapshot_at = datetime.now(MARKET_TIMEZONE)
                 return snap
 
             now_str = datetime.now(MARKET_TIMEZONE).strftime("%H:%M:%S")
@@ -555,6 +610,7 @@ class MarketDataService:
                 sectors=(pools or {}).get("sectors", []),
                 intraday_series=series,
             )
+            self.last_snapshot_at = datetime.now(MARKET_TIMEZONE)
             return self.latest_snapshot
 
     async def refresh_live_orderbooks(self, codes: list[str]) -> dict[str, LiveOrderbookSnapshot]:

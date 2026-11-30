@@ -16,6 +16,7 @@ from app.db.models import Position, WatchlistPlan
 from app.db.session import AsyncSessionLocal, init_db
 from app.engine.rules import PositionExitTick
 from app.services.chart_cache import SharedChartCache
+from app.services.market_data import MARKET_TIMEZONE, OFFHOURS_REFRESH_SECONDS, poll_mode_for
 from app.services.news_service import sync_live_news_and_announcements
 from app.services.push_service import push_service
 from app.services.seed_data import seed_demo_data_if_empty
@@ -30,6 +31,16 @@ logger = logging.getLogger(__name__)
 
 async def _scheduled_market_tick() -> None:
     """Single-flight periodic market refresh (5s) + P0 gate transition check + WS broadcast."""
+    if market_service.scenario == "live_feed":
+        # 交易时段守门：盘中 5 秒高频，收盘后每 5 分钟一次，周末停。
+        now = datetime.now(MARKET_TIMEZONE)
+        mode = poll_mode_for(now)
+        if mode == "off":
+            return
+        if mode == "slow":
+            last = market_service.last_snapshot_at
+            if last is not None and (now - last).total_seconds() < OFFHOURS_REFRESH_SECONDS:
+                return
     try:
         snap = await market_service.refresh_market_snapshot()
         risk = rule_engine.evaluate_market_p0(
@@ -59,6 +70,9 @@ async def _scheduled_orderbook_tick() -> None:
     Evaluates P2/P3 entry & P1 next-day exit rules and dispatches alerts.
     """
     if market_service.scenario != "live_feed":
+        return
+    # 盘口只在盘中有实时意义：收盘后/周末直接停，不再每 2 秒扫源站。
+    if poll_mode_for(datetime.now(MARKET_TIMEZONE)) != "fast":
         return
     try:
         today = date.today()
