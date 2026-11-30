@@ -26,10 +26,10 @@ import {
 } from "@/lib/format";
 
 export default function HomePage() {
-  const { overview, loading } = useMarket();
+  const { overview, loading, apiError, refreshOverview } = useMarket();
   const [selectedIndexCode, setSelectedIndexCode] = useState("000001");
 
-  if (loading || !overview) {
+  if (loading) {
     return (
       <div className="space-y-4 animate-pulse">
         <div className="h-24 rounded-2xl bg-white border border-slate-200" />
@@ -37,6 +37,38 @@ export default function HomePage() {
           <div className="h-64 rounded-2xl bg-white border border-slate-200" />
           <div className="lg:col-span-2 h-64 rounded-2xl bg-white border border-slate-200" />
         </div>
+      </div>
+    );
+  }
+
+  if (!overview) {
+    return (
+      <div className="card-surface p-6 sm:p-8 max-w-xl mx-auto mt-6 text-center space-y-4">
+        <div className="w-11 h-11 rounded-2xl bg-red-50 text-red-600 flex items-center justify-center mx-auto">
+          <AlertTriangle className="w-5 h-5" />
+        </div>
+        <div className="space-y-1.5">
+          <h1 className="text-base font-bold text-slate-900">未检测到后端行情与规则引擎连接</h1>
+          <p className="text-xs text-slate-500 leading-relaxed">
+            当前前端已就绪，但未能访问后端 API（{apiError || "请求超时或未配置"}）。若部署在 Vercel，请在
+            Project Settings → Environment Variables 中配置{" "}
+            <code className="font-num bg-slate-100 px-1.5 py-0.5 rounded text-slate-700">
+              NEXT_PUBLIC_API_BASE_URL
+            </code>{" "}
+            与{" "}
+            <code className="font-num bg-slate-100 px-1.5 py-0.5 rounded text-slate-700">
+              NEXT_PUBLIC_WS_URL
+            </code>{" "}
+            指向 Northflank FastAPI 地址并重新部署。
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => refreshOverview()}
+          className="btn-tactile inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700 cursor-pointer"
+        >
+          重新检测连接
+        </button>
       </div>
     );
   }

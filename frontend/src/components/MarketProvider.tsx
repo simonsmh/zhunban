@@ -17,6 +17,7 @@ export interface LiveToast {
 interface MarketContextValue {
   overview: MarketOverview | null;
   loading: boolean;
+  apiError: string | null;
   wsConnected: boolean;
   refreshOverview: () => Promise<void>;
   switchScenario: (scenario: string) => Promise<void>;
@@ -29,6 +30,7 @@ const MarketContext = createContext<MarketContextValue | null>(null);
 export function MarketProvider({ children }: { children: React.ReactNode }) {
   const [overview, setOverview] = useState<MarketOverview | null>(null);
   const [loading, setLoading] = useState(true);
+  const [apiError, setApiError] = useState<string | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
   const [toasts, setToasts] = useState<LiveToast[]>([]);
   const retryDelayRef = useRef(1000);
@@ -41,8 +43,9 @@ export function MarketProvider({ children }: { children: React.ReactNode }) {
     try {
       const data = await api.getMarketOverview();
       setOverview(data);
-    } catch {
-      // Keep last known snapshot on transient fetch error
+      setApiError(null);
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : "无法连接到行情规则后端服务");
     } finally {
       setLoading(false);
     }
@@ -61,9 +64,14 @@ export function MarketProvider({ children }: { children: React.ReactNode }) {
     void (async () => {
       try {
         const data = await api.getMarketOverview();
-        if (!disposed) setOverview(data);
-      } catch {
-        // Keep last known snapshot
+        if (!disposed) {
+          setOverview(data);
+          setApiError(null);
+        }
+      } catch (err) {
+        if (!disposed) {
+          setApiError(err instanceof Error ? err.message : "无法连接到行情规则后端服务");
+        }
       } finally {
         if (!disposed) setLoading(false);
       }
@@ -141,6 +149,7 @@ export function MarketProvider({ children }: { children: React.ReactNode }) {
       value={{
         overview,
         loading,
+        apiError,
         wsConnected,
         refreshOverview,
         switchScenario,
