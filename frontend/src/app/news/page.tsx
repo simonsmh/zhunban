@@ -87,13 +87,13 @@ export default function NewsPage() {
       )}
 
       {/* Segmented Filter Tabs */}
-      <div className="inline-flex flex-wrap gap-1.5 p-1 rounded-xl bg-white border border-slate-200/80 shadow-2xs">
+      <div className="flex overflow-x-auto max-w-full gap-1.5 p-1 rounded-xl bg-white border border-slate-200/80 shadow-2xs">
         {TABS.map((t) => (
           <button
             key={t.id || "all"}
             type="button"
             onClick={() => handleTabChange(t.id)}
-            className={`btn-tactile px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+            className={`btn-tactile shrink-0 px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
               tab === t.id
                 ? "bg-slate-900 text-white shadow-xs"
                 : "text-slate-600 hover:text-slate-900 hover:bg-slate-50"

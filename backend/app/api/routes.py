@@ -133,6 +133,34 @@ async def lookup_quote(code: str = Query(..., min_length=6, max_length=12)) -> d
     return quote
 
 
+@router.get("/api/market/kline")
+async def get_market_kline(
+    code: str = Query("000001", min_length=6, max_length=12),
+    period: str = Query("day", pattern="^(day|intraday)$"),
+    limit: int = Query(80, ge=20, le=180),
+    is_index: bool = Query(False),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    c_norm = normalize_stock_code(code)
+    fallback_name = None
+    fallback_pc = None
+    if not is_index:
+        wl = await db.scalar(
+            select(WatchlistPlan).where(WatchlistPlan.stock_code == c_norm).order_by(desc(WatchlistPlan.id))
+        )
+        if wl:
+            fallback_name = wl.stock_name
+            fallback_pc = float(wl.prev_close)
+    return await market_service.get_kline_data(
+        code=c_norm,
+        period=period,
+        limit=limit,
+        is_index=is_index,
+        fallback_name=fallback_name,
+        fallback_prev_close=fallback_pc,
+    )
+
+
 @router.get("/api/watchlist")
 async def list_watchlist(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     today = date.today()

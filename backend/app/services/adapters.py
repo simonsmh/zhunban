@@ -889,6 +889,219 @@ async def fetch_live_intraday_series(
     return []
 
 
+def _enrich_kline_indicators(bars: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    closes: list[float] = []
+    for i, b in enumerate(bars):
+        c = float(b["close"])
+        closes.append(c)
+        prev_c = closes[i - 1] if i > 0 else float(b["open"])
+        b["pct_change"] = round(((c - prev_c) / prev_c) * 100.0, 2) if prev_c > 0 else 0.0
+        b["ma5"] = round(sum(closes[max(0, i - 4) : i + 1]) / min(5, i + 1), 2) if i >= 4 else None
+        b["ma10"] = round(sum(closes[max(0, i - 9) : i + 1]) / min(10, i + 1), 2) if i >= 9 else None
+        b["ma20"] = round(sum(closes[max(0, i - 19) : i + 1]) / min(20, i + 1), 2) if i >= 19 else None
+    return bars
+
+
+async def fetch_daily_kline_bars(
+    client: httpx.AsyncClient, code: str, count: int = 80, is_index: bool = False
+) -> Optional[dict[str, Any]]:
+    """
+    Fetch daily K-line OHLCV bars from EastMoney push2his (primary) -> Tencent fqkline (fallback).
+    Computes MA5/MA10/MA20 and pct_change server-side.
+    """
+    c_norm = normalize_stock_code(code)
+    if is_index:
+        secid_map = {"000001": "1.000001", "399001": "0.399001", "399006": "0.399006"}
+        sym_map = {"000001": "sh000001", "399001": "sz399001", "399006": "sz399006"}
+        secid = secid_map.get(c_norm, f"1.{c_norm}")
+        qq_sym = sym_map.get(c_norm, f"sh{c_norm}")
+    else:
+        secid = to_eastmoney_secid(c_norm)
+        qq_sym = to_tencent_symbol(c_norm)
+
+    # 1. EastMoney push2his kline
+    em_url = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
+    try:
+        resp = await client.get(
+            em_url,
+            params={
+                "secid": secid,
+                "fields1": "f1,f2,f3,f4,f5,f6",
+                "fields2": "f51,f52,f53,f54,f55,f56,f57,f61",
+                "klt": "101",
+                "fqt": "1",
+                "lmt": str(count),
+            },
+            headers=DEFAULT_HEADERS,
+            timeout=2.5,
+        )
+        if resp.status_code == 200:
+            data = resp.json().get("data")
+            if isinstance(data, dict) and data.get("klines"):
+                bars: list[dict[str, Any]] = []
+                for row in data["klines"]:
+                    segs = str(row).split(",")
+                    if len(segs) >= 6:
+                        bars.append(
+                            {
+                                "date": segs[0],
+                                "open": float(segs[1]),
+                                "close": float(segs[2]),
+                                "high": float(segs[3]),
+                                "low": float(segs[4]),
+                                "volume": float(segs[5]),
+                            }
+                        )
+                if bars:
+                    return {
+                        "name": str(data.get("name") or c_norm),
+                        "bars": _enrich_kline_indicators(bars),
+                        "source": "eastmoney_kline",
+                    }
+    except Exception as exc:
+        logger.debug("EastMoney daily kline failed for %s: %s", c_norm, exc)
+
+    # 2. Tencent fqkline fallback
+    qq_url = f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={qq_sym},day,,,{count},qfq"
+    try:
+        resp = await client.get(qq_url, headers={"User-Agent": DEFAULT_HEADERS["User-Agent"]}, timeout=3.0)
+        if resp.status_code == 200:
+            node = (resp.json().get("data") or {}).get(qq_sym) or {}
+            raw_rows = node.get("qfqday") or node.get("day") or []
+            qt_info = node.get("qt", {}).get(qq_sym) or []
+            name = qt_info[1] if len(qt_info) > 1 else c_norm
+            bars = []
+            for row in raw_rows:
+                if len(row) >= 6:
+                    bars.append(
+                        {
+                            "date": str(row[0]),
+                            "open": float(row[1]),
+                            "close": float(row[2]),
+                            "high": float(row[3]),
+                            "low": float(row[4]),
+                            "volume": float(row[5]),
+                        }
+                    )
+            if bars:
+                return {
+                    "name": str(name),
+                    "bars": _enrich_kline_indicators(bars),
+                    "source": "tencent_kline",
+                }
+    except Exception as exc:
+        logger.debug("Tencent daily kline failed for %s: %s", c_norm, exc)
+
+    return None
+
+
+async def fetch_intraday_minute_bars(
+    client: httpx.AsyncClient, code: str, is_index: bool = False
+) -> Optional[dict[str, Any]]:
+    """
+    Fetch full intraday 1-min price + computed VWAP + delta minute volume.
+    Uses EastMoney push2his trends2 (primary) -> Tencent minute/query (fallback).
+    """
+    c_norm = normalize_stock_code(code)
+    if is_index:
+        secid_map = {"000001": "1.000001", "399001": "0.399001", "399006": "0.399006"}
+        sym_map = {"000001": "sh000001", "399001": "sz399001", "399006": "sz399006"}
+        secid = secid_map.get(c_norm, f"1.{c_norm}")
+        qq_sym = sym_map.get(c_norm, f"sh{c_norm}")
+    else:
+        secid = to_eastmoney_secid(c_norm)
+        qq_sym = to_tencent_symbol(c_norm)
+
+    # 1. EastMoney trends2
+    em_url = "https://push2his.eastmoney.com/api/qt/stock/trends2/get"
+    try:
+        resp = await client.get(
+            em_url,
+            params={"fields1": "f1,f2,f3,f4,f5,f6,f8", "fields2": "f51,f52,f53,f56,f58", "secid": secid},
+            headers=DEFAULT_HEADERS,
+            timeout=2.5,
+        )
+        if resp.status_code == 200:
+            data = resp.json().get("data")
+            if isinstance(data, dict) and data.get("trends"):
+                pts: list[dict[str, Any]] = []
+                for row in data["trends"]:
+                    segs = str(row).split(",")
+                    if len(segs) >= 5:
+                        hhmm = segs[0].split(" ")[-1][:5]
+                        price = _safe_float(segs[2])
+                        vol = _safe_float(segs[3]) or 0.0
+                        vwap = _safe_float(segs[4]) or price
+                        if price is not None:
+                            pts.append(
+                                {
+                                    "time": hhmm,
+                                    "price": round(price, 2),
+                                    "vwap": round(vwap or price, 2),
+                                    "volume": round(vol, 0),
+                                }
+                            )
+                if pts:
+                    return {
+                        "name": str(data.get("name") or c_norm),
+                        "prev_close": _safe_float(data.get("preClose")) or pts[0]["price"],
+                        "intraday": pts,
+                        "source": "eastmoney_intraday",
+                    }
+    except Exception as exc:
+        logger.debug("EastMoney intraday failed for %s: %s", c_norm, exc)
+
+    # 2. Tencent minute/query
+    qq_url = f"https://web.ifzq.gtimg.cn/appstock/app/minute/query?code={qq_sym}"
+    try:
+        resp = await client.get(qq_url, headers={"User-Agent": DEFAULT_HEADERS["User-Agent"]}, timeout=2.5)
+        if resp.status_code == 200:
+            node = (resp.json().get("data") or {}).get(qq_sym) or {}
+            rows = (node.get("data") or {}).get("data") or []
+            qt_info = node.get("qt", {}).get(qq_sym) or []
+            name = qt_info[1] if len(qt_info) > 1 else c_norm
+            prev_close = _safe_float(qt_info[4]) if len(qt_info) > 4 else None
+
+            pts = []
+            prev_cum_vol = 0.0
+            sum_price = 0.0
+            for idx, row in enumerate(rows):
+                segs = str(row).split()
+                if len(segs) >= 2:
+                    hhmm_raw = segs[0]
+                    price = _safe_float(segs[1])
+                    cum_vol = _safe_float(segs[2]) if len(segs) >= 3 else 0.0
+                    cum_amt = _safe_float(segs[3]) if len(segs) >= 4 else 0.0
+                    if price is None or len(hhmm_raw) != 4:
+                        continue
+                    delta_vol = max(0.0, (cum_vol or 0.0) - prev_cum_vol)
+                    prev_cum_vol = cum_vol or prev_cum_vol
+                    sum_price += price
+                    if not is_index and cum_vol and cum_vol > 0 and cum_amt and cum_amt > 0:
+                        vwap = cum_amt / (cum_vol * 100.0)
+                    else:
+                        vwap = sum_price / (idx + 1)
+                    pts.append(
+                        {
+                            "time": f"{hhmm_raw[:2]}:{hhmm_raw[2:]}",
+                            "price": round(price, 2),
+                            "vwap": round(vwap, 2),
+                            "volume": round(delta_vol, 0),
+                        }
+                    )
+            if pts:
+                return {
+                    "name": str(name),
+                    "prev_close": prev_close or pts[0]["price"],
+                    "intraday": pts,
+                    "source": "tencent_intraday",
+                }
+    except Exception as exc:
+        logger.debug("Tencent intraday failed for %s: %s", c_norm, exc)
+
+    return None
+
+
 async def fetch_eastmoney_stock_announcements(
     client: httpx.AsyncClient, codes: list[str], page_size: int = 8
 ) -> list[dict[str, Any]]:

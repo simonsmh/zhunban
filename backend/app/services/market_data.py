@@ -9,6 +9,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any, Optional
 
+from cachetools import TTLCache
 import httpx
 
 from app.engine.calculator import (
@@ -23,8 +24,11 @@ from app.services.adapters import (
     OrderbookLevel,
     OrderbookStateTracker,
     UpstreamCircuitBreaker,
+    _enrich_kline_indicators,
+    fetch_daily_kline_bars,
     fetch_eastmoney_indices_and_breadth,
     fetch_eastmoney_orderbook_single,
+    fetch_intraday_minute_bars,
     fetch_live_intraday_series,
     fetch_live_pools_bundle,
     fetch_market_breadth_xuangubao,
@@ -111,6 +115,8 @@ class MarketDataService:
         self._pool_by_code: dict[str, dict[str, Any]] = {}
         self.live_orderbooks: dict[str, LiveOrderbookSnapshot] = {}
         self.live_orderbook_meta: dict[str, dict[str, Any]] = {}
+        self._kline_cache: TTLCache[str, dict[str, Any]] = TTLCache(maxsize=128, ttl=120)
+        self._intraday_cache: TTLCache[str, dict[str, Any]] = TTLCache(maxsize=128, ttl=20)
         self.latest_snapshot: MarketOverviewSnapshot = self._build_scenario_snapshot("launch_window")
 
     def _get_freshness_tag(self, snap_date_str: Optional[str] = None) -> str:
@@ -133,14 +139,28 @@ class MarketDataService:
         points: list[dict[str, Any]] = []
         price = base_price
         rng = random.Random(int(today.strftime("%Y%m%d")) + int(drift_pct * 100))
-        steps = 60
+        steps = 80
+        cum_pv = 0.0
         for i in range(steps):
-            ts = int((start_dt + timedelta(minutes=i)).timestamp())
+            dt = start_dt + timedelta(minutes=i)
+            ts = int(dt.timestamp())
             step_drift = (base_price * (drift_pct / 100.0)) / steps
             noise = rng.uniform(-base_price * 0.0012, base_price * 0.0012)
             wave = math.sin(i / 8.0) * base_price * 0.0018
             price = round(price + step_drift + noise + wave * 0.08, 2)
-            points.append({"time": ts, "value": price})
+            cum_pv += price
+            vwap = round(cum_pv / (i + 1), 2)
+            vol = round(rng.uniform(1200, 9600) * (1.5 if i < 15 else 1.0), 0)
+            points.append(
+                {
+                    "time": ts,
+                    "label": dt.strftime("%H:%M"),
+                    "value": price,
+                    "price": price,
+                    "vwap": vwap,
+                    "volume": vol,
+                }
+            )
         return points
 
     def _build_scenario_snapshot(self, scenario: str) -> MarketOverviewSnapshot:
@@ -581,6 +601,174 @@ class MarketDataService:
             "source": ob.source,
             "quote_time": ob.quote_time,
         }
+
+    def _build_demo_daily_bars(
+        self, code: str, base_close: float, count: int = 60, drift_bias: float = 0.0015
+    ) -> list[dict[str, Any]]:
+        """Deterministic OHLCV daily K-line bars for simulated demo scenarios."""
+        rng = random.Random(f"kline:{code}:{self.scenario}")
+        today = date.today()
+        trading_days: list[date] = []
+        cursor = today
+        while len(trading_days) < count:
+            if cursor.weekday() < 5:
+                trading_days.append(cursor)
+            cursor -= timedelta(days=1)
+        trading_days.reverse()
+
+        closes_rev = [base_close]
+        for _ in range(count - 1):
+            prev = closes_rev[-1] / (1.0 + rng.uniform(-0.025, 0.028) + drift_bias)
+            closes_rev.append(max(1.0, prev))
+        closes = list(reversed(closes_rev))
+
+        bars: list[dict[str, Any]] = []
+        for idx, d in enumerate(trading_days):
+            c = round(closes[idx], 2)
+            prev_c = closes[idx - 1] if idx > 0 else c * 0.99
+            o = round(prev_c * (1.0 + rng.uniform(-0.014, 0.014)), 2)
+            hi = round(max(o, c) * (1.0 + rng.uniform(0.002, 0.024)), 2)
+            lo = round(min(o, c) * (1.0 - rng.uniform(0.002, 0.022)), 2)
+            vol = round(rng.uniform(180000, 820000) * (1.4 if abs(c - o) / max(0.01, o) > 0.03 else 1.0), 0)
+            bars.append(
+                {
+                    "date": d.isoformat(),
+                    "open": o,
+                    "close": c,
+                    "high": hi,
+                    "low": lo,
+                    "volume": vol,
+                }
+            )
+        return _enrich_kline_indicators(bars)
+
+    async def get_kline_data(
+        self,
+        code: str,
+        period: str = "day",
+        limit: int = 60,
+        is_index: bool = False,
+        fallback_name: Optional[str] = None,
+        fallback_prev_close: Optional[float] = None,
+    ) -> dict[str, Any]:
+        """
+        Unified server-side K-line & Intraday data service (with TTLCache).
+        In `live_feed` mode pulls real EastMoney/Tencent OHLCV/minute bars;
+        in `data_missing` returns MISSING status (no zero-fill).
+        """
+        c_norm = normalize_stock_code(code)
+        if self.scenario == "data_missing":
+            return {
+                "code": c_norm,
+                "name": fallback_name or c_norm,
+                "period": period,
+                "source": "missing",
+                "status": "MISSING",
+                "prev_close": None,
+                "limit_up_price": None,
+                "bars": [],
+                "intraday": [],
+            }
+
+        cache_key = f"{self.scenario}:{c_norm}:{period}:{limit}:{is_index}"
+        if period == "day" and cache_key in self._kline_cache:
+            return self._kline_cache[cache_key]
+        if period == "intraday" and cache_key in self._intraday_cache:
+            return self._intraday_cache[cache_key]
+
+        if self.scenario == "live_feed":
+            async with httpx.AsyncClient(follow_redirects=True) as client:
+                if period == "intraday":
+                    res = await fetch_intraday_minute_bars(client, c_norm, is_index=is_index)
+                    if res:
+                        pc = res["prev_close"]
+                        lu = float(calc_limit_up_price(pc)) if (not is_index and pc) else None
+                        payload = {
+                            "code": c_norm,
+                            "name": res["name"],
+                            "period": "intraday",
+                            "source": res["source"],
+                            "status": "OK",
+                            "prev_close": pc,
+                            "limit_up_price": lu,
+                            "bars": [],
+                            "intraday": res["intraday"],
+                        }
+                        self._intraday_cache[cache_key] = payload
+                        return payload
+                else:
+                    res = await fetch_daily_kline_bars(client, c_norm, count=limit, is_index=is_index)
+                    if res:
+                        bars = res["bars"]
+                        pc = bars[-2]["close"] if len(bars) >= 2 else bars[-1]["open"]
+                        lu = float(calc_limit_up_price(pc)) if (not is_index and pc) else None
+                        payload = {
+                            "code": c_norm,
+                            "name": res["name"],
+                            "period": "day",
+                            "source": res["source"],
+                            "status": "OK",
+                            "prev_close": pc,
+                            "limit_up_price": lu,
+                            "bars": bars,
+                            "intraday": [],
+                        }
+                        self._kline_cache[cache_key] = payload
+                        return payload
+
+        # Scenario-aligned server-provided series for simulated/offline modes
+        idx_map = {q.code: q for q in self.latest_snapshot.indices}
+        if is_index and c_norm in idx_map and idx_map[c_norm].price is not None:
+            base_price = float(idx_map[c_norm].price or 3350.0)
+            pct = float(idx_map[c_norm].pct_change or 0.7)
+            name = idx_map[c_norm].name
+        else:
+            base_price = float(fallback_prev_close or 15.0)
+            pct = 4.5 if self.scenario != "ebb_nuclear" else -2.2
+            name = fallback_name or c_norm
+
+        lu_price = float(calc_limit_up_price(base_price)) if not is_index else None
+        if period == "intraday":
+            prev_c = round(base_price / (1.0 + pct / 100.0), 2) if is_index else base_price
+            pts = self._build_intraday_series(prev_c, pct)
+            intraday_pts = [
+                {
+                    "time": pt["label"],
+                    "price": pt["price"],
+                    "vwap": pt["vwap"],
+                    "volume": pt["volume"],
+                }
+                for pt in pts
+            ]
+            payload = {
+                "code": c_norm,
+                "name": name,
+                "period": "intraday",
+                "source": "server_snapshot",
+                "status": "OK",
+                "prev_close": prev_c,
+                "limit_up_price": lu_price,
+                "bars": [],
+                "intraday": intraday_pts,
+            }
+            self._intraday_cache[cache_key] = payload
+            return payload
+
+        drift = -0.002 if self.scenario == "ebb_nuclear" else 0.0018
+        bars = self._build_demo_daily_bars(c_norm, base_price, count=limit, drift_bias=drift)
+        payload = {
+            "code": c_norm,
+            "name": name,
+            "period": "day",
+            "source": "server_snapshot",
+            "status": "OK",
+            "prev_close": bars[-2]["close"] if len(bars) >= 2 else base_price,
+            "limit_up_price": lu_price,
+            "bars": bars,
+            "intraday": [],
+        }
+        self._kline_cache[cache_key] = payload
+        return payload
 
     def set_scenario(self, scenario: str) -> MarketOverviewSnapshot:
         valid = {"launch_window", "climax_p0_veto", "ebb_nuclear", "data_missing", "live_feed"}

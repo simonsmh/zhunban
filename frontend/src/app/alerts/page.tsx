@@ -216,19 +216,19 @@ export default function AlertsPage() {
               className="rounded-xl border border-slate-300 px-3 py-1.5 text-xs"
             />
           </div>
-          <div className="flex gap-2">
+          <div className="flex flex-col sm:flex-row gap-2">
             <input
               required
               type="url"
               placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..."
               value={webhookForm.endpoint}
               onChange={(e) => setWebhookForm({ ...webhookForm, endpoint: e.target.value })}
-              className="flex-1 rounded-xl border border-slate-300 px-3 py-1.5 text-xs font-num"
+              className="flex-1 rounded-xl border border-slate-300 px-3 py-2 text-xs font-num"
             />
             <button
               type="submit"
               disabled={busy}
-              className="btn-tactile inline-flex items-center gap-1 px-4 py-1.5 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700 cursor-pointer shrink-0"
+              className="btn-tactile inline-flex items-center justify-center gap-1 px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700 cursor-pointer shrink-0"
             >
               <Plus className="w-3.5 h-3.5" /> 绑定
             </button>
@@ -236,8 +236,8 @@ export default function AlertsPage() {
         </form>
       </section>
 
-      <section className="card-surface p-5 space-y-3">
-        <div className="flex items-center justify-between">
+      <section className="card-surface p-4 sm:p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-bold text-slate-900">已绑定终端与分级订阅开关</h2>
           <span className="text-[11px] text-slate-400">
             默认仅交易时段 09:15–15:05 活跃（P0 熔断不受免打扰限制）
@@ -253,7 +253,7 @@ export default function AlertsPage() {
             {subs.map((sub) => (
               <div
                 key={sub.id}
-                className="metric-well p-3.5 flex flex-wrap items-center justify-between gap-3"
+                className="metric-well p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
@@ -262,7 +262,7 @@ export default function AlertsPage() {
                     </span>
                     <span className="text-xs font-bold text-slate-900">{sub.device_label}</span>
                   </div>
-                  <div className="mt-1 font-num text-[11px] text-slate-400 truncate max-w-md">
+                  <div className="mt-1 font-num text-[11px] text-slate-400 break-all sm:truncate sm:max-w-md">
                     {sub.endpoint}
                   </div>
                 </div>

@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useMarket } from "@/components/MarketProvider";
+import { LocalKlineChart } from "@/components/LocalKlineChart";
 import { OrderbookDepth } from "@/components/OrderbookDepth";
 import { fmtNumber, fmtSignedPct, fmtTimeShort, pctColorClass } from "@/lib/format";
 import type { WatchlistItem, WatchlistResponse } from "@/lib/types";
@@ -208,16 +209,16 @@ export default function WatchlistPage() {
             <span className="font-num font-bold text-red-600">≤ {allowedCap}%</span>
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           <button
             id="btn-sync-auction"
             type="button"
             disabled={syncingAuction}
             onClick={handleSyncAuction}
-            className="btn-tactile inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-slate-200 text-slate-700 text-xs font-bold hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+            className="btn-tactile flex-1 sm:flex-none justify-center inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-slate-200 text-slate-700 text-xs font-bold hover:bg-slate-50 cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${syncingAuction ? "animate-spin" : ""}`} />
-            <span>{syncingAuction ? "核对中..." : "09:25 实盘竞价核对"}</span>
+            <span>{syncingAuction ? "核对中..." : "09:25 竞价核对"}</span>
           </button>
           <button
             id="btn-add-watchlist"
@@ -226,7 +227,7 @@ export default function WatchlistPage() {
               setOrderError(null);
               setShowAddModal(true);
             }}
-            className="btn-tactile inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 cursor-pointer shadow-xs"
+            className="btn-tactile flex-1 sm:flex-none justify-center inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 cursor-pointer shadow-xs"
           >
             <Plus className="w-4 h-4" /> 添加预案标的
           </button>
@@ -263,14 +264,14 @@ export default function WatchlistPage() {
             return (
               <article
                 key={item.id}
-                className={`card-surface p-5 transition-all ${
+                className={`card-surface p-4 sm:p-5 transition-all ${
                   isExcluded ? "opacity-65 bg-slate-50/70" : "card-surface-hover"
                 }`}
               >
-                <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3.5 sm:gap-4">
                   {/* Left: Stock identity & Exact Limit-Up Price */}
-                  <div className="space-y-2 flex-1 min-w-[260px]">
-                    <div className="flex flex-wrap items-center gap-2">
+                  <div className="space-y-2 flex-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                       <span className="text-base font-extrabold text-slate-900 tracking-tight">
                         {item.stock_name}
                       </span>
@@ -304,7 +305,7 @@ export default function WatchlistPage() {
                       )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+                    <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs text-slate-600">
                       <span>
                         昨收 <strong className="font-num text-slate-900">{item.prev_close.toFixed(2)}</strong>
                       </span>
@@ -347,8 +348,8 @@ export default function WatchlistPage() {
                   </div>
 
                   {/* Right: Live Price + Segmented Mode Toggle + Action Button */}
-                  <div className="flex items-center gap-4 shrink-0">
-                    <div className="text-right">
+                  <div className="flex items-center justify-between sm:justify-end gap-4 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100">
+                    <div className="text-left sm:text-right">
                       <div className={`font-num text-2xl font-bold ${pctColorClass(item.live.pct_change)}`}>
                         {item.live.current_price.toFixed(2)}
                       </div>
@@ -377,7 +378,6 @@ export default function WatchlistPage() {
                       </button>
 
                       <div className="flex items-center gap-1.5">
-                        {/* Segmented Mode Toggle */}
                         <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200/80 text-[11px]">
                           <button
                             type="button"
@@ -416,7 +416,7 @@ export default function WatchlistPage() {
                 </div>
 
                 {/* Orderbook & Rule Metrics Strip */}
-                <div className="mt-3.5 pt-3 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
+                <div className="mt-3.5 pt-3 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-2.5 text-xs">
                   <div className="metric-well px-3 py-2">
                     <div className="text-[10px] font-medium text-slate-400">封单金额 / 时长</div>
                     <div className="font-num font-bold text-slate-900 mt-0.5">
@@ -465,37 +465,49 @@ export default function WatchlistPage() {
                   </div>
                 </div>
 
-                {/* Expandable 5-Level Live Orderbook Depth */}
-                {((item.live.bids && item.live.bids.length > 0) ||
-                  (item.live.asks && item.live.asks.length > 0)) && (
-                  <div className="mt-2.5">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setExpandedL5((prev) => ({ ...prev, [item.id]: !prev[item.id] }))
-                      }
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-slate-900 cursor-pointer"
-                    >
-                      <ChevronDown
-                        className={`w-3.5 h-3.5 transition-transform ${
-                          expandedL5[item.id] ? "rotate-180" : ""
-                        }`}
-                      />
-                      <span>
-                        {expandedL5[item.id] ? "收起五档盘口" : "展开五档实时盘口"}
-                        {item.live.orderbook_source ? `（${item.live.orderbook_source}）` : ""}
-                      </span>
-                    </button>
-                    {expandedL5[item.id] && (
-                      <OrderbookDepth
-                        bids={item.live.bids}
-                        asks={item.live.asks}
-                        source={item.live.orderbook_source}
-                        quoteTime={item.live.quote_time}
-                      />
-                    )}
-                  </div>
-                )}
+                {/* Expandable Local Canvas K-line / Intraday + 5-Level Orderbook Depth */}
+                <div className="mt-3">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedL5((prev) => ({ ...prev, [item.id]: !prev[item.id] }))
+                    }
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-slate-900 cursor-pointer"
+                  >
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 transition-transform ${
+                        expandedL5[item.id] ? "rotate-180" : ""
+                      }`}
+                    />
+                    <span>
+                      {expandedL5[item.id] ? "收起分时/日K与五档盘口" : "展开分时/日K走势与五档盘口"}
+                      {item.live.orderbook_source ? `（${item.live.orderbook_source}）` : ""}
+                    </span>
+                  </button>
+                  {expandedL5[item.id] && (
+                    <div className="mt-3 pt-3 border-t border-slate-100 grid grid-cols-1 xl:grid-cols-12 gap-4">
+                      <div className="xl:col-span-7">
+                        <LocalKlineChart
+                          code={item.stock_code}
+                          title={`${item.stock_name}（${item.stock_code}）`}
+                          isIndex={false}
+                          scenarioKey={overview?.scenario || ""}
+                          defaultPeriod="intraday"
+                          height={210}
+                          limitUpPrice={item.limit_up_price}
+                        />
+                      </div>
+                      <div className="xl:col-span-5">
+                        <OrderbookDepth
+                          bids={item.live.bids}
+                          asks={item.live.asks}
+                          source={item.live.orderbook_source}
+                          quoteTime={item.live.quote_time}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
 
                 {/* Warnings: Auction Note / Reverse Veto / Announcement Risks */}
                 {(item.auction_note || item.live.reverse_veto_reason || item.risk_announcements.length > 0) && (
@@ -542,10 +554,10 @@ export default function WatchlistPage() {
         </div>
       )}
 
-      {/* Order Confirmation Modal */}
+      {/* Order Confirmation Modal (Mobile bottom-sheet + Desktop centered) */}
       {orderTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="card-surface max-w-md w-full p-5 shadow-2xl space-y-4 animate-enter">
+        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="card-surface rounded-b-none sm:rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-5 shadow-2xl space-y-4 animate-enter">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-900">
                 下单前风控与仓位二次确认 · {orderTarget.stock_name}
@@ -632,10 +644,10 @@ export default function WatchlistPage() {
 
       {/* Add Watchlist Modal with Live Quote Auto-Fill */}
       {showAddModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
           <form
             onSubmit={handleAddSubmit}
-            className="card-surface max-w-md w-full p-5 shadow-2xl space-y-3.5 animate-enter"
+            className="card-surface rounded-b-none sm:rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-5 shadow-2xl space-y-3.5 animate-enter"
           >
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-900">添加盘前精选预案（上限 5 只）</h2>

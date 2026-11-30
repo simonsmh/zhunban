@@ -355,13 +355,55 @@ export default function PortfolioPage() {
         </section>
       )}
 
-      {/* 3. Full Trade Logs */}
+      {/* 3. Full Trade Logs (Responsive Mobile Cards + Desktop Table) */}
       <section className="card-surface overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-bold text-slate-900">历史实盘成交流水（全成本扣费口径）</h2>
           <span className="text-[11px] text-slate-400">已扣除双边佣金、过户费与卖出印花税</span>
         </div>
-        <div className="overflow-x-auto">
+
+        {/* Mobile Cards */}
+        <div className="md:hidden divide-y divide-slate-100">
+          {trades.map((t) => (
+            <div key={t.id} className="p-4 space-y-2 text-xs">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="font-bold text-slate-900">
+                    {t.stock_name}{" "}
+                    <span className="font-num font-normal text-slate-400">{t.stock_code}</span>
+                  </div>
+                  <div className="font-num text-[11px] text-slate-400 mt-0.5">
+                    {t.trade_date} · {t.board_position} · {t.trigger_mode === "MODE_B_SEAL" ? "回封" : "扫板"}
+                  </div>
+                </div>
+                <div className={`text-right font-num font-bold ${pctColorClass(t.net_pnl)}`}>
+                  <div>{fmtCurrency(t.net_pnl, true)}</div>
+                  <div className="text-[11px]">{fmtSignedPct(t.pnl_pct)}</div>
+                </div>
+              </div>
+              <div className="flex items-center justify-between text-[11px] text-slate-500 font-num">
+                <span>
+                  {t.buy_price.toFixed(2)} → {t.sell_price.toFixed(2)} ({t.shares}股)
+                </span>
+                <span>税费 ¥{t.fee_total.toFixed(2)}</span>
+              </div>
+              <div className="text-[11px]">
+                {t.is_disciplined ? (
+                  <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
+                    <TrendingUp className="w-3 h-3" /> 严守纪律
+                  </span>
+                ) : (
+                  <span className="text-red-600 font-semibold">
+                    违纪：{t.violation_reason || "违纪"}
+                  </span>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Desktop Table */}
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-xs text-left">
             <thead className="bg-slate-50/90 text-slate-500 border-b border-slate-200">
               <tr>
@@ -423,10 +465,10 @@ export default function PortfolioPage() {
 
       {/* Close Position Modal */}
       {closingPos && (
-        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
           <form
             onSubmit={handleClosePosition}
-            className="card-surface max-w-sm w-full p-5 shadow-2xl space-y-4 animate-enter"
+            className="card-surface rounded-b-none sm:rounded-2xl max-w-sm w-full p-5 shadow-2xl space-y-4 animate-enter"
           >
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-900">平仓结算 · {closingPos.stock_name}</h2>

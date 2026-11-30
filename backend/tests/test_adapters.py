@@ -131,3 +131,34 @@ def test_live_quote_lookup_and_live_feed_api():
 
         # 3. Restore default demo scenario so dev state stays predictable
         client.post("/api/sim/scenario", json={"scenario": "launch_window"})
+
+
+def test_kline_endpoint_day_and_intraday():
+    with TestClient(app) as client:
+        # 1. Server snapshot daily K-line & intraday
+        r_day = client.get("/api/market/kline?code=000001&period=day&is_index=true&limit=60")
+        assert r_day.status_code == 200
+        d = r_day.json()
+        assert d["status"] == "OK"
+        assert len(d["bars"]) == 60
+        assert d["bars"][-1]["ma5"] is not None
+        assert d["bars"][-1]["ma20"] is not None
+
+        # 2. Live Tencent/EastMoney daily K-line + intraday for 000603
+        client.post("/api/sim/scenario", json={"scenario": "live_feed"})
+        r_stock_day = client.get("/api/market/kline?code=000603&period=day&is_index=false&limit=40")
+        assert r_stock_day.status_code == 200
+        sd = r_stock_day.json()
+        assert sd["status"] == "OK"
+        assert len(sd["bars"]) >= 30
+        assert sd["limit_up_price"] is not None
+
+        r_stock_min = client.get("/api/market/kline?code=000603&period=intraday&is_index=false")
+        assert r_stock_min.status_code == 200
+        sm = r_stock_min.json()
+        assert sm["status"] == "OK"
+        assert len(sm["intraday"]) > 10
+        assert "vwap" in sm["intraday"][0]
+
+        client.post("/api/sim/scenario", json={"scenario": "launch_window"})
+

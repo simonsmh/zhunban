@@ -1,5 +1,6 @@
 import type {
   AlertHistoryItem,
+  KlineResponse,
   LiveQuoteLookup,
   MarketOverview,
   NewsEventItem,
@@ -51,6 +52,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   getMarketOverview: () => request<MarketOverview>("/api/market/overview"),
+  getMarketKline: (code: string, period: "day" | "intraday", isIndex = false, limit = 80) =>
+    request<KlineResponse>(
+      `/api/market/kline?code=${encodeURIComponent(code)}&period=${period}&is_index=${isIndex}&limit=${limit}`
+    ),
   switchScenario: (scenario: string) =>
     request<{ scenario: string }>("/api/sim/scenario", {
       method: "POST",

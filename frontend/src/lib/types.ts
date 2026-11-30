@@ -56,7 +56,14 @@ export interface MarketOverview {
     limit_up_count: number;
     avg_pct: number;
   }>;
-  intraday_series: Array<{ time: number; value: number }>;
+  intraday_series: Array<{
+    time: number;
+    label?: string;
+    value: number;
+    price?: number;
+    vwap?: number;
+    volume?: number;
+  }>;
   auction_valid_count: number;
   auction_total_count: number;
   account: {
@@ -76,6 +83,38 @@ export interface MarketOverview {
     avg_pnl: number;
     latest_rolling_ev: number | null;
   };
+}
+
+export interface KlineBar {
+  date: string;
+  open: number;
+  close: number;
+  high: number;
+  low: number;
+  volume: number;
+  pct_change: number;
+  ma5: number | null;
+  ma10: number | null;
+  ma20: number | null;
+}
+
+export interface IntradayBar {
+  time: string;
+  price: number;
+  vwap: number;
+  volume: number;
+}
+
+export interface KlineResponse {
+  code: string;
+  name: string;
+  period: "day" | "intraday";
+  source: string;
+  status: "OK" | "MISSING";
+  prev_close: number | null;
+  limit_up_price: number | null;
+  bars: KlineBar[];
+  intraday: IntradayBar[];
 }
 
 export interface OrderbookLevel {

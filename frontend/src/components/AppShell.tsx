@@ -58,20 +58,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const totalCap = overview?.risk.total_pos_cap ?? 0;
 
   return (
-    <div className="min-h-screen flex flex-col text-slate-900 pb-20 md:pb-0">
+    <div className="min-h-screen flex flex-col text-slate-900 pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-0">
       {/* Unified Sticky Top Stack: P0 Banner + Terminal Header (no z-index collision) */}
       <div className="sticky top-0 z-40">
         {isP0Veto && (
           <div
             id="p0-global-veto-banner"
             role="alert"
-            className={`w-full px-4 py-2 text-white border-b ${
+            className={`w-full px-3 sm:px-4 py-2 text-white border-b ${
               isDataAnomaly
                 ? "bg-amber-700 border-amber-800/40"
                 : "bg-red-600 border-red-700/40"
             }`}
           >
-            <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs font-medium">
+            <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-1.5 text-[11px] sm:text-xs font-medium">
               <div className="flex items-center gap-2">
                 {isDataAnomaly ? (
                   <ShieldAlert className="w-4 h-4 shrink-0" />
@@ -91,10 +91,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         )}
 
-        <header className="bg-white/90 backdrop-blur-md border-b border-slate-200/80">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3.5 min-w-0">
-              <Link href="/" className="flex items-center gap-2.5 shrink-0 group">
+        <header className="bg-white/92 backdrop-blur-md border-b border-slate-200/80">
+          <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-2 sm:gap-3">
+            <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
+              <Link href="/" className="flex items-center gap-2 sm:gap-2.5 shrink-0 group">
                 <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-red-600 to-red-700 flex items-center justify-center text-white font-bold text-sm tracking-tight shadow-sm ring-1 ring-red-700/20 group-hover:scale-[1.03] transition-transform">
                   板
                 </div>
@@ -134,7 +134,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               )}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               <label htmlFor="scenario-select" className="sr-only">
                 盘面场景切换
               </label>
@@ -143,7 +143,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 value={overview?.scenario || "launch_window"}
                 disabled={switching}
                 onChange={(e) => handleScenarioChange(e.target.value)}
-                className="text-xs bg-slate-50 hover:bg-slate-100 border border-slate-200/90 rounded-xl px-2.5 py-1.5 text-slate-700 font-semibold focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-500 cursor-pointer transition-colors"
+                className="max-w-[144px] sm:max-w-none truncate text-[11px] sm:text-xs bg-slate-50 hover:bg-slate-100 border border-slate-200/90 rounded-xl px-2 sm:px-2.5 py-1.5 text-slate-700 font-semibold focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-500 cursor-pointer transition-colors"
               >
                 {SCENARIOS.map((sc) => (
                   <option key={sc.id} value={sc.id}>
@@ -175,11 +175,39 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </div>
             </div>
           </div>
+
+          {/* Mobile & Tablet Status Sub-Strip (visible below lg) */}
+          {overview && (
+            <div className="lg:hidden border-t border-slate-100 bg-slate-50/80 px-3 sm:px-6 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+              <div className="flex items-center gap-2 min-w-0 truncate">
+                <span className="font-num text-slate-500 shrink-0">{overview.trade_date}</span>
+                <span
+                  className={`px-1.5 py-0.2 rounded font-semibold shrink-0 ${
+                    overview.freshness_tag === "盘中实时"
+                      ? "bg-red-50 text-red-700"
+                      : "bg-slate-200/70 text-slate-600"
+                  }`}
+                >
+                  {overview.freshness_tag}
+                </span>
+                <span className="text-slate-500 truncate">{overview.data_source_label}</span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="font-num font-bold text-slate-700">
+                  单票≤{overview.account.effective_single_cap}%
+                </span>
+                <span
+                  className={`w-2 h-2 rounded-full ${wsConnected ? "bg-emerald-500" : "bg-slate-400"}`}
+                  title={wsConnected ? "实时通道" : "重连中"}
+                />
+              </div>
+            </div>
+          )}
         </header>
       </div>
 
       {/* Main Content Layout with Refined Sidebar */}
-      <div className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 flex gap-6">
+      <div className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 flex gap-6">
         <aside className="hidden md:flex flex-col w-52 shrink-0">
           <nav aria-label="主导航" className="sticky top-20 space-y-4">
             <div className="space-y-1">
@@ -272,7 +300,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Mobile Bottom PWA Navigation */}
       <nav
         aria-label="移动端底部导航"
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 py-1.5 flex items-center justify-around"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] flex items-center justify-around"
       >
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
