@@ -55,6 +55,7 @@ POOLS_CACHE_KEY = "zhunban:pools_bundle:v1"
 INDICES_CACHE_KEY = "zhunban:indices:v1"
 # 涨跌家数缓存键（按交易日分键，避免跨日串值）：收盘后选股宝宽度接口
 # 时有时无，取到就存，取不到时用当日缓存值兜底，避免情绪温度直接归零。
+# （Portainer 轮询自动部署冒烟测试 2026-11-30）
 BREADTH_CACHE_KEY = "zhunban:breadth:v1"
 
 
