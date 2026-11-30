@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     app_name: str = "短线台 · A股短线打板监控系统"
     environment: str = "development"
     database_url: str = "sqlite+aiosqlite:///./zhunban.db"
+    redis_url: str = ""
 
     # Web Push (VAPID)
     vapid_public_key: str = ""

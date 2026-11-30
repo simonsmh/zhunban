@@ -6,6 +6,7 @@ from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Any, Optional
 
+from cachetools import TTLCache
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -44,6 +45,7 @@ rule_engine = RuleEngine()
 market_service = MarketDataService(rule_engine)
 
 router = APIRouter()
+_display_analytics: TTLCache = TTLCache(maxsize=4, ttl=5)
 
 
 async def _get_analytics_summary(db: AsyncSession) -> dict[str, Any]:
@@ -51,6 +53,22 @@ async def _get_analytics_summary(db: AsyncSession) -> dict[str, Any]:
     trades = list(res.scalars().all())
     settings = get_settings()
     return compute_trade_analytics(trades, account_capital=settings.default_account_capital)
+
+
+async def _get_display_analytics(db: AsyncSession) -> dict[str, Any]:
+    cache = _display_analytics
+    key = (db.get_bind(), get_settings().default_account_capital)
+    summary = cache.get(key)
+    if summary is None:
+        summary = await _get_analytics_summary(db)
+        cache[key] = summary
+    return summary
+
+
+def _invalidate_display_analytics() -> None:
+    global _display_analytics
+    # In-flight reads may finish after a trade commits. They only write to the old cache.
+    _display_analytics = TTLCache(maxsize=4, ttl=5)
 
 
 async def _get_used_position_pct(db: AsyncSession) -> float:
@@ -94,7 +112,7 @@ async def get_market_overview(db: AsyncSession = Depends(get_db)) -> dict[str, A
     plans = list(wl_res.scalars().all())
     valid_plans_count = sum(1 for p in plans if p.is_active and p.auction_status in ("VALID", "WARN_HIGH_OPEN", "PENDING"))
 
-    analytics = await _get_analytics_summary(db)
+    analytics = await _get_display_analytics(db)
     used_pos_pct = await _get_used_position_pct(db)
     risk = _current_risk_eval()
     available_cap = max(0, risk.total_pos_cap - int(used_pos_pct))
@@ -179,19 +197,22 @@ async def list_watchlist(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
 
     risk = _current_risk_eval()
     snap = market_service.latest_snapshot
-    analytics = await _get_analytics_summary(db)
+    analytics = await _get_display_analytics(db)
     used_pos_pct = await _get_used_position_pct(db)
     available_cap = max(0, risk.total_pos_cap - int(used_pos_pct))
     effective_single_cap = calc_effective_single_pos_cap(
         risk.single_pos_cap, available_cap, analytics["cooling_off_active"]
     )
 
-    news_res = await db.execute(
-        select(NewsEvent).where(NewsEvent.event_type == "ANNOUNCEMENT_RISK").order_by(desc(NewsEvent.published_at))
-    )
     risk_by_code: dict[str, list[dict[str, Any]]] = {}
-    for ev in news_res.scalars().all():
-        if ev.stock_code:
+    if plans:
+        news_res = await db.scalars(
+            select(NewsEvent).where(
+                NewsEvent.event_type == "ANNOUNCEMENT_RISK",
+                NewsEvent.stock_code.in_({plan.stock_code for plan in plans}),
+            ).order_by(desc(NewsEvent.published_at))
+        )
+        for ev in news_res:
             risk_by_code.setdefault(ev.stock_code, []).append(
                 {
                     "id": ev.id,
@@ -624,6 +645,7 @@ async def close_position(
     pos.status = "CLOSED"
     db.add(log)
     await db.commit()
+    _invalidate_display_analytics()
     await db.refresh(log)
     return {
         "trade_id": log.id,
@@ -698,13 +720,14 @@ async def create_trade_log(body: TradeLogCreate, db: AsyncSession = Depends(get_
     )
     db.add(log)
     await db.commit()
+    _invalidate_display_analytics()
     await db.refresh(log)
     return {"id": log.id, "net_pnl": float(log.net_pnl), "fee_total": float(log.fee_total)}
 
 
 @router.get("/api/trades/analytics")
 async def get_trade_analytics(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
-    return await _get_analytics_summary(db)
+    return await _get_display_analytics(db)
 
 
 @router.get("/api/news")

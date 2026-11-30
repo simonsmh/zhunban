@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any, Optional
+from weakref import WeakValueDictionary
 from zoneinfo import ZoneInfo
 
 from cachetools import TTLCache
@@ -38,6 +39,7 @@ from app.services.adapters import (
     fetch_tencent_orderbooks_batch,
     normalize_stock_code,
 )
+from app.services.chart_cache import SharedChartCache
 from app.services.fuyao import AuctionQuote, FuyaoMarketData
 
 logger = logging.getLogger(__name__)
@@ -121,13 +123,18 @@ class MarketDataService:
         self.em_breaker = UpstreamCircuitBreaker(fail_threshold=3, open_seconds=60.0)
         self.orderbook_tracker = OrderbookStateTracker()
         self._fuyao = FuyaoMarketData()
+        self.shared_chart_cache: SharedChartCache | None = None
         self._tick_counter: int = 0
         self._locks: dict = {}
+        self._kline_locks: WeakValueDictionary[tuple[asyncio.AbstractEventLoop, str], asyncio.Lock] = (
+            WeakValueDictionary()
+        )
         self._pool_by_code: dict[str, dict[str, Any]] = {}
         self.live_orderbooks: dict[str, LiveOrderbookSnapshot] = {}
         self.live_orderbook_meta: dict[str, dict[str, Any]] = {}
         self._kline_cache: TTLCache[str, dict[str, Any]] = TTLCache(maxsize=128, ttl=120)
         self._intraday_cache: TTLCache[str, dict[str, Any]] = TTLCache(maxsize=128, ttl=20)
+        self._upstream_chart_misses: TTLCache[str, bool] = TTLCache(maxsize=128, ttl=2)
         self.latest_snapshot: MarketOverviewSnapshot = self._build_scenario_snapshot("launch_window")
         self.latest_snapshot.scenario = "live_feed"
 
@@ -680,7 +687,8 @@ class MarketDataService:
         in `data_missing` returns MISSING status (no zero-fill).
         """
         c_norm = normalize_stock_code(code)
-        if self.scenario == "data_missing":
+        scenario = self.scenario
+        if scenario == "data_missing":
             return {
                 "code": c_norm,
                 "name": fallback_name or c_norm,
@@ -693,54 +701,36 @@ class MarketDataService:
                 "intraday": [],
             }
 
+        cache = self._kline_cache if period == "day" else self._intraday_cache
         cache_code = code.strip().upper() if period == "day" else c_norm
-        cache_key = f"{self.scenario}:{cache_code}:{period}:{limit}:{is_index}"
-        if period == "day" and cache_key in self._kline_cache:
-            return self._kline_cache[cache_key]
-        if period == "intraday" and cache_key in self._intraday_cache:
-            return self._intraday_cache[cache_key]
+        market_date = datetime.now(MARKET_TIMEZONE).date()
+        cache_key = f"{scenario}:{market_date}:{cache_code}:{period}:{limit}:{is_index}"
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return cached
 
-        if self.scenario == "live_feed":
-            async with httpx.AsyncClient(follow_redirects=True) as client:
-                if period == "intraday":
-                    res = await fetch_intraday_minute_bars(client, c_norm, is_index=is_index)
-                    if res:
-                        pc = res["prev_close"]
-                        lu = float(calc_limit_up_price(pc)) if (not is_index and pc) else None
-                        payload = {
-                            "code": c_norm,
-                            "name": res["name"],
-                            "period": "intraday",
-                            "source": res["source"],
-                            "status": "OK",
-                            "prev_close": pc,
-                            "limit_up_price": lu,
-                            "bars": [],
-                            "intraday": res["intraday"],
-                        }
-                        self._intraday_cache[cache_key] = payload
+        if scenario == "live_feed":
+            lock_key = (asyncio.get_running_loop(), cache_key)
+            # Waiters hold the lock alive until the last request finishes.
+            lock = self._kline_locks.setdefault(lock_key, asyncio.Lock())
+            async with lock:
+                cached = cache.get(cache_key)
+                if cached is not None:
+                    return cached
+                shared = self.shared_chart_cache
+                shared_key = f"zhunban:kline:v1:{self._fuyao.enabled}:{cache_key}"
+                if shared is not None:
+                    cached = await shared.get(shared_key)
+                    if cached is not None:
+                        return cached
+                if cache_key not in self._upstream_chart_misses:
+                    payload = await self._fetch_live_kline(code, c_norm, period, limit, is_index)
+                    if payload is not None:
+                        cache[cache_key] = payload
+                        if shared is not None:
+                            await shared.set(shared_key, payload, int(cache.ttl))
                         return payload
-                else:
-                    res = await self._fuyao.daily_kline(client, code, count=limit, is_index=is_index)
-                    if res is None:
-                        res = await fetch_daily_kline_bars(client, c_norm, count=limit, is_index=is_index)
-                    if res:
-                        bars = res["bars"]
-                        pc = bars[-2]["close"] if len(bars) >= 2 else bars[-1]["open"]
-                        lu = float(calc_limit_up_price(pc)) if (not is_index and pc) else None
-                        payload = {
-                            "code": c_norm,
-                            "name": res["name"],
-                            "period": "day",
-                            "source": res["source"],
-                            "status": "OK",
-                            "prev_close": pc,
-                            "limit_up_price": lu,
-                            "bars": bars,
-                            "intraday": [],
-                        }
-                        self._kline_cache[cache_key] = payload
-                        return payload
+                    self._upstream_chart_misses[cache_key] = True
 
         # Scenario-aligned server-provided series for simulated/offline modes
         idx_map = {q.code: q for q in self.latest_snapshot.indices}
@@ -750,7 +740,7 @@ class MarketDataService:
             name = idx_map[c_norm].name
         else:
             base_price = float(fallback_prev_close or 15.0)
-            pct = 4.5 if self.scenario != "ebb_nuclear" else -2.2
+            pct = 4.5 if scenario != "ebb_nuclear" else -2.2
             name = fallback_name or c_norm
 
         lu_price = float(calc_limit_up_price(base_price)) if not is_index else None
@@ -777,10 +767,11 @@ class MarketDataService:
                 "bars": [],
                 "intraday": intraday_pts,
             }
-            self._intraday_cache[cache_key] = payload
+            if scenario != "live_feed":
+                cache[cache_key] = payload
             return payload
 
-        drift = -0.002 if self.scenario == "ebb_nuclear" else 0.0018
+        drift = -0.002 if scenario == "ebb_nuclear" else 0.0018
         bars = self._build_demo_daily_bars(c_norm, base_price, count=limit, drift_bias=drift)
         payload = {
             "code": c_norm,
@@ -793,8 +784,50 @@ class MarketDataService:
             "bars": bars,
             "intraday": [],
         }
-        self._kline_cache[cache_key] = payload
+        if scenario != "live_feed":
+            cache[cache_key] = payload
         return payload
+
+    async def _fetch_live_kline(
+        self, code: str, c_norm: str, period: str, limit: int, is_index: bool
+    ) -> dict[str, Any] | None:
+        async with httpx.AsyncClient(follow_redirects=True) as client:
+            if period == "intraday":
+                res = await fetch_intraday_minute_bars(client, c_norm, is_index=is_index)
+                if res:
+                    pc = res["prev_close"]
+                    lu = float(calc_limit_up_price(pc)) if (not is_index and pc) else None
+                    return {
+                        "code": c_norm,
+                        "name": res["name"],
+                        "period": "intraday",
+                        "source": res["source"],
+                        "status": "OK",
+                        "prev_close": pc,
+                        "limit_up_price": lu,
+                        "bars": [],
+                        "intraday": res["intraday"],
+                    }
+            else:
+                res = await self._fuyao.daily_kline(client, code, count=limit, is_index=is_index)
+                if res is None:
+                    res = await fetch_daily_kline_bars(client, c_norm, count=limit, is_index=is_index)
+                if res:
+                    bars = res["bars"]
+                    pc = bars[-2]["close"] if len(bars) >= 2 else bars[-1]["open"]
+                    lu = float(calc_limit_up_price(pc)) if (not is_index and pc) else None
+                    return {
+                        "code": c_norm,
+                        "name": res["name"],
+                        "period": "day",
+                        "source": res["source"],
+                        "status": "OK",
+                        "prev_close": pc,
+                        "limit_up_price": lu,
+                        "bars": bars,
+                        "intraday": [],
+                    }
+        return None
 
     def set_scenario(self, scenario: str) -> MarketOverviewSnapshot:
         valid = {"launch_window", "climax_p0_veto", "ebb_nuclear", "data_missing", "live_feed"}

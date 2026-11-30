@@ -34,6 +34,9 @@ npm run dev
 
 默认前端访问 `http://localhost:3000`，后端访问 `http://localhost:8000`。
 
+也可以在仓库根目录运行 `docker compose up -d --build`，同时启动前端、后端、PostgreSQL 和 Redis。
+独立部署后端时，可配置 `REDIS_URL` 共享实盘日 K 和分时缓存。Redis 不可用时，后端继续使用进程内缓存和上游行情。
+
 ### 扶摇行情接入
 
 后端从 `HITHINK_FINANCE_API_KEY` 或当前用户的 `hithink-finance/credentials.env` 读取凭据。

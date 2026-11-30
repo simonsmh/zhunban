@@ -13,11 +13,16 @@ services:
       timeout: 3s
       retries: 12
 
+  redis:
+    image: redis:8-alpine
+    command: ["redis-server", "--save", "", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+
   backend:
     build:
       context: .
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://zhunban:${POSTGRES_PASSWORD:-zhunban_local}@db:5432/zhunban}
+      REDIS_URL: ${REDIS_URL-redis://redis:6379/0}
       TZ: Asia/Shanghai
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
       HITHINK_FINANCE_API_KEY: ${HITHINK_FINANCE_API_KEY:-}

@@ -34,20 +34,26 @@ export function MarketProvider({ children }: { children: React.ReactNode }) {
   const [wsConnected, setWsConnected] = useState(false);
   const [toasts, setToasts] = useState<LiveToast[]>([]);
   const retryDelayRef = useRef(1000);
+  const overviewRequest = useRef({ latest: 0 });
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
   const refreshOverview = useCallback(async () => {
+    const requests = overviewRequest.current;
+    const request = ++requests.latest;
     try {
       const data = await api.getMarketOverview();
+      if (request !== requests.latest) return;
       setOverview(data);
       setApiError(null);
     } catch (err) {
-      setApiError(err instanceof Error ? err.message : "无法连接到行情规则后端服务");
+      if (request === requests.latest) {
+        setApiError(err instanceof Error ? err.message : "无法连接到行情规则后端服务");
+      }
     } finally {
-      setLoading(false);
+      if (request === requests.latest) setLoading(false);
     }
   }, []);
 
@@ -60,28 +66,38 @@ export function MarketProvider({ children }: { children: React.ReactNode }) {
   );
 
   useEffect(() => {
+    const requests = overviewRequest.current;
     let disposed = false;
-    void (async () => {
+    let polling = false;
+    let lastPollAt = -Infinity;
+    let lastMarketFrameAt = -Infinity;
+    let lastMarketCaps: string | undefined;
+
+    const pollOverview = async () => {
+      if (disposed || polling) return;
+      polling = true;
+      lastPollAt = performance.now();
       try {
-        const data = await api.getMarketOverview();
-        if (!disposed) {
-          setOverview(data);
-          setApiError(null);
-        }
-      } catch (err) {
-        if (!disposed) {
-          setApiError(err instanceof Error ? err.message : "无法连接到行情规则后端服务");
-        }
+        await refreshOverview();
       } finally {
-        if (!disposed) setLoading(false);
+        polling = false;
       }
-    })();
+    };
+
+    void pollOverview();
 
     registerServiceWorker().then(() => {
       syncExistingPushSubscription();
     });
 
-    const pollTimer = setInterval(refreshOverview, 5000);
+    const pollTimer = setInterval(() => {
+      const now = performance.now();
+      const hasFreshMarketFrames = now - lastMarketFrameAt < 10000;
+      // Account and trade summaries are delivered over HTTP.
+      if (now - lastPollAt >= (hasFreshMarketFrames ? 15000 : 5000)) {
+        void pollOverview();
+      }
+    }, 5000);
 
     let ws: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -98,7 +114,12 @@ export function MarketProvider({ children }: { children: React.ReactNode }) {
           try {
             const msg = JSON.parse(evt.data);
             if (msg.type === "market_overview" && msg.data) {
-              setOverview((prev) => (prev ? { ...prev, ...msg.data } : msg.data));
+              lastMarketFrameAt = performance.now();
+              const risk = msg.data.risk;
+              const caps = `${msg.data.scenario}:${risk?.total_pos_cap}:${risk?.single_pos_cap}`;
+              if (lastMarketCaps !== undefined && caps !== lastMarketCaps) void pollOverview();
+              lastMarketCaps = caps;
+              setOverview((prev) => (prev ? { ...prev, ...msg.data } : prev));
             } else if (msg.type === "alert" && msg.data) {
               const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
               const toast: LiveToast = {
@@ -119,6 +140,7 @@ export function MarketProvider({ children }: { children: React.ReactNode }) {
           }
         };
         ws.onclose = () => {
+          lastMarketFrameAt = -Infinity;
           setWsConnected(false);
           if (!disposed) {
             const delay = retryDelayRef.current;
@@ -138,6 +160,7 @@ export function MarketProvider({ children }: { children: React.ReactNode }) {
 
     return () => {
       disposed = true;
+      requests.latest++;
       clearInterval(pollTimer);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       ws?.close();

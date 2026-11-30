@@ -15,6 +15,7 @@ from app.config import get_settings
 from app.db.models import Position, WatchlistPlan
 from app.db.session import AsyncSessionLocal, init_db
 from app.engine.rules import PositionExitTick
+from app.services.chart_cache import SharedChartCache
 from app.services.news_service import sync_live_news_and_announcements
 from app.services.push_service import push_service
 from app.services.seed_data import seed_demo_data_if_empty
@@ -203,10 +204,15 @@ async def lifespan(_app: FastAPI):
     logger.info("Zhunban backend started (single-worker async monolith + real L5 orderbook scheduler)")
 
     try:
+        if settings.redis_url:
+            market_service.shared_chart_cache = SharedChartCache(settings.redis_url)
         yield
     finally:
         scheduler.shutdown(wait=False)
         await push_service.stop()
+        if market_service.shared_chart_cache is not None:
+            await market_service.shared_chart_cache.close()
+            market_service.shared_chart_cache = None
 
 
 def create_app() -> FastAPI:
