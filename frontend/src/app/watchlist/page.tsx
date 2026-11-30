@@ -5,8 +5,11 @@ import {
   AlertOctagon,
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
   ExternalLink,
   Plus,
+  RefreshCw,
+  Search,
   ShieldBan,
   Trash2,
   X,
@@ -14,6 +17,7 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useMarket } from "@/components/MarketProvider";
+import { OrderbookDepth } from "@/components/OrderbookDepth";
 import { fmtNumber, fmtSignedPct, fmtTimeShort, pctColorClass } from "@/lib/format";
 import type { WatchlistItem, WatchlistResponse } from "@/lib/types";
 
@@ -26,6 +30,9 @@ export default function WatchlistPage() {
   const [orderShares, setOrderShares] = useState("1000");
   const [orderError, setOrderError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [syncingAuction, setSyncingAuction] = useState(false);
+  const [lookingUp, setLookingUp] = useState(false);
+  const [expandedL5, setExpandedL5] = useState<Record<number, boolean>>({});
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const [form, setForm] = useState({
@@ -64,6 +71,43 @@ export default function WatchlistPage() {
     await api.deleteWatchlist(id);
     await load();
     await refreshOverview();
+  };
+
+  const handleSyncAuction = async () => {
+    setSyncingAuction(true);
+    try {
+      const res = await api.syncWatchlistAuction();
+      await load();
+      await refreshOverview();
+      setFeedback(`已完成 09:25 实盘竞价核对：共校验 ${res.checked} 只预案标的（已同步最新昨收、精确涨停价与量比）`);
+      setTimeout(() => setFeedback(null), 6000);
+    } finally {
+      setSyncingAuction(false);
+    }
+  };
+
+  const handleLookupQuote = async () => {
+    const code = form.stock_code.trim();
+    if (code.length < 6) {
+      setOrderError("请输入完整 6 位股票代码再拉取实盘行情");
+      return;
+    }
+    setLookingUp(true);
+    setOrderError(null);
+    try {
+      const q = await api.lookupQuote(code);
+      setForm((prev) => ({
+        ...prev,
+        stock_code: q.stock_code,
+        stock_name: q.stock_name,
+        prev_close: q.prev_close.toFixed(2),
+        float_cap_yi: String(q.float_cap_yi || 50),
+      }));
+    } catch {
+      setOrderError("未能从实盘行情源查询到该代码，请检查输入");
+    } finally {
+      setLookingUp(false);
+    }
   };
 
   const handleAddSubmit = async (e: React.FormEvent) => {
@@ -164,17 +208,29 @@ export default function WatchlistPage() {
             <span className="font-num font-bold text-red-600">≤ {allowedCap}%</span>
           </p>
         </div>
-        <button
-          id="btn-add-watchlist"
-          type="button"
-          onClick={() => {
-            setOrderError(null);
-            setShowAddModal(true);
-          }}
-          className="btn-tactile inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 cursor-pointer shadow-xs"
-        >
-          <Plus className="w-4 h-4" /> 添加预案标的
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            id="btn-sync-auction"
+            type="button"
+            disabled={syncingAuction}
+            onClick={handleSyncAuction}
+            className="btn-tactile inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-slate-200 text-slate-700 text-xs font-bold hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncingAuction ? "animate-spin" : ""}`} />
+            <span>{syncingAuction ? "核对中..." : "09:25 实盘竞价核对"}</span>
+          </button>
+          <button
+            id="btn-add-watchlist"
+            type="button"
+            onClick={() => {
+              setOrderError(null);
+              setShowAddModal(true);
+            }}
+            className="btn-tactile inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 cursor-pointer shadow-xs"
+          >
+            <Plus className="w-4 h-4" /> 添加预案标的
+          </button>
+        </div>
       </div>
 
       {feedback && (
@@ -409,6 +465,38 @@ export default function WatchlistPage() {
                   </div>
                 </div>
 
+                {/* Expandable 5-Level Live Orderbook Depth */}
+                {((item.live.bids && item.live.bids.length > 0) ||
+                  (item.live.asks && item.live.asks.length > 0)) && (
+                  <div className="mt-2.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedL5((prev) => ({ ...prev, [item.id]: !prev[item.id] }))
+                      }
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-slate-900 cursor-pointer"
+                    >
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 transition-transform ${
+                          expandedL5[item.id] ? "rotate-180" : ""
+                        }`}
+                      />
+                      <span>
+                        {expandedL5[item.id] ? "收起五档盘口" : "展开五档实时盘口"}
+                        {item.live.orderbook_source ? `（${item.live.orderbook_source}）` : ""}
+                      </span>
+                    </button>
+                    {expandedL5[item.id] && (
+                      <OrderbookDepth
+                        bids={item.live.bids}
+                        asks={item.live.asks}
+                        source={item.live.orderbook_source}
+                        quoteTime={item.live.quote_time}
+                      />
+                    )}
+                  </div>
+                )}
+
                 {/* Warnings: Auction Note / Reverse Veto / Announcement Risks */}
                 {(item.auction_note || item.live.reverse_veto_reason || item.risk_announcements.length > 0) && (
                   <div className="mt-3 space-y-1.5">
@@ -542,7 +630,7 @@ export default function WatchlistPage() {
         </div>
       )}
 
-      {/* Add Watchlist Modal */}
+      {/* Add Watchlist Modal with Live Quote Auto-Fill */}
       {showAddModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-sm flex items-center justify-center p-4">
           <form
@@ -561,15 +649,28 @@ export default function WatchlistPage() {
             </div>
 
             <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">股票代码</label>
-                <input
-                  required
-                  placeholder="如 000603"
-                  value={form.stock_code}
-                  onChange={(e) => setForm({ ...form, stock_code: e.target.value })}
-                  className="w-full font-num rounded-xl border border-slate-300 px-3 py-1.5 text-sm"
-                />
+              <div className="col-span-2">
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  股票代码（支持一键拉取腾讯/新浪实盘昨收与流通市值）
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    required
+                    placeholder="如 000603"
+                    value={form.stock_code}
+                    onChange={(e) => setForm({ ...form, stock_code: e.target.value })}
+                    className="flex-1 font-num rounded-xl border border-slate-300 px-3 py-1.5 text-sm"
+                  />
+                  <button
+                    type="button"
+                    disabled={lookingUp}
+                    onClick={handleLookupQuote}
+                    className="btn-tactile inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-800 text-xs font-bold hover:bg-slate-200 cursor-pointer shrink-0 disabled:opacity-50"
+                  >
+                    <Search className="w-3.5 h-3.5" />
+                    <span>{lookingUp ? "拉取中..." : "拉取实盘"}</span>
+                  </button>
+                </div>
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">股票名称</label>
@@ -579,6 +680,16 @@ export default function WatchlistPage() {
                   value={form.stock_name}
                   onChange={(e) => setForm({ ...form, stock_name: e.target.value })}
                   className="w-full rounded-xl border border-slate-300 px-3 py-1.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">流通市值（亿元）</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  value={form.float_cap_yi}
+                  onChange={(e) => setForm({ ...form, float_cap_yi: e.target.value })}
+                  className="w-full font-num rounded-xl border border-slate-300 px-3 py-1.5 text-sm"
                 />
               </div>
               <div>

@@ -4,7 +4,6 @@ import asyncio
 import logging
 import math
 import random
-import time as pytime
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -18,7 +17,22 @@ from app.engine.calculator import (
     calc_limit_up_price,
     to_decimal,
 )
-from app.engine.rules import MarketRiskEvaluation, RuleEngine, StockOrderbookTick
+from app.engine.rules import RuleEngine, StockOrderbookTick
+from app.services.adapters import (
+    LiveOrderbookSnapshot,
+    OrderbookLevel,
+    OrderbookStateTracker,
+    UpstreamCircuitBreaker,
+    fetch_eastmoney_indices_and_breadth,
+    fetch_eastmoney_orderbook_single,
+    fetch_live_intraday_series,
+    fetch_live_pools_bundle,
+    fetch_market_breadth_xuangubao,
+    fetch_sina_orderbooks_batch,
+    fetch_tencent_indices_and_turnover,
+    fetch_tencent_orderbooks_batch,
+    normalize_stock_code,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -79,25 +93,31 @@ class MarketOverviewSnapshot:
 
 class MarketDataService:
     """
-    单飞行情采集与主备降级服务（Tech Design 4.2）：
-    - 东方财富主源连续 3 次超时 (>2s) 或返回空列表 -> 自动熔断切换至腾讯备源
-    - 每 60 秒半开探测东财主源恢复状态
+    单飞行情与真实五档盘口采集服务（Tech Design 4.2）：
+    - 东方财富 push2 主源连续 3 次超时/502 -> 熔断 60 秒并自动切换腾讯 / 新浪备源
+    - 东方财富 push2ex 涨停池/炸板池/跌停池 + 选股宝宽度 + 腾讯五档批量盘口协同补全
+    - 进程内 OrderbookStateTracker 实时计算卖一 3 秒衰减率与连续封板时长
     - 严禁 0 值兜底：接口均失败时写入 None（MISSING）
     """
 
     def __init__(self, rule_engine: RuleEngine) -> None:
         self.rule_engine = rule_engine
         self.scenario: str = "launch_window"  # launch_window | climax_p0_veto | ebb_nuclear | data_missing | live_feed
-        self._em_fail_count: int = 0
-        self._circuit_open_until: float = 0.0
-        self._active_source: str = "eastmoney_live"
+        self.em_breaker = UpstreamCircuitBreaker(fail_threshold=3, open_seconds=60.0)
+        self.orderbook_tracker = OrderbookStateTracker()
         self._tick_counter: int = 0
         self._lock = asyncio.Lock()
+        self._ob_lock = asyncio.Lock()
+        self._pool_by_code: dict[str, dict[str, Any]] = {}
+        self.live_orderbooks: dict[str, LiveOrderbookSnapshot] = {}
+        self.live_orderbook_meta: dict[str, dict[str, Any]] = {}
         self.latest_snapshot: MarketOverviewSnapshot = self._build_scenario_snapshot("launch_window")
-        self.live_quotes: dict[str, dict[str, Any]] = {}
 
-    def _get_freshness_tag(self) -> str:
+    def _get_freshness_tag(self, snap_date_str: Optional[str] = None) -> str:
         now = datetime.now()
+        today_str = date.today().isoformat()
+        if snap_date_str and snap_date_str != today_str:
+            return "非今日快照"
         if now.weekday() >= 5:
             return "非今日快照"
         t = now.time()
@@ -108,7 +128,6 @@ class MarketDataService:
         return "非今日快照"
 
     def _build_intraday_series(self, base_price: float, drift_pct: float) -> list[dict[str, Any]]:
-        """Generate realistic intraday 1-min points for Lightweight Charts."""
         today = date.today()
         start_dt = datetime.combine(today, time(9, 30))
         points: list[dict[str, Any]] = []
@@ -169,11 +188,10 @@ class MarketDataService:
             )
 
         if scenario == "climax_p0_veto":
-            # Matches PRD 3.1 / 3.2 real case: 封板率 41.7%, 炸板率 58.3%, 高潮分歧 87° -> P0 强制否决
             limit_up = 45
             broken = 63
-            seal_rate = round((limit_up / (limit_up + broken)) * 100.0, 1)  # 41.7%
-            broken_rate = round(100.0 - seal_rate, 1)  # 58.3%
+            seal_rate = round((limit_up / (limit_up + broken)) * 100.0, 1)
+            broken_rate = round(100.0 - seal_rate, 1)
             limit_down = 9
             big_loss = 21
             up_count = 3420
@@ -291,11 +309,11 @@ class MarketDataService:
                 intraday_series=self._build_intraday_series(3311.77, -1.62),
             )
 
-        # Default: launch_window (启动 / 发酵期 — 黄金出手窗口)
+        # Default: launch_window
         limit_up = 64
         broken = 20
-        seal_rate = round((limit_up / (limit_up + broken)) * 100.0, 1)  # 76.2%
-        broken_rate = round(100.0 - seal_rate, 1)  # 23.8%
+        seal_rate = round((limit_up / (limit_up + broken)) * 100.0, 1)
+        broken_rate = round(100.0 - seal_rate, 1)
         limit_down = 3
         big_loss = 6
         up_count = 3680
@@ -311,10 +329,10 @@ class MarketDataService:
         return MarketOverviewSnapshot(
             trade_date=today_str,
             updated_at=now_str,
-            freshness_tag="盘中实时" if self._get_freshness_tag() == "盘中实时" else "盘中实时",
+            freshness_tag="盘中实时",
             data_source="eastmoney_live",
-            data_source_label="东方财富实时",
-            is_snapshot_delayed=True,  # 普通快照标注延迟提示（PRD 8.1）
+            data_source_label="演练快照（启动发酵）",
+            is_snapshot_delayed=True,
             scenario=scenario,
             indices=[
                 IndexQuote("000001", "上证指数", round(3356.82 + jitter, 2), round(0.76 + jitter * 0.08, 2), 25.32),
@@ -354,117 +372,254 @@ class MarketDataService:
             intraday_series=self._build_intraday_series(3331.50, 0.76),
         )
 
-    async def _fetch_eastmoney_indices(self) -> Optional[list[IndexQuote]]:
-        """Lightweight async EastMoney index quote adapter with 2s timeout."""
-        url = "https://push2.eastmoney.com/api/qt/ulist.np/get"
-        params = {
-            "fltt": "2",
-            "invt": "2",
-            "fields": "f2,f3,f4,f12,f14",
-            "secids": "1.000001,0.399001,0.399006",
-        }
-        try:
-            async with httpx.AsyncClient(timeout=2.0) as client:
-                resp = await client.get(url, params=params, headers={"User-Agent": "Mozilla/5.0"})
-                data = resp.json()
-                diff = data.get("data", {}).get("diff", [])
-                if not diff:
-                    return None
-                return [
-                    IndexQuote(
-                        code=str(item.get("f12", "")),
-                        name=str(item.get("f14", "")),
-                        price=float(item["f2"]) if item.get("f2") not in (None, "-") else None,
-                        pct_change=float(item["f3"]) if item.get("f3") not in (None, "-") else None,
-                        change=float(item["f4"]) if item.get("f4") not in (None, "-") else None,
-                    )
-                    for item in diff
-                ]
-        except Exception as exc:
-            logger.debug("EastMoney fetch failed: %s", exc)
-            return None
-
-    async def _fetch_tencent_indices(self) -> Optional[list[IndexQuote]]:
-        """Tencent fallback index quote adapter with 2s timeout."""
-        url = "https://qt.gtimg.cn/q=sh000001,sz399001,sz399006"
-        try:
-            async with httpx.AsyncClient(timeout=2.0) as client:
-                resp = await client.get(url, headers={"User-Agent": "Mozilla/5.0"})
-                lines = [ln.strip() for ln in resp.text.splitlines() if "=" in ln]
-                quotes: list[IndexQuote] = []
-                for ln in lines:
-                    parts = ln.split('="')[1].rstrip('";').split("~")
-                    if len(parts) > 33:
-                        quotes.append(
-                            IndexQuote(
-                                code=parts[2],
-                                name=parts[1],
-                                price=float(parts[3]) if parts[3] else None,
-                                change=float(parts[31]) if parts[31] else None,
-                                pct_change=float(parts[32]) if parts[32] else None,
-                            )
-                        )
-                return quotes if quotes else None
-        except Exception as exc:
-            logger.debug("Tencent fallback failed: %s", exc)
-            return None
-
     async def refresh_market_snapshot(self) -> MarketOverviewSnapshot:
-        """Single-flight refresh with 3-strike circuit breaker & 60s half-open recovery."""
+        """
+        Single-flight market refresh.
+        In `live_feed` mode: queries real EastMoney/Tencent/Xuangubao APIs concurrently
+        with 3-strike circuit breaker and strict MISSING sentinels (no zero-fill).
+        """
         async with self._lock:
             self._tick_counter += 1
             if self.scenario != "live_feed":
                 self.latest_snapshot = self._build_scenario_snapshot(self.scenario)
                 return self.latest_snapshot
 
-            now_ts = pytime.monotonic()
-            indices: Optional[list[IndexQuote]] = None
-            source_used = "eastmoney_live"
-            source_label = "东方财富实时"
+            async with httpx.AsyncClient(follow_redirects=True) as client:
+                # 1. Indices & turnover (EastMoney primary -> Tencent fallback)
+                idx_payload: Optional[dict[str, Any]] = None
+                if self.em_breaker.allow_request():
+                    idx_payload = await fetch_eastmoney_indices_and_breadth(client)
+                    if idx_payload:
+                        self.em_breaker.record_success()
+                    else:
+                        self.em_breaker.record_failure()
 
-            if now_ts >= self._circuit_open_until:
-                indices = await self._fetch_eastmoney_indices()
-                if indices:
-                    self._em_fail_count = 0
-                else:
-                    self._em_fail_count += 1
-                    if self._em_fail_count >= 3:
-                        self._circuit_open_until = now_ts + 60.0
-                        logger.warning("EastMoney circuit breaker OPEN for 60s -> switching to Tencent fallback")
+                if idx_payload is None:
+                    idx_payload = await fetch_tencent_indices_and_turnover(client)
 
-            if indices is None:
-                indices = await self._fetch_tencent_indices()
-                if indices:
-                    source_used = "tencent_fallback"
-                    source_label = "腾讯行情备源（东财熔断切换）"
+                # 2. Concurrently fetch ZT/ZB/DT pools, breadth fallback, and intraday series
+                pools_task = fetch_live_pools_bundle(client)
+                series_task = fetch_live_intraday_series(client, "sh000001")
+                need_breadth = idx_payload is None or idx_payload.get("up_count") is None
+                breadth_task = fetch_market_breadth_xuangubao(client) if need_breadth else asyncio.sleep(0, result=None)
 
-            if indices is None:
-                # Strict MISSING sentinel — never zero-fill!
+                pools, series, breadth_fallback = await asyncio.gather(
+                    pools_task, series_task, breadth_task
+                )
+
+            if idx_payload is None and pools is None:
                 snap = self._build_scenario_snapshot("data_missing")
                 snap.scenario = "live_feed"
                 self.latest_snapshot = snap
                 return snap
 
-            base = self._build_scenario_snapshot("launch_window")
-            base.scenario = "live_feed"
-            base.indices = indices
-            base.data_source = source_used
-            base.data_source_label = source_label
-            base.freshness_tag = self._get_freshness_tag()
-            self.latest_snapshot = base
-            return base
+            now_str = datetime.now().strftime("%H:%M:%S")
+            trade_date_str = (pools or {}).get("trade_date") or date.today().isoformat()
+            if pools:
+                self._pool_by_code = pools.get("pool_by_code") or {}
+
+            indices = [
+                IndexQuote(
+                    code=it["code"],
+                    name=it["name"],
+                    price=it["price"],
+                    pct_change=it["pct_change"],
+                    change=it["change"],
+                    status="OK" if it["price"] is not None else "MISSING",
+                )
+                for it in (idx_payload or {}).get("indices", [])
+            ]
+            if not indices:
+                indices = [
+                    IndexQuote("000001", "上证指数", None, None, None, "MISSING"),
+                    IndexQuote("399001", "深证成指", None, None, None, "MISSING"),
+                    IndexQuote("399006", "创业板指", None, None, None, "MISSING"),
+                ]
+
+            up_count = (idx_payload or {}).get("up_count")
+            down_count = (idx_payload or {}).get("down_count")
+            flat_count = (idx_payload or {}).get("flat_count")
+            if (up_count is None or down_count is None) and isinstance(breadth_fallback, dict):
+                up_count = breadth_fallback.get("up_count")
+                down_count = breadth_fallback.get("down_count")
+
+            seal_rate = (pools or {}).get("seal_rate")
+            broken_rate = (pools or {}).get("broken_rate")
+            limit_up_count = (pools or {}).get("limit_up_count")
+            limit_down_count = (pools or {}).get("limit_down_count")
+            broken_board_count = (pools or {}).get("broken_board_count")
+            max_streak = (pools or {}).get("max_streak")
+            streak_2plus = (pools or {}).get("streak_2plus_count")
+            ylu_avg = (pools or {}).get("yesterday_lu_avg_pct")
+            ylu_big_loss_ratio = (pools or {}).get("yesterday_lu_big_loss_ratio")
+            big_loss_count = (pools or {}).get("big_loss_count")
+
+            emotion_temp = calc_emotion_temperature(
+                up_count=up_count,
+                down_count=down_count,
+                seal_rate=seal_rate,
+                max_streak=max_streak,
+                streak_2plus_count=streak_2plus,
+                yesterday_lu_avg_pct=ylu_avg,
+                limit_down_count=limit_down_count,
+                big_loss_count=big_loss_count,
+            )
+
+            risk_eval = self.rule_engine.evaluate_market_p0(
+                broken_rate=broken_rate,
+                limit_down_count=limit_down_count,
+                yesterday_lu_big_loss_ratio=ylu_big_loss_ratio,
+                emotion_temp=emotion_temp,
+            )
+
+            src_code = (idx_payload or {}).get("source", "eastmoney_live")
+            if src_code == "eastmoney_live":
+                src_label = "实盘·东方财富主源"
+            else:
+                src_label = "实盘·腾讯行情+东财涨跌停池"
+
+            self.latest_snapshot = MarketOverviewSnapshot(
+                trade_date=trade_date_str,
+                updated_at=now_str,
+                freshness_tag=self._get_freshness_tag(trade_date_str),
+                data_source=src_code,
+                data_source_label=src_label,
+                is_snapshot_delayed=True,
+                scenario="live_feed",
+                indices=indices,
+                turnover_trillion=(idx_payload or {}).get("turnover_trillion"),
+                emotion_temp=emotion_temp,
+                up_count=up_count,
+                down_count=down_count,
+                flat_count=flat_count,
+                limit_up_count=limit_up_count,
+                limit_down_count=limit_down_count,
+                broken_board_count=broken_board_count,
+                seal_rate=seal_rate,
+                broken_rate=broken_rate,
+                yesterday_lu_avg_pct=ylu_avg,
+                yesterday_lu_big_loss_ratio=ylu_big_loss_ratio,
+                max_streak=max_streak,
+                streak_2plus_count=streak_2plus,
+                top_sector=(pools or {}).get("top_sector"),
+                top_sector_count=(pools or {}).get("top_sector_count"),
+                top_sector_source="口径：东方财富行业/概念",
+                big_loss_count=big_loss_count,
+                risk=asdict(risk_eval),
+                ladder=(pools or {}).get("ladder", []),
+                sectors=(pools or {}).get("sectors", []),
+                intraday_series=series,
+            )
+            return self.latest_snapshot
+
+    async def refresh_live_orderbooks(self, codes: list[str]) -> dict[str, LiveOrderbookSnapshot]:
+        """
+        High-frequency (1–3s) 5-level orderbook batch refresh strictly scoped to
+        active watchlist (≤ 5) + open positions.
+        Fallback chain: EastMoney L5 (circuit-breaker protected) -> Tencent L5 batch -> Sina L5 batch.
+        """
+        norm_codes = list({normalize_stock_code(c) for c in codes if c})
+        if not norm_codes:
+            return {}
+
+        async with self._ob_lock:
+            fetched: dict[str, LiveOrderbookSnapshot] = {}
+            async with httpx.AsyncClient(follow_redirects=True) as client:
+                if self.em_breaker.allow_request() and len(norm_codes) <= 6:
+                    em_results = await asyncio.gather(
+                        *(fetch_eastmoney_orderbook_single(client, c) for c in norm_codes)
+                    )
+                    em_ok = [r for r in em_results if r is not None]
+                    if em_ok:
+                        self.em_breaker.record_success()
+                        for r in em_ok:
+                            fetched[r.stock_code] = r
+                    else:
+                        self.em_breaker.record_failure()
+
+                missing_codes = [c for c in norm_codes if c not in fetched]
+                if missing_codes:
+                    qq_res = await fetch_tencent_orderbooks_batch(client, missing_codes)
+                    fetched.update(qq_res)
+
+                still_missing = [c for c in norm_codes if c not in fetched]
+                if still_missing:
+                    sina_res = await fetch_sina_orderbooks_batch(client, still_missing)
+                    fetched.update(sina_res)
+
+            for code, ob in fetched.items():
+                self.live_orderbooks[code] = ob
+                self.live_orderbook_meta[code] = self.orderbook_tracker.update(
+                    ob, pool_meta=self._pool_by_code.get(code)
+                )
+
+            return fetched
+
+    async def lookup_stock_quote(self, code: str) -> Optional[dict[str, Any]]:
+        """On-demand real quote lookup (for Watchlist Add form auto-fill)."""
+        c = normalize_stock_code(code)
+        res = await self.refresh_live_orderbooks([c])
+        ob = res.get(c)
+        if not ob:
+            return None
+        lu = calc_limit_up_price(ob.prev_close)
+        return {
+            "stock_code": ob.stock_code,
+            "stock_name": ob.stock_name,
+            "prev_close": float(ob.prev_close),
+            "open_price": float(ob.open_price),
+            "current_price": float(ob.current_price),
+            "limit_up_price": float(lu),
+            "exact_limit_up_pct": calc_exact_limit_up_pct(ob.prev_close),
+            "pct_change": ob.pct_change,
+            "vwap": float(ob.vwap),
+            "turnover_pct": ob.turnover_pct,
+            "float_cap_yi": ob.float_cap_yi,
+            "vol_ratio": ob.vol_ratio,
+            "bids": [asdict(b) for b in ob.bids],
+            "asks": [asdict(a) for a in ob.asks],
+            "source": ob.source,
+            "quote_time": ob.quote_time,
+        }
 
     def set_scenario(self, scenario: str) -> MarketOverviewSnapshot:
         valid = {"launch_window", "climax_p0_veto", "ebb_nuclear", "data_missing", "live_feed"}
         if scenario not in valid:
             raise ValueError(f"Unsupported scenario: {scenario}")
         self.scenario = scenario
-        self.latest_snapshot = self._build_scenario_snapshot(
-            "launch_window" if scenario == "live_feed" else scenario
-        )
-        if scenario == "live_feed":
+        if scenario != "live_feed":
+            self.latest_snapshot = self._build_scenario_snapshot(scenario)
+        else:
             self.latest_snapshot.scenario = "live_feed"
         return self.latest_snapshot
+
+    def _synthesize_l5_levels(
+        self, cur_price: Decimal, lu_price: Decimal, seal_wan: float, ask1_wan: float
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Build clean 5-level Bid/Ask ladder for demo scenarios."""
+        cp = float(cur_price)
+        bids: list[dict[str, Any]] = []
+        asks: list[dict[str, Any]] = []
+        if cur_price >= lu_price and seal_wan > 0:
+            for i in range(5):
+                p = round(cp - i * 0.01, 2)
+                amt = round(seal_wan if i == 0 else max(80.0, seal_wan * (0.14 / (i + 1))), 1)
+                hands = int((amt * 10000.0) / (p * 100.0)) if p > 0 else 0
+                bids.append({"price": p, "hands": hands, "amount_wan": amt})
+                asks.append({"price": 0.0, "hands": 0, "amount_wan": 0.0})
+        else:
+            for i in range(5):
+                bp = round(cp - i * 0.01, 2)
+                b_amt = round(max(65.0, 260.0 - i * 35.0), 1)
+                bids.append(
+                    {"price": bp, "hands": int((b_amt * 10000.0) / (bp * 100.0)), "amount_wan": b_amt}
+                )
+                ap = round(min(float(lu_price), cp + (i + 1) * 0.01), 2)
+                a_amt = round(ask1_wan if i == 0 else max(90.0, ask1_wan * (0.65 + i * 0.12)), 1)
+                asks.append(
+                    {"price": ap, "hands": int((a_amt * 10000.0) / (ap * 100.0)), "amount_wan": a_amt}
+                )
+        return bids, asks
 
     def build_watchlist_live_tick(
         self,
@@ -476,18 +631,56 @@ class MarketDataService:
         trigger_mode: str,
         is_active: bool,
         index_in_list: int = 0,
-    ) -> StockOrderbookTick:
+    ) -> tuple[StockOrderbookTick, dict[str, Any]]:
         """
-        Build live orderbook tick for a watchlist stock.
-        Uses deterministic realistic intraday states for each stock slot so all PRD states
-        (P2 Mode B 封板确认, P2 Mode A 扫板, P3 准备预警, 反向否决) are clearly observable.
+        Return (StockOrderbookTick, extra_orderbook_payload).
+        In `live_feed` mode uses real Tencent/EastMoney/Sina L5 orderbook + OrderbookStateTracker.
         """
+        code_norm = normalize_stock_code(stock_code)
+        if self.scenario == "live_feed" and code_norm in self.live_orderbooks:
+            ob = self.live_orderbooks[code_norm]
+            meta = self.live_orderbook_meta.get(code_norm, {})
+            lu_price = calc_limit_up_price(ob.prev_close)
+            tick = StockOrderbookTick(
+                stock_code=ob.stock_code,
+                stock_name=ob.stock_name or stock_name,
+                prev_close=ob.prev_close,
+                limit_up_price=lu_price,
+                current_price=ob.current_price,
+                pct_change=ob.pct_change,
+                vwap=ob.vwap,
+                turnover_pct=ob.turnover_pct,
+                ask1_amount_wan=ob.ask1_amount_wan,
+                ask1_decay_3s_pct=meta.get("ask1_decay_3s_pct", 0.0),
+                ask1_to_5_total_wan=ob.ask1_to_5_total_wan,
+                seal_amount_wan=meta.get("seal_amount_wan", ob.seal_amount_wan),
+                float_cap_yi=ob.float_cap_yi or float_cap_yi,
+                sealed_seconds=meta.get("sealed_seconds", 0),
+                broken_count=meta.get("broken_count", 0),
+                max_pullback_after_break_pct=meta.get("max_pullback_after_break_pct", 0.0),
+                first_touch_time=meta.get("first_touch_time"),
+                sector=sector,
+                sector_limit_up_count=self.latest_snapshot.top_sector_count or 0,
+                trigger_mode=trigger_mode,
+                is_in_active_watchlist=is_active,
+            )
+            extra = {
+                "bids": [asdict(b) for b in ob.bids],
+                "asks": [asdict(a) for a in ob.asks],
+                "orderbook_source": ob.source,
+                "quote_time": ob.quote_time,
+                "live_prev_close": float(ob.prev_close),
+                "live_limit_up_price": float(lu_price),
+                "live_exact_limit_up_pct": calc_exact_limit_up_pct(ob.prev_close),
+            }
+            return tick, extra
+
+        # Deterministic demo scenario states
         lu_price = calc_limit_up_price(prev_close)
         slot = index_in_list % 5
         wobble = Decimal(str(((self._tick_counter + index_in_list) % 3 - 1) * 0.01))
 
         if slot == 0:
-            # 强势封板确认（满足模式 B 首封确认: 封单 4200万, 稳封 48秒）
             cur_price = lu_price
             vwap = (prev_close * Decimal("1.062")).quantize(Decimal("0.01"))
             ask1_wan = 0.0
@@ -500,7 +693,6 @@ class MarketDataService:
             turnover = 14.2
             first_touch = time(9, 42)
         elif slot == 1:
-            # 扫板临门一脚（满足模式 A 扫板: 触及涨停-0.01, 卖一快速衰减 68%, 剩 320万）
             cur_price = lu_price - Decimal("0.01")
             vwap = (prev_close * Decimal("1.055")).quantize(Decimal("0.01"))
             ask1_wan = 320.0
@@ -513,7 +705,6 @@ class MarketDataService:
             turnover = 18.6
             first_touch = time(9, 54)
         elif slot == 2:
-            # P3 准备预警（涨幅 +8.65%, 距精准涨停价 1.38%）
             cur_price = (prev_close * Decimal("1.0865") + wobble).quantize(Decimal("0.01"))
             if cur_price >= lu_price:
                 cur_price = lu_price - Decimal("0.05")
@@ -528,7 +719,6 @@ class MarketDataService:
             turnover = 11.8
             first_touch = None
         elif slot == 3:
-            # 分歧回封（首次炸板回落 1.4%, 放量回封 2950万）
             cur_price = lu_price
             vwap = (prev_close * Decimal("1.071")).quantize(Decimal("0.01"))
             ask1_wan = 0.0
@@ -541,7 +731,6 @@ class MarketDataService:
             turnover = 22.4
             first_touch = time(10, 12)
         else:
-            # 触发个股反向否决（高频烂板 3 次 / 换手 37.8%）
             cur_price = lu_price
             vwap = (prev_close * Decimal("1.068")).quantize(Decimal("0.01"))
             ask1_wan = 0.0
@@ -555,7 +744,7 @@ class MarketDataService:
             first_touch = time(10, 35)
 
         pct = float(((cur_price - prev_close) / prev_close) * Decimal("100"))
-        return StockOrderbookTick(
+        tick = StockOrderbookTick(
             stock_code=stock_code,
             stock_name=stock_name,
             prev_close=prev_close,
@@ -578,25 +767,51 @@ class MarketDataService:
             trigger_mode=trigger_mode,
             is_in_active_watchlist=is_active,
         )
+        bids, asks = self._synthesize_l5_levels(cur_price, lu_price, seal_wan, ask1_wan)
+        extra = {
+            "bids": bids,
+            "asks": asks,
+            "orderbook_source": "simulated_l5",
+            "quote_time": datetime.now().strftime("%H:%M:%S"),
+            "live_prev_close": float(prev_close),
+            "live_limit_up_price": float(lu_price),
+            "live_exact_limit_up_pct": calc_exact_limit_up_pct(prev_close),
+        }
+        return tick, extra
 
-    def get_position_live_price(self, stock_code: str, prev_close: Decimal, was_sealed_yesterday: bool) -> dict[str, Any]:
-        """Return live quote + intraday VWAP for an open position."""
+    def get_position_live_price(
+        self, stock_code: str, prev_close: Decimal, was_sealed_yesterday: bool
+    ) -> dict[str, Any]:
+        code_norm = normalize_stock_code(stock_code)
+        if self.scenario == "live_feed" and code_norm in self.live_orderbooks:
+            ob = self.live_orderbooks[code_norm]
+            lu = calc_limit_up_price(ob.prev_close)
+            return {
+                "prev_close": ob.prev_close,
+                "open_price": ob.open_price,
+                "current_price": ob.current_price,
+                "vwap": ob.vwap,
+                "limit_up_price": lu,
+                "exact_limit_up_pct": calc_exact_limit_up_pct(ob.prev_close),
+                "source": ob.source,
+            }
+
         pc = to_decimal(prev_close)
         lu = calc_limit_up_price(pc)
         if not was_sealed_yesterday:
-            # 昨日炸板 -> 今日低开 -3.6%, 跌破均线
             open_p = (pc * Decimal("0.964")).quantize(Decimal("0.01"))
             vwap = (pc * Decimal("0.972")).quantize(Decimal("0.01"))
             cur_p = (pc * Decimal("0.958")).quantize(Decimal("0.01"))
         else:
-            # 强势高开 +4.2%, 站稳分时均线
             open_p = (pc * Decimal("1.042")).quantize(Decimal("0.01"))
             vwap = (pc * Decimal("1.051")).quantize(Decimal("0.01"))
             cur_p = (pc * Decimal("1.064")).quantize(Decimal("0.01"))
         return {
+            "prev_close": pc,
             "open_price": open_p,
             "current_price": cur_p,
             "vwap": vwap,
             "limit_up_price": lu,
             "exact_limit_up_pct": calc_exact_limit_up_pct(pc),
+            "source": "simulated_l5",
         }

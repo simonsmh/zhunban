@@ -34,7 +34,9 @@ from app.engine.calculator import (
     to_decimal,
 )
 from app.engine.rules import MarketRiskEvaluation, PositionExitTick, RuleEngine, RuleSignal
+from app.services.adapters import normalize_stock_code
 from app.services.market_data import MarketDataService
+from app.services.news_service import sync_live_news_and_announcements
 from app.services.push_service import push_service
 from app.services.ws_manager import ws_manager
 
@@ -123,6 +125,14 @@ async def get_market_overview(db: AsyncSession = Depends(get_db)) -> dict[str, A
     return payload
 
 
+@router.get("/api/quotes/lookup")
+async def lookup_quote(code: str = Query(..., min_length=6, max_length=12)) -> dict[str, Any]:
+    quote = await market_service.lookup_stock_quote(code)
+    if not quote:
+        raise HTTPException(status_code=404, detail="未查询到该股票实盘行情，请检查 6 位股票代码")
+    return quote
+
+
 @router.get("/api/watchlist")
 async def list_watchlist(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     today = date.today()
@@ -130,6 +140,15 @@ async def list_watchlist(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
         select(WatchlistPlan).where(WatchlistPlan.trade_date == today).order_by(WatchlistPlan.id.asc())
     )
     plans = list(res.scalars().all())
+    if market_service.scenario == "live_feed" and plans:
+        missing = [
+            p.stock_code
+            for p in plans
+            if normalize_stock_code(p.stock_code) not in market_service.live_orderbooks
+        ]
+        if missing:
+            await market_service.refresh_live_orderbooks(missing)
+
     risk = _current_risk_eval()
     snap = market_service.latest_snapshot
     analytics = await _get_analytics_summary(db)
@@ -139,7 +158,6 @@ async def list_watchlist(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
         risk.single_pos_cap, available_cap, analytics["cooling_off_active"]
     )
 
-    # Load recent announcement risks to cross-check watchlist stocks
     news_res = await db.execute(
         select(NewsEvent).where(NewsEvent.event_type == "ANNOUNCEMENT_RISK").order_by(desc(NewsEvent.published_at))
     )
@@ -159,7 +177,7 @@ async def list_watchlist(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
 
     items: list[dict[str, Any]] = []
     for idx, p in enumerate(plans):
-        tick = market_service.build_watchlist_live_tick(
+        tick, ob_extra = market_service.build_watchlist_live_tick(
             stock_code=p.stock_code,
             stock_name=p.stock_name,
             prev_close=p.prev_close,
@@ -177,19 +195,18 @@ async def list_watchlist(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
             source_label=snap.data_source_label,
             use_debounce=True,
         )
-        exact_lu_pct = calc_exact_limit_up_pct(p.prev_close)
         items.append(
             {
                 "id": p.id,
                 "trade_date": str(p.trade_date),
                 "stock_code": p.stock_code,
-                "stock_name": p.stock_name,
+                "stock_name": tick.stock_name,
                 "sector": p.sector,
                 "board_position": p.board_position,
-                "prev_close": float(p.prev_close),
-                "limit_up_price": float(p.limit_up_price),
-                "exact_limit_up_pct": exact_lu_pct,
-                "float_cap_yi": p.float_cap_yi,
+                "prev_close": ob_extra["live_prev_close"],
+                "limit_up_price": ob_extra["live_limit_up_price"],
+                "exact_limit_up_pct": ob_extra["live_exact_limit_up_pct"],
+                "float_cap_yi": tick.float_cap_yi,
                 "auction_pct": p.auction_pct,
                 "auction_vol_ratio": p.auction_vol_ratio,
                 "auction_status": p.auction_status,
@@ -216,6 +233,10 @@ async def list_watchlist(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
                     "status": eval_res["status"],
                     "reverse_veto_reason": eval_res["reverse_veto_reason"],
                     "p0_blocked": eval_res["p0_blocked"],
+                    "bids": ob_extra["bids"],
+                    "asks": ob_extra["asks"],
+                    "orderbook_source": ob_extra["orderbook_source"],
+                    "quote_time": ob_extra["quote_time"],
                 },
             }
         )
@@ -324,29 +345,84 @@ async def run_auction_check(
     return {"checked": len(results), "results": results}
 
 
+@router.post("/api/watchlist/sync-auction")
+async def sync_auction_from_live_quotes(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    """Pull real 09:25 opening price & volume ratio for today's watchlist and apply PRD 4.2 rules."""
+    today = date.today()
+    res = await db.execute(select(WatchlistPlan).where(WatchlistPlan.trade_date == today))
+    plans = list(res.scalars().all())
+    if not plans:
+        return {"checked": 0, "results": []}
+
+    fetched = await market_service.refresh_live_orderbooks([p.stock_code for p in plans])
+    results = []
+    for plan in plans:
+        ob = fetched.get(normalize_stock_code(plan.stock_code))
+        if not ob or ob.prev_close <= 0:
+            continue
+        lu = calc_limit_up_price(ob.prev_close)
+        plan.prev_close = ob.prev_close
+        plan.limit_up_price = lu
+        plan.float_cap_yi = ob.float_cap_yi or plan.float_cap_yi
+        auction_pct = round(float(((ob.open_price - ob.prev_close) / ob.prev_close) * Decimal("100")), 2)
+        is_one_word = ob.open_price >= lu and ob.ask1_amount_wan == 0.0
+        status, note = evaluate_auction_snapshot(
+            auction_pct=auction_pct,
+            is_one_word_limit_up=is_one_word,
+            vol_ratio=ob.vol_ratio,
+        )
+        plan.auction_pct = auction_pct
+        plan.auction_vol_ratio = ob.vol_ratio
+        plan.auction_status = status
+        plan.auction_note = f"实盘同步（{ob.source}）：{note}"
+        plan.is_active = status in ("VALID", "WARN_HIGH_OPEN")
+        results.append(
+            {
+                "id": plan.id,
+                "stock_code": plan.stock_code,
+                "stock_name": plan.stock_name,
+                "auction_pct": auction_pct,
+                "status": status,
+                "note": plan.auction_note,
+            }
+        )
+    await db.commit()
+    return {"checked": len(results), "results": results}
+
+
 @router.get("/api/positions")
 async def list_positions(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     res = await db.execute(select(Position).where(Position.status == "OPEN").order_by(desc(Position.id)))
     positions = list(res.scalars().all())
-    snap = market_service.latest_snapshot
+    if market_service.scenario == "live_feed" and positions:
+        missing = [
+            p.stock_code
+            for p in positions
+            if normalize_stock_code(p.stock_code) not in market_service.live_orderbooks
+        ]
+        if missing:
+            await market_service.refresh_live_orderbooks(missing)
 
+    snap = market_service.latest_snapshot
     items = []
     total_market_value = 0.0
     total_float_pnl = 0.0
     for p in positions:
         live = market_service.get_position_live_price(p.stock_code, p.prev_close, p.was_sealed_yesterday)
         cur_price = live["current_price"]
+        live_pc = live.get("prev_close", p.prev_close)
+        live_lu = live.get("limit_up_price", p.limit_up_price)
         exit_eval = rule_engine.evaluate_next_day_exit(
             PositionExitTick(
                 stock_code=p.stock_code,
                 stock_name=p.stock_name,
-                prev_close=p.prev_close,
+                prev_close=live_pc,
                 open_price=live["open_price"],
                 current_price=cur_price,
                 vwap=live["vwap"],
-                limit_up_price=p.limit_up_price,
+                limit_up_price=live_lu,
                 was_sealed_yesterday=p.was_sealed_yesterday,
-                current_time=time(9, 48),  # Intraday monitoring window
+                current_time=datetime.now().time() if market_service.scenario == "live_feed" else time(9, 48),
             ),
             source_label=snap.data_source_label,
             use_debounce=True,
@@ -611,6 +687,19 @@ async def list_news(
     }
 
 
+@router.post("/api/news/sync")
+async def sync_news_live(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    """Pull live EastMoney company announcements for watchlist/positions and 7x24 fast news."""
+    today = date.today()
+    wl_res = await db.execute(select(WatchlistPlan.stock_code).where(WatchlistPlan.trade_date == today))
+    pos_res = await db.execute(select(Position.stock_code).where(Position.status == "OPEN"))
+    codes = list({c for c in list(wl_res.scalars().all()) + list(pos_res.scalars().all()) if c})
+    if not codes:
+        codes = ["000603", "601100", "002472"]
+    stats = await sync_live_news_and_announcements(db, codes)
+    return {"codes_checked": codes, **stats}
+
+
 @router.get("/api/alerts/history")
 async def list_alert_history(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     res = await db.execute(select(AlertHistory).order_by(desc(AlertHistory.id)).limit(50))
@@ -752,7 +841,9 @@ async def send_test_push() -> dict[str, Any]:
 
 
 @router.post("/api/sim/scenario")
-async def switch_scenario(body: ScenarioSwitchRequest) -> dict[str, Any]:
+async def switch_scenario(
+    body: ScenarioSwitchRequest, db: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
     try:
         snap = market_service.set_scenario(body.scenario)
     except ValueError as exc:
@@ -760,6 +851,12 @@ async def switch_scenario(body: ScenarioSwitchRequest) -> dict[str, Any]:
 
     if body.scenario == "live_feed":
         snap = await market_service.refresh_market_snapshot()
+        today = date.today()
+        wl_res = await db.execute(select(WatchlistPlan.stock_code).where(WatchlistPlan.trade_date == today))
+        pos_res = await db.execute(select(Position.stock_code).where(Position.status == "OPEN"))
+        codes = list({c for c in list(wl_res.scalars().all()) + list(pos_res.scalars().all()) if c})
+        if codes:
+            await market_service.refresh_live_orderbooks(codes)
 
     risk = _current_risk_eval()
     p0_signal = rule_engine.check_p0_transition_signal(

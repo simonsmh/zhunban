@@ -1,15 +1,21 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
 from datetime import datetime, timedelta
 from typing import Any
 
+import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import NewsEvent
+from app.services.adapters import (
+    fetch_eastmoney_fast_news,
+    fetch_eastmoney_stock_announcements,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +50,7 @@ def make_dedup_hash(stock_code: str | None, title: str) -> str:
 async def upsert_news_event(session: AsyncSession, payload: dict[str, Any]) -> bool:
     """
     Insert or upgrade news event following priority deduplication:
-    1 = 法定公告 (巨潮/交易所) > 2 = 权威快讯 (东财/财联社) > 3 = 社区
+    1 = 法定公告 (巨潮/交易所/东财公告) > 2 = 权威快讯 (东财/财联社) > 3 = 社区
     """
     dedup = make_dedup_hash(payload.get("stock_code"), payload["title"])
     existing = await session.scalar(select(NewsEvent).where(NewsEvent.dedup_hash == dedup))
@@ -73,6 +79,37 @@ async def upsert_news_event(session: AsyncSession, payload: dict[str, Any]) -> b
     session.add(ev)
     await session.commit()
     return True
+
+
+async def sync_live_news_and_announcements(
+    session: AsyncSession, watched_codes: list[str]
+) -> dict[str, int]:
+    """Pull live EastMoney company announcements for watched stocks + 7x24 fast news."""
+    inserted_ann = 0
+    inserted_news = 0
+
+    async with httpx.AsyncClient(follow_redirects=True) as client:
+        ann_task = fetch_eastmoney_stock_announcements(client, watched_codes, page_size=10)
+        news_task = fetch_eastmoney_fast_news(client, page_size=10)
+        announcements, fast_news = await asyncio.gather(ann_task, news_task)
+
+    for ann in announcements:
+        tags = detect_risk_tags(ann["title"], ann.get("summary", ""))
+        ann["risk_tags"] = tags
+        ann["event_type"] = "ANNOUNCEMENT_RISK" if tags else "CATALYST_NEWS"
+        if await upsert_news_event(session, ann):
+            inserted_ann += 1
+
+    for fn in fast_news:
+        if await upsert_news_event(session, fn):
+            inserted_news += 1
+
+    return {
+        "fetched_announcements": len(announcements),
+        "fetched_fast_news": len(fast_news),
+        "inserted_announcements": inserted_ann,
+        "inserted_fast_news": inserted_news,
+    }
 
 
 async def seed_initial_news(session: AsyncSession) -> None:

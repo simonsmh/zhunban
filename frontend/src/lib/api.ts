@@ -1,5 +1,6 @@
 import type {
   AlertHistoryItem,
+  LiveQuoteLookup,
   MarketOverview,
   NewsEventItem,
   OpenPosition,
@@ -55,8 +56,15 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ scenario }),
     }),
+  lookupQuote: (code: string) =>
+    request<LiveQuoteLookup>(`/api/quotes/lookup?code=${encodeURIComponent(code)}`),
 
   getWatchlist: () => request<WatchlistResponse>("/api/watchlist"),
+  syncWatchlistAuction: () =>
+    request<{ checked: number; results: Array<{ id: number; stock_name: string; status: string }> }>(
+      "/api/watchlist/sync-auction",
+      { method: "POST" }
+    ),
   addWatchlist: (payload: {
     stock_code: string;
     stock_name: string;
@@ -119,6 +127,14 @@ export const api = {
     request<{ items: NewsEventItem[] }>(
       eventType ? `/api/news?event_type=${encodeURIComponent(eventType)}` : "/api/news"
     ),
+  syncLiveNews: () =>
+    request<{
+      codes_checked: string[];
+      fetched_announcements: number;
+      fetched_fast_news: number;
+      inserted_announcements: number;
+      inserted_fast_news: number;
+    }>("/api/news/sync", { method: "POST" }),
 
   getAlertHistory: () => request<{ items: AlertHistoryItem[] }>("/api/alerts/history"),
   getVapidPublicKey: () => request<{ public_key: string }>("/api/push/vapid-public-key"),

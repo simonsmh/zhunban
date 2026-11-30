@@ -33,7 +33,7 @@ const SCENARIOS = [
   { id: "climax_p0_veto", label: "高潮分歧（P0熔断）" },
   { id: "ebb_nuclear", label: "退潮核按钮（P0）" },
   { id: "data_missing", label: "缺数演练（—）" },
-  { id: "live_feed", label: "东财/腾讯实盘源" },
+  { id: "live_feed", label: "实盘五档盘口（东财/腾讯/新浪）" },
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {

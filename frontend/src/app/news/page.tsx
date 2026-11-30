@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { AlertTriangle, ExternalLink, Flame, ShieldAlert, Tag } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ExternalLink, Flame, RefreshCw, ShieldAlert, Tag } from "lucide-react";
 import { api } from "@/lib/api";
 import { fmtTimeShort } from "@/lib/format";
 import type { NewsEventItem } from "@/lib/types";
@@ -17,6 +17,8 @@ export default function NewsPage() {
   const [tab, setTab] = useState("");
   const [items, setItems] = useState<NewsEventItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState(false);
+  const [syncMsg, setSyncMsg] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -40,14 +42,49 @@ export default function NewsPage() {
     }
   };
 
+  const handleSyncLive = async () => {
+    setSyncing(true);
+    setSyncMsg(null);
+    try {
+      const st = await api.syncLiveNews();
+      const res = await api.getNews(tab || undefined);
+      setItems(res.items);
+      setSyncMsg(
+        `已同步东方财富实时数据：拉取公告 ${st.fetched_announcements} 条（新增 ${st.inserted_announcements}）、7×24快讯 ${st.fetched_fast_news} 条（新增 ${st.inserted_fast_news}）`
+      );
+      setTimeout(() => setSyncMsg(null), 6000);
+    } finally {
+      setSyncing(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-xl font-extrabold tracking-tight text-slate-900">公告排雷与主线题材溯源</h1>
-        <p className="text-xs text-slate-500 mt-1">
-          按「法定公告（巨潮/交易所）&gt; 权威快讯（东财/财联社）」优先级去重合并 · 每条消息 100% 标注来源与原文直达链接
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-extrabold tracking-tight text-slate-900">公告排雷与主线题材溯源</h1>
+          <p className="text-xs text-slate-500 mt-1">
+            按「法定公告（巨潮/交易所）&gt; 权威快讯（东财/财联社）」优先级去重合并 · 每条消息 100% 标注来源与原文直达链接
+          </p>
+        </div>
+        <button
+          id="btn-sync-live-news"
+          type="button"
+          disabled={syncing}
+          onClick={handleSyncLive}
+          className="btn-tactile inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`} />
+          <span>{syncing ? "同步中..." : "同步东财实时公告与快讯"}</span>
+        </button>
       </div>
+
+      {syncMsg && (
+        <div className="flex items-center gap-2 rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-2.5 text-xs font-semibold text-emerald-800 animate-enter">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{syncMsg}</span>
+        </div>
+      )}
 
       {/* Segmented Filter Tabs */}
       <div className="inline-flex flex-wrap gap-1.5 p-1 rounded-xl bg-white border border-slate-200/80 shadow-2xs">

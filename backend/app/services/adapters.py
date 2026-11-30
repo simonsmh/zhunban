@@ -1,0 +1,1002 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+import time as pytime
+import uuid
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+from typing import Any, Optional
+
+import httpx
+
+from app.engine.calculator import calc_limit_up_price, to_decimal
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    ),
+    "Referer": "https://quote.eastmoney.com/",
+}
+
+SINA_HEADERS = {
+    "User-Agent": DEFAULT_HEADERS["User-Agent"],
+    "Referer": "https://finance.sina.com.cn",
+}
+
+
+def normalize_stock_code(code: str) -> str:
+    digits = "".join(ch for ch in code.strip() if ch.isdigit())
+    return digits.zfill(6)[:6] if digits else code.strip()
+
+
+def to_tencent_symbol(code: str) -> str:
+    c = normalize_stock_code(code)
+    if c.startswith(("6", "5", "9")):
+        return f"sh{c}"
+    if c.startswith(("8", "4")):
+        return f"bj{c}"
+    return f"sz{c}"
+
+
+def to_eastmoney_secid(code: str) -> str:
+    c = normalize_stock_code(code)
+    market = "1" if c.startswith(("6", "5", "9")) else "0"
+    return f"{market}.{c}"
+
+
+def _safe_float(val: Any) -> Optional[float]:
+    if val in (None, "", "-", "--"):
+        return None
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _safe_int(val: Any) -> int:
+    try:
+        return int(float(val))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _parse_hhmmss_int(val: Any) -> Optional[time]:
+    """Parse EastMoney integer time like 92500 or 143512 into datetime.time."""
+    if not val:
+        return None
+    s = str(int(val)).zfill(6)
+    try:
+        return time(int(s[0:2]), int(s[2:4]), int(s[4:6]))
+    except ValueError:
+        return None
+
+
+@dataclass
+class OrderbookLevel:
+    price: float
+    hands: int  # 1手 = 100股
+    amount_wan: float  # 万元
+
+
+@dataclass
+class LiveOrderbookSnapshot:
+    stock_code: str
+    stock_name: str
+    prev_close: Decimal
+    open_price: Decimal
+    current_price: Decimal
+    high_price: Decimal
+    low_price: Decimal
+    pct_change: float
+    vwap: Decimal
+    turnover_pct: float
+    float_cap_yi: float
+    vol_ratio: Optional[float]
+    amount_wan: float
+    bids: list[OrderbookLevel] = field(default_factory=list)  # Bid1 .. Bid5
+    asks: list[OrderbookLevel] = field(default_factory=list)  # Ask1 .. Ask5
+    seal_amount_wan: float = 0.0
+    ask1_amount_wan: float = 0.0
+    ask1_to_5_total_wan: float = 0.0
+    quote_time: str = ""
+    source: str = "tencent_l5"
+
+
+@dataclass
+class IntradayStockState:
+    ask1_history: deque[tuple[float, float]] = field(default_factory=lambda: deque(maxlen=40))
+    sealed_since: Optional[float] = None
+    was_sealed: bool = False
+    broken_count: int = 0
+    first_touch_time: Optional[time] = None
+    min_after_break: Optional[Decimal] = None
+
+
+class OrderbookStateTracker:
+    """
+    In-memory real-time orderbook state tracker (replaces Redis per Tech Design Section 2):
+    - Computes real 3-second Ask1 decay rate for Mode A (扫板模式)
+    - Computes real continuous sealed duration (seconds) for Mode B (首封确认 ≥ 30s)
+    - Tracks first limit-up touch time, broken count, and max pullback after break
+    """
+
+    def __init__(self) -> None:
+        self._states: dict[str, IntradayStockState] = {}
+        self._trade_date: date = date.today()
+
+    def _ensure_today(self) -> None:
+        today = date.today()
+        if today != self._trade_date:
+            self._states.clear()
+            self._trade_date = today
+
+    def update(
+        self,
+        ob: LiveOrderbookSnapshot,
+        pool_meta: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
+        self._ensure_today()
+        now_mono = pytime.monotonic()
+        st = self._states.setdefault(ob.stock_code, IntradayStockState())
+        lu_price = calc_limit_up_price(ob.prev_close)
+
+        # 1. Track Ask1 history & 3-second decay percentage
+        st.ask1_history.append((now_mono, ob.ask1_amount_wan))
+        ask1_decay_3s_pct = 0.0
+        ref_amt: Optional[float] = None
+        for ts, amt in st.ask1_history:
+            if now_mono - ts <= 4.5:
+                ref_amt = amt
+                break
+        if ref_amt is not None and ref_amt > 0 and ob.ask1_amount_wan < ref_amt:
+            ask1_decay_3s_pct = round(((ref_amt - ob.ask1_amount_wan) / ref_amt) * 100.0, 1)
+
+        # 2. Seal / break state machine
+        is_sealed_now = ob.current_price >= lu_price and ob.ask1_amount_wan == 0.0 and ob.seal_amount_wan > 0.0
+        touched_lu = ob.current_price >= lu_price or ob.high_price >= lu_price
+
+        if touched_lu and st.first_touch_time is None:
+            st.first_touch_time = datetime.now().time()
+
+        if is_sealed_now:
+            if st.sealed_since is None:
+                st.sealed_since = now_mono
+            st.was_sealed = True
+        else:
+            if st.was_sealed:
+                st.broken_count += 1
+                st.was_sealed = False
+            st.sealed_since = None
+            if st.broken_count > 0:
+                if st.min_after_break is None or ob.current_price < st.min_after_break:
+                    st.min_after_break = ob.current_price
+
+        sealed_seconds = int(now_mono - st.sealed_since) if st.sealed_since is not None else 0
+
+        # 3. Merge authoritative EastMoney ZT/ZB pool fields when available
+        broken_count = st.broken_count
+        first_touch = st.first_touch_time
+        seal_amount_wan = ob.seal_amount_wan
+
+        if pool_meta:
+            pool_zbc = _safe_int(pool_meta.get("zbc"))
+            broken_count = max(broken_count, pool_zbc)
+            pool_fbt = _parse_hhmmss_int(pool_meta.get("fbt"))
+            if pool_fbt is not None:
+                first_touch = pool_fbt
+            pool_fund = _safe_float(pool_meta.get("fund"))
+            if pool_fund is not None and pool_fund > 0 and is_sealed_now and seal_amount_wan <= 0:
+                seal_amount_wan = round(pool_fund / 10000.0, 1)
+            # If stock is already stably sealed in ZT pool, estimate sealed seconds from lbt
+            if is_sealed_now and sealed_seconds < 30:
+                pool_lbt = _parse_hhmmss_int(pool_meta.get("lbt"))
+                if pool_lbt is not None:
+                    now_dt = datetime.now()
+                    lbt_dt = datetime.combine(now_dt.date(), pool_lbt)
+                    diff = int((now_dt - lbt_dt).total_seconds())
+                    if diff > sealed_seconds:
+                        sealed_seconds = min(diff, 14400)
+
+        max_pullback_pct = 0.0
+        if broken_count > 0 and ob.prev_close > 0:
+            ref_low = st.min_after_break if st.min_after_break is not None else ob.low_price
+            if ref_low < lu_price:
+                max_pullback_pct = round(
+                    float(((lu_price - ref_low) / ob.prev_close) * Decimal("100")), 2
+                )
+
+        return {
+            "ask1_decay_3s_pct": ask1_decay_3s_pct,
+            "sealed_seconds": sealed_seconds,
+            "broken_count": broken_count,
+            "first_touch_time": first_touch,
+            "max_pullback_after_break_pct": max_pullback_pct,
+            "seal_amount_wan": round(seal_amount_wan, 1),
+        }
+
+
+class UpstreamCircuitBreaker:
+    """3-strike sliding failure breaker with 60s half-open recovery (Tech Design 4.2)."""
+
+    def __init__(self, fail_threshold: int = 3, open_seconds: float = 60.0) -> None:
+        self.fail_threshold = fail_threshold
+        self.open_seconds = open_seconds
+        self.fail_count = 0
+        self.open_until = 0.0
+
+    def allow_request(self) -> bool:
+        return pytime.monotonic() >= self.open_until
+
+    def record_success(self) -> None:
+        self.fail_count = 0
+        self.open_until = 0.0
+
+    def record_failure(self) -> None:
+        self.fail_count += 1
+        if self.fail_count >= self.fail_threshold:
+            self.open_until = pytime.monotonic() + self.open_seconds
+            logger.warning(
+                "EastMoney push2 circuit breaker OPEN for %.0fs after %d consecutive failures",
+                self.open_seconds,
+                self.fail_count,
+            )
+
+
+def _compute_level_amount_wan(price: float, hands: int) -> float:
+    return round((price * hands * 100.0) / 10000.0, 1)
+
+
+async def fetch_eastmoney_orderbook_single(
+    client: httpx.AsyncClient, code: str
+) -> Optional[LiveOrderbookSnapshot]:
+    """Primary L5 orderbook adapter via EastMoney push2.eastmoney.com."""
+    secid = to_eastmoney_secid(code)
+    url = "https://push2.eastmoney.com/api/qt/stock/get"
+    params = {
+        "fltt": "2",
+        "invt": "2",
+        "secid": secid,
+        "fields": (
+            "f43,f44,f45,f46,f47,f48,f57,f58,f60,f71,f117,f168,f170,f50,"
+            "f19,f20,f17,f18,f15,f16,f13,f14,f11,f12,"
+            "f39,f40,f37,f38,f35,f36,f33,f34,f31,f32"
+        ),
+    }
+    try:
+        resp = await client.get(url, params=params, headers=DEFAULT_HEADERS, timeout=2.0)
+        if resp.status_code != 200:
+            return None
+        d = resp.json().get("data")
+        if not isinstance(d, dict) or _safe_float(d.get("f43")) is None:
+            return None
+
+        cur = to_decimal(d["f43"])
+        prev = to_decimal(d.get("f60") or d["f43"])
+        open_p = to_decimal(d.get("f46") or d["f43"])
+        high_p = to_decimal(d.get("f44") or d["f43"])
+        low_p = to_decimal(d.get("f45") or d["f43"])
+        vwap = to_decimal(d.get("f71") or d["f43"])
+        lu_price = calc_limit_up_price(prev)
+
+        bid_pairs = [("f19", "f20"), ("f17", "f18"), ("f15", "f16"), ("f13", "f14"), ("f11", "f12")]
+        ask_pairs = [("f39", "f40"), ("f37", "f38"), ("f35", "f36"), ("f33", "f34"), ("f31", "f32")]
+
+        bids: list[OrderbookLevel] = []
+        for pf, vf in bid_pairs:
+            p = _safe_float(d.get(pf)) or 0.0
+            h = _safe_int(d.get(vf))
+            bids.append(OrderbookLevel(price=p, hands=h, amount_wan=_compute_level_amount_wan(p, h)))
+
+        asks: list[OrderbookLevel] = []
+        for pf, vf in ask_pairs:
+            p = _safe_float(d.get(pf)) or 0.0
+            h = _safe_int(d.get(vf))
+            asks.append(OrderbookLevel(price=p, hands=h, amount_wan=_compute_level_amount_wan(p, h)))
+
+        ask1_wan = asks[0].amount_wan if asks else 0.0
+        ask1_5_wan = round(sum(lv.amount_wan for lv in asks), 1)
+        seal_wan = bids[0].amount_wan if (cur >= lu_price and bids) else 0.0
+
+        return LiveOrderbookSnapshot(
+            stock_code=normalize_stock_code(str(d.get("f57", code))),
+            stock_name=str(d.get("f58", code)),
+            prev_close=prev,
+            open_price=open_p,
+            current_price=cur,
+            high_price=high_p,
+            low_price=low_p,
+            pct_change=round(_safe_float(d.get("f170")) or 0.0, 2),
+            vwap=vwap,
+            turnover_pct=round(_safe_float(d.get("f168")) or 0.0, 2),
+            float_cap_yi=round((_safe_float(d.get("f117")) or 0.0) / 1e8, 2),
+            vol_ratio=_safe_float(d.get("f50")),
+            amount_wan=round((_safe_float(d.get("f48")) or 0.0) / 10000.0, 1),
+            bids=bids,
+            asks=asks,
+            seal_amount_wan=seal_wan,
+            ask1_amount_wan=ask1_wan,
+            ask1_to_5_total_wan=ask1_5_wan,
+            quote_time=datetime.now().strftime("%H:%M:%S"),
+            source="eastmoney_l5",
+        )
+    except Exception as exc:
+        logger.debug("EastMoney L5 fetch failed for %s: %s", code, exc)
+        return None
+
+
+async def fetch_tencent_orderbooks_batch(
+    client: httpx.AsyncClient, codes: list[str]
+) -> dict[str, LiveOrderbookSnapshot]:
+    """
+    Fast batch 5-level orderbook adapter via Tencent qt.gtimg.cn.
+    Returns full Bid1-Bid5, Ask1-Ask5, VWAP (parts[51]), turnover (parts[38]), float cap (parts[44]).
+    """
+    if not codes:
+        return {}
+    symbols = ",".join(to_tencent_symbol(c) for c in codes)
+    url = f"https://qt.gtimg.cn/q={symbols}"
+    try:
+        resp = await client.get(url, headers={"User-Agent": DEFAULT_HEADERS["User-Agent"]}, timeout=2.5)
+        if resp.status_code != 200:
+            return {}
+        text = resp.content.decode("gbk", errors="replace")
+        results: dict[str, LiveOrderbookSnapshot] = {}
+
+        for line in text.splitlines():
+            if '="' not in line:
+                continue
+            body = line.split('="', 1)[1].rstrip('"; ')
+            parts = body.split("~")
+            if len(parts) < 46:
+                continue
+            cur_f = _safe_float(parts[3])
+            prev_f = _safe_float(parts[4])
+            if cur_f is None or prev_f is None or prev_f <= 0:
+                continue
+
+            code_norm = normalize_stock_code(parts[2])
+            cur = to_decimal(f"{cur_f:.2f}")
+            prev = to_decimal(f"{prev_f:.2f}")
+            open_f = _safe_float(parts[5]) or cur_f
+            high_f = _safe_float(parts[33]) or cur_f
+            low_f = _safe_float(parts[34]) or cur_f
+            lu_price = calc_limit_up_price(prev)
+
+            bids: list[OrderbookLevel] = []
+            for idx in (9, 11, 13, 15, 17):
+                p = _safe_float(parts[idx]) or 0.0
+                h = _safe_int(parts[idx + 1])
+                bids.append(OrderbookLevel(price=p, hands=h, amount_wan=_compute_level_amount_wan(p, h)))
+
+            asks: list[OrderbookLevel] = []
+            for idx in (19, 21, 23, 25, 27):
+                p = _safe_float(parts[idx]) or 0.0
+                h = _safe_int(parts[idx + 1])
+                asks.append(OrderbookLevel(price=p, hands=h, amount_wan=_compute_level_amount_wan(p, h)))
+
+            ask1_wan = asks[0].amount_wan if asks else 0.0
+            ask1_5_wan = round(sum(lv.amount_wan for lv in asks), 1)
+            seal_wan = bids[0].amount_wan if (cur >= lu_price and bids) else 0.0
+
+            vwap_f = _safe_float(parts[51]) if len(parts) > 51 else None
+            if not vwap_f or vwap_f <= 0:
+                vol_hands = _safe_float(parts[6]) or 0.0
+                amt_wan = _safe_float(parts[37]) or 0.0
+                vwap_f = (amt_wan * 10000.0) / (vol_hands * 100.0) if vol_hands > 0 else cur_f
+
+            qtime_raw = parts[30] if len(parts) > 30 else ""
+            qtime = (
+                f"{qtime_raw[8:10]}:{qtime_raw[10:12]}:{qtime_raw[12:14]}"
+                if len(qtime_raw) >= 14
+                else datetime.now().strftime("%H:%M:%S")
+            )
+
+            results[code_norm] = LiveOrderbookSnapshot(
+                stock_code=code_norm,
+                stock_name=parts[1].strip(),
+                prev_close=prev,
+                open_price=to_decimal(f"{open_f:.2f}"),
+                current_price=cur,
+                high_price=to_decimal(f"{high_f:.2f}"),
+                low_price=to_decimal(f"{low_f:.2f}"),
+                pct_change=round(_safe_float(parts[32]) or 0.0, 2),
+                vwap=to_decimal(f"{vwap_f:.2f}"),
+                turnover_pct=round(_safe_float(parts[38]) or 0.0, 2),
+                float_cap_yi=round(_safe_float(parts[44]) or 50.0, 2),
+                vol_ratio=_safe_float(parts[49]) if len(parts) > 49 else None,
+                amount_wan=round(_safe_float(parts[37]) or 0.0, 1),
+                bids=bids,
+                asks=asks,
+                seal_amount_wan=seal_wan,
+                ask1_amount_wan=ask1_wan,
+                ask1_to_5_total_wan=ask1_5_wan,
+                quote_time=qtime,
+                source="tencent_l5",
+            )
+        return results
+    except Exception as exc:
+        logger.debug("Tencent batch L5 fetch failed: %s", exc)
+        return {}
+
+
+async def fetch_sina_orderbooks_batch(
+    client: httpx.AsyncClient, codes: list[str]
+) -> dict[str, LiveOrderbookSnapshot]:
+    """Secondary fallback 5-level orderbook adapter via Sina Finance hq.sinajs.cn."""
+    if not codes:
+        return {}
+    symbols = ",".join(to_tencent_symbol(c) for c in codes)
+    url = f"https://hq.sinajs.cn/list={symbols}"
+    try:
+        resp = await client.get(url, headers=SINA_HEADERS, timeout=2.5)
+        if resp.status_code != 200:
+            return {}
+        text = resp.content.decode("gbk", errors="replace")
+        results: dict[str, LiveOrderbookSnapshot] = {}
+
+        for line in text.splitlines():
+            if '="' not in line:
+                continue
+            prefix, rest = line.split('="', 1)
+            code_norm = normalize_stock_code(prefix[-6:])
+            parts = rest.rstrip('"; ').split(",")
+            if len(parts) < 32:
+                continue
+            cur_f = _safe_float(parts[3])
+            prev_f = _safe_float(parts[2])
+            if cur_f is None or prev_f is None or prev_f <= 0:
+                continue
+
+            cur = to_decimal(f"{cur_f:.2f}")
+            prev = to_decimal(f"{prev_f:.2f}")
+            open_f = _safe_float(parts[1]) or cur_f
+            high_f = _safe_float(parts[4]) or cur_f
+            low_f = _safe_float(parts[5]) or cur_f
+            vol_shares = _safe_float(parts[8]) or 0.0
+            amt_yuan = _safe_float(parts[9]) or 0.0
+            vwap_f = (amt_yuan / vol_shares) if vol_shares > 0 else cur_f
+            lu_price = calc_limit_up_price(prev)
+
+            bids: list[OrderbookLevel] = []
+            for idx in (10, 12, 14, 16, 18):
+                shares = _safe_int(parts[idx])
+                hands = shares // 100
+                p = _safe_float(parts[idx + 1]) or 0.0
+                bids.append(OrderbookLevel(price=p, hands=hands, amount_wan=_compute_level_amount_wan(p, hands)))
+
+            asks: list[OrderbookLevel] = []
+            for idx in (20, 22, 24, 26, 28):
+                shares = _safe_int(parts[idx])
+                hands = shares // 100
+                p = _safe_float(parts[idx + 1]) or 0.0
+                asks.append(OrderbookLevel(price=p, hands=hands, amount_wan=_compute_level_amount_wan(p, hands)))
+
+            ask1_wan = asks[0].amount_wan if asks else 0.0
+            ask1_5_wan = round(sum(lv.amount_wan for lv in asks), 1)
+            seal_wan = bids[0].amount_wan if (cur >= lu_price and bids) else 0.0
+            pct = round(((cur_f - prev_f) / prev_f) * 100.0, 2)
+
+            results[code_norm] = LiveOrderbookSnapshot(
+                stock_code=code_norm,
+                stock_name=parts[0].strip(),
+                prev_close=prev,
+                open_price=to_decimal(f"{open_f:.2f}"),
+                current_price=cur,
+                high_price=to_decimal(f"{high_f:.2f}"),
+                low_price=to_decimal(f"{low_f:.2f}"),
+                pct_change=pct,
+                vwap=to_decimal(f"{vwap_f:.2f}"),
+                turnover_pct=0.0,
+                float_cap_yi=50.0,
+                vol_ratio=None,
+                amount_wan=round(amt_yuan / 10000.0, 1),
+                bids=bids,
+                asks=asks,
+                seal_amount_wan=seal_wan,
+                ask1_amount_wan=ask1_wan,
+                ask1_to_5_total_wan=ask1_5_wan,
+                quote_time=parts[31] if len(parts) > 31 else datetime.now().strftime("%H:%M:%S"),
+                source="sina_l5",
+            )
+        return results
+    except Exception as exc:
+        logger.debug("Sina batch L5 fetch failed: %s", exc)
+        return {}
+
+
+async def fetch_eastmoney_indices_and_breadth(
+    client: httpx.AsyncClient,
+) -> Optional[dict[str, Any]]:
+    """Primary EastMoney index + SH/SZ turnover + up/down/flat breadth adapter."""
+    url = "https://push2.eastmoney.com/api/qt/ulist.np/get"
+    params = {
+        "fltt": "2",
+        "invt": "2",
+        "fields": "f2,f3,f4,f6,f12,f14,f104,f105,f106",
+        "secids": "1.000001,0.399001,0.399006",
+    }
+    try:
+        resp = await client.get(url, params=params, headers=DEFAULT_HEADERS, timeout=2.0)
+        if resp.status_code != 200:
+            return None
+        diff = resp.json().get("data", {}).get("diff", [])
+        if not diff:
+            return None
+
+        indices = []
+        sh_amt = 0.0
+        sz_amt = 0.0
+        up_cnt = 0
+        down_cnt = 0
+        flat_cnt = 0
+        has_breadth = False
+
+        for item in diff:
+            code = str(item.get("f12", ""))
+            indices.append(
+                {
+                    "code": code,
+                    "name": str(item.get("f14", "")),
+                    "price": _safe_float(item.get("f2")),
+                    "pct_change": _safe_float(item.get("f3")),
+                    "change": _safe_float(item.get("f4")),
+                }
+            )
+            amt = _safe_float(item.get("f6")) or 0.0
+            if code == "000001":
+                sh_amt = amt
+            elif code == "399001":
+                sz_amt = amt
+
+            if code in ("000001", "399001"):
+                u = _safe_float(item.get("f104"))
+                dn = _safe_float(item.get("f105"))
+                fl = _safe_float(item.get("f106"))
+                if u is not None and dn is not None:
+                    has_breadth = True
+                    up_cnt += int(u)
+                    down_cnt += int(dn)
+                    flat_cnt += int(fl or 0)
+
+        turnover = round((sh_amt + sz_amt) / 1e12, 2) if (sh_amt + sz_amt) > 0 else None
+        return {
+            "indices": indices,
+            "turnover_trillion": turnover,
+            "up_count": up_cnt if has_breadth else None,
+            "down_count": down_cnt if has_breadth else None,
+            "flat_count": flat_cnt if has_breadth else None,
+            "source": "eastmoney_live",
+        }
+    except Exception as exc:
+        logger.debug("EastMoney indices fetch failed: %s", exc)
+        return None
+
+
+async def fetch_tencent_indices_and_turnover(
+    client: httpx.AsyncClient,
+) -> Optional[dict[str, Any]]:
+    """Fallback indices + exact SH/SZ total turnover via Tencent qt.gtimg.cn."""
+    url = "https://qt.gtimg.cn/q=sh000001,sz399001,sz399006"
+    try:
+        resp = await client.get(url, headers={"User-Agent": DEFAULT_HEADERS["User-Agent"]}, timeout=2.5)
+        if resp.status_code != 200:
+            return None
+        text = resp.content.decode("gbk", errors="replace")
+        indices = []
+        sh_amt = 0.0
+        sz_amt = 0.0
+        for ln in text.splitlines():
+            if '="' not in ln:
+                continue
+            parts = ln.split('="', 1)[1].rstrip('"; ').split("~")
+            if len(parts) <= 37:
+                continue
+            code = parts[2]
+            indices.append(
+                {
+                    "code": code,
+                    "name": parts[1],
+                    "price": _safe_float(parts[3]),
+                    "change": _safe_float(parts[31]),
+                    "pct_change": _safe_float(parts[32]),
+                }
+            )
+            # parts[35] format: "price/vol/amount_yuan"
+            amt_yuan = 0.0
+            if "/" in parts[35]:
+                seg = parts[35].split("/")
+                if len(seg) >= 3:
+                    amt_yuan = _safe_float(seg[2]) or 0.0
+            if amt_yuan <= 0:
+                amt_yuan = (_safe_float(parts[37]) or 0.0) * 10000.0
+            if code == "000001":
+                sh_amt = amt_yuan
+            elif code == "399001":
+                sz_amt = amt_yuan
+
+        if not indices:
+            return None
+        turnover = round((sh_amt + sz_amt) / 1e12, 2) if (sh_amt + sz_amt) > 0 else None
+        return {
+            "indices": indices,
+            "turnover_trillion": turnover,
+            "source": "tencent_fallback",
+        }
+    except Exception as exc:
+        logger.debug("Tencent indices fetch failed: %s", exc)
+        return None
+
+
+async def fetch_market_breadth_xuangubao(client: httpx.AsyncClient) -> Optional[dict[str, int]]:
+    """Real-time A-share rise/fall count fallback via Xuangubao market indicator line."""
+    url = "https://flash-api.xuangubao.cn/api/market_indicator/line"
+    params = {"fields": "rise_count,fall_count,limit_up_count,limit_down_count,limit_up_broken_count"}
+    try:
+        resp = await client.get(url, params=params, headers={"User-Agent": DEFAULT_HEADERS["User-Agent"]}, timeout=3.0)
+        if resp.status_code != 200:
+            return None
+        arr = resp.json().get("data")
+        if not isinstance(arr, list) or not arr:
+            return None
+        latest = arr[-1]
+        rise = _safe_float(latest.get("rise_count"))
+        fall = _safe_float(latest.get("fall_count"))
+        if rise is None or fall is None:
+            return None
+        return {
+            "up_count": int(rise),
+            "down_count": int(fall),
+        }
+    except Exception as exc:
+        logger.debug("Xuangubao breadth fetch failed: %s", exc)
+        return None
+
+
+async def fetch_eastmoney_topic_pool(
+    client: httpx.AsyncClient, endpoint: str, trade_date_str: str, page_size: int = 150
+) -> Optional[dict[str, Any]]:
+    """Fetch EastMoney push2ex pool (getTopicZTPool / getTopicZBPool / getTopicDTPool)."""
+    url = f"https://push2ex.eastmoney.com/{endpoint}"
+    sort_by = "fund:asc" if endpoint == "getTopicDTPool" else "fbt:asc"
+    params = {
+        "ut": "7eea3edcaed734bea9cbfc24409ed989",
+        "dpt": "wz.ztzt",
+        "Pageindex": "0",
+        "pagesize": str(page_size),
+        "sort": sort_by,
+        "date": trade_date_str,
+    }
+    try:
+        resp = await client.get(url, params=params, headers=DEFAULT_HEADERS, timeout=3.5)
+        if resp.status_code != 200:
+            return None
+        data = resp.json().get("data")
+        if not isinstance(data, dict):
+            return None
+        return data
+    except Exception as exc:
+        logger.debug("EastMoney %s (%s) fetch failed: %s", endpoint, trade_date_str, exc)
+        return None
+
+
+async def fetch_live_pools_bundle(client: httpx.AsyncClient) -> Optional[dict[str, Any]]:
+    """
+    Fetch today's (or latest trading day's) ZT, ZB, DT pools and previous day's ZT pool.
+    Applies PRD Section 3.1 & 10.1口径:
+    - Excludes ST stocks
+    - Excludes pure one-word limit-ups when computing seal_rate / broken_rate
+    """
+    today = date.today()
+    active_date: Optional[date] = None
+    zt_data: Optional[dict[str, Any]] = None
+
+    for offset in range(6):
+        cand = today - timedelta(days=offset)
+        if cand.weekday() >= 5:
+            continue
+        d_str = cand.strftime("%Y%m%d")
+        res = await fetch_eastmoney_topic_pool(client, "getTopicZTPool", d_str, page_size=250)
+        if res and (res.get("pool") or res.get("tc", 0) > 0):
+            active_date = cand
+            zt_data = res
+            break
+
+    if active_date is None or zt_data is None:
+        return None
+
+    active_str = active_date.strftime("%Y%m%d")
+    # Fetch ZB and DT pools in parallel
+    zb_task = fetch_eastmoney_topic_pool(client, "getTopicZBPool", active_str, page_size=200)
+    dt_task = fetch_eastmoney_topic_pool(client, "getTopicDTPool", active_str, page_size=150)
+
+    # Also locate previous trading day's ZT pool for yesterday limit-up performance
+    prev_date = active_date - timedelta(days=1)
+    while prev_date.weekday() >= 5:
+        prev_date -= timedelta(days=1)
+    prev_zt_task = fetch_eastmoney_topic_pool(
+        client, "getTopicZTPool", prev_date.strftime("%Y%m%d"), page_size=80
+    )
+
+    zb_data, dt_data, prev_zt_data = await asyncio.gather(zb_task, dt_task, prev_zt_task)
+
+    zt_pool = [x for x in (zt_data.get("pool") or []) if "ST" not in str(x.get("n", "")).upper()]
+    zb_pool = [x for x in ((zb_data or {}).get("pool") or []) if "ST" not in str(x.get("n", "")).upper()]
+    dt_pool = [x for x in ((dt_data or {}).get("pool") or []) if "ST" not in str(x.get("n", "")).upper()]
+
+    # Non-one-word ZT for seal_rate / broken_rate (PRD 3.1 & 10.1)
+    non_one_word_zt = [
+        x
+        for x in zt_pool
+        if not (_safe_int(x.get("fbt")) == 92500 and _safe_int(x.get("lbt")) == 92500 and _safe_int(x.get("zbc")) == 0)
+    ]
+    lu_count_total = len(zt_pool)
+    lu_for_rate = len(non_one_word_zt)
+    zb_count = len(zb_pool)
+    dt_count = len(dt_pool) if dt_data is not None else None
+
+    seal_rate: Optional[float] = None
+    broken_rate: Optional[float] = None
+    if zb_data is not None and (lu_for_rate + zb_count) > 0:
+        seal_rate = round((lu_for_rate / (lu_for_rate + zb_count)) * 100.0, 1)
+        broken_rate = round(100.0 - seal_rate, 1)
+
+    # Ladder (连板天梯) & Sector ranking (最强主线)
+    streak_map: dict[int, list[dict[str, str]]] = {}
+    sector_map: dict[str, list[float]] = {}
+    pool_by_code: dict[str, dict[str, Any]] = {}
+
+    max_streak = 0
+    streak_2plus = 0
+    for item in zt_pool:
+        code = normalize_stock_code(str(item.get("c", "")))
+        name = str(item.get("n", ""))
+        lbc = max(1, _safe_int(item.get("lbc")))
+        hybk = str(item.get("hybk") or "综合")
+        zdp = _safe_float(item.get("zdp")) or 10.0
+
+        pool_by_code[code] = item
+        if lbc > max_streak:
+            max_streak = lbc
+        if lbc >= 2:
+            streak_2plus += 1
+            streak_map.setdefault(lbc, []).append({"code": code, "name": name, "sector": hybk})
+        sector_map.setdefault(hybk, []).append(zdp)
+
+    for item in zb_pool:
+        code = normalize_stock_code(str(item.get("c", "")))
+        if code not in pool_by_code:
+            pool_by_code[code] = item
+
+    ladder = [
+        {"streak": s, "stocks": stocks[:8]}
+        for s, stocks in sorted(streak_map.items(), key=lambda kv: kv[0], reverse=True)[:5]
+    ]
+
+    sectors_sorted = sorted(
+        [
+            {
+                "name": name,
+                "limit_up_count": len(pcts),
+                "avg_pct": round(sum(pcts) / len(pcts), 2),
+            }
+            for name, pcts in sector_map.items()
+        ],
+        key=lambda x: (x["limit_up_count"], x["avg_pct"]),
+        reverse=True,
+    )
+    top_sector = sectors_sorted[0]["name"] if sectors_sorted else None
+    top_sector_count = sectors_sorted[0]["limit_up_count"] if sectors_sorted else None
+
+    # Intraday big loss from ZB pool (touched limit-up then dropped <= -3%)
+    intraday_big_loss = sum(1 for x in zb_pool if (_safe_float(x.get("zdp")) or 0.0) <= -3.0)
+
+    # Yesterday ZT stocks -> batch fetch today's pct_change via Tencent
+    prev_codes = [
+        normalize_stock_code(str(x.get("c", "")))
+        for x in ((prev_zt_data or {}).get("pool") or [])
+        if "ST" not in str(x.get("n", "")).upper()
+    ][:60]
+
+    yesterday_lu_avg_pct: Optional[float] = None
+    yesterday_lu_big_loss_ratio: Optional[float] = None
+    yesterday_big_loss_count = 0
+
+    if prev_codes:
+        prev_quotes = await fetch_tencent_orderbooks_batch(client, prev_codes)
+        if prev_quotes:
+            pcts = [q.pct_change for q in prev_quotes.values()]
+            yesterday_lu_avg_pct = round(sum(pcts) / len(pcts), 2)
+            yesterday_big_loss_count = sum(1 for p in pcts if p <= -5.0)
+            yesterday_lu_big_loss_ratio = round((yesterday_big_loss_count / len(pcts)) * 100.0, 1)
+
+    return {
+        "trade_date": active_date.isoformat(),
+        "limit_up_count": lu_count_total,
+        "broken_board_count": zb_count if zb_data is not None else None,
+        "limit_down_count": dt_count,
+        "seal_rate": seal_rate,
+        "broken_rate": broken_rate,
+        "max_streak": max_streak if lu_count_total > 0 else 0,
+        "streak_2plus_count": streak_2plus,
+        "top_sector": top_sector,
+        "top_sector_count": top_sector_count,
+        "ladder": ladder,
+        "sectors": sectors_sorted[:6],
+        "big_loss_count": intraday_big_loss + yesterday_big_loss_count,
+        "yesterday_lu_avg_pct": yesterday_lu_avg_pct,
+        "yesterday_lu_big_loss_ratio": yesterday_lu_big_loss_ratio,
+        "pool_by_code": pool_by_code,
+    }
+
+
+async def fetch_live_intraday_series(
+    client: httpx.AsyncClient, symbol: str = "sh000001"
+) -> list[dict[str, Any]]:
+    """Fetch real 1-minute intraday time-series via EastMoney push2his with Tencent fallback."""
+    # Primary: EastMoney push2his trends2
+    secid = "1.000001" if symbol == "sh000001" else to_eastmoney_secid(symbol[-6:])
+    em_url = "https://push2his.eastmoney.com/api/qt/stock/trends2/get"
+    try:
+        resp = await client.get(
+            em_url,
+            params={"fields1": "f1,f2,f3", "fields2": "f51,f52,f53", "secid": secid},
+            headers=DEFAULT_HEADERS,
+            timeout=2.5,
+        )
+        if resp.status_code == 200:
+            trends = (resp.json().get("data") or {}).get("trends") or []
+            pts: list[dict[str, Any]] = []
+            for row in trends:
+                segs = str(row).split(",")
+                if len(segs) >= 3:
+                    dt = datetime.strptime(segs[0], "%Y-%m-%d %H:%M")
+                    val = _safe_float(segs[2])
+                    if val is not None:
+                        pts.append({"time": int(dt.timestamp()), "value": round(val, 2)})
+            if pts:
+                return pts
+    except Exception as exc:
+        logger.debug("EastMoney trends2 failed: %s", exc)
+
+    # Fallback: Tencent minute query
+    qq_url = f"https://web.ifzq.gtimg.cn/appstock/app/minute/query?code={symbol}"
+    try:
+        resp = await client.get(qq_url, headers={"User-Agent": DEFAULT_HEADERS["User-Agent"]}, timeout=2.5)
+        if resp.status_code == 200:
+            root = resp.json().get("data", {}).get(symbol, {}).get("data", {})
+            raw_date = str(root.get("date") or date.today().strftime("%Y%m%d"))
+            rows = root.get("data") or []
+            pts = []
+            for row in rows:
+                segs = str(row).split()
+                if len(segs) >= 2:
+                    hhmm = segs[0]
+                    val = _safe_float(segs[1])
+                    if len(hhmm) == 4 and val is not None:
+                        dt = datetime.strptime(f"{raw_date} {hhmm}", "%Y%m%d %H%M")
+                        pts.append({"time": int(dt.timestamp()), "value": round(val, 2)})
+            if pts:
+                return pts
+    except Exception as exc:
+        logger.debug("Tencent minute query failed: %s", exc)
+
+    return []
+
+
+async def fetch_eastmoney_stock_announcements(
+    client: httpx.AsyncClient, codes: list[str], page_size: int = 8
+) -> list[dict[str, Any]]:
+    """Fetch real company announcements from EastMoney Notice Center with exact clickable URLs."""
+    if not codes:
+        return []
+    stock_list = ",".join(normalize_stock_code(c) for c in codes[:15])
+    url = "https://np-anotice-stock.eastmoney.com/api/security/ann"
+    params = {
+        "sr": "-1",
+        "page_size": str(page_size),
+        "page_index": "1",
+        "ann_type": "A",
+        "stock_list": stock_list,
+    }
+    try:
+        resp = await client.get(url, params=params, headers=DEFAULT_HEADERS, timeout=3.5)
+        if resp.status_code != 200:
+            return []
+        rows = (resp.json().get("data") or {}).get("list") or []
+        out: list[dict[str, Any]] = []
+        for item in rows:
+            art_code = str(item.get("art_code") or "")
+            title = str(item.get("title") or "").strip()
+            if not art_code or not title:
+                continue
+            code_info = (item.get("codes") or [{}])[0]
+            scode = normalize_stock_code(str(code_info.get("stock_code") or ""))
+            sname = str(code_info.get("short_name") or scode)
+            col_name = ((item.get("columns") or [{}])[0]).get("column_name") or "公司公告"
+            disp_time = str(item.get("display_time") or "")[:19]
+            try:
+                pub_dt = datetime.strptime(disp_time, "%Y-%m-%d %H:%M:%S")
+            except ValueError:
+                pub_dt = datetime.now()
+            out.append(
+                {
+                    "stock_code": scode or None,
+                    "stock_name": sname or None,
+                    "title": f"{sname}：{title}" if sname and sname not in title else title,
+                    "summary": f"公告分类：{col_name}（东方财富公告中心法定披露同步）",
+                    "source_name": "东方财富公告中心",
+                    "published_at": pub_dt,
+                    "origin_url": f"https://data.eastmoney.com/notices/detail/{scode}/{art_code}.html",
+                    "priority": 1,
+                }
+            )
+        return out
+    except Exception as exc:
+        logger.debug("EastMoney announcements fetch failed: %s", exc)
+        return []
+
+
+async def fetch_eastmoney_fast_news(
+    client: httpx.AsyncClient, page_size: int = 8
+) -> list[dict[str, Any]]:
+    """Fetch real EastMoney 7x24 financial fast news with req_trace UUID."""
+    url = "https://np-weblist.eastmoney.com/comm/web/getFastNewsList"
+    params = {
+        "client": "web",
+        "biz": "web_724",
+        "fastColumn": "102",
+        "sortEnd": "",
+        "pageSize": str(page_size),
+        "req_trace": uuid.uuid4().hex,
+    }
+    try:
+        resp = await client.get(url, params=params, headers=DEFAULT_HEADERS, timeout=3.5)
+        if resp.status_code != 200:
+            return []
+        rows = (resp.json().get("data") or {}).get("fastNewsList") or []
+        out: list[dict[str, Any]] = []
+        for item in rows:
+            title = str(item.get("title") or "").strip()
+            summary = str(item.get("summary") or "").strip()
+            news_code = str(item.get("code") or "")
+            if not title:
+                continue
+            show_time = str(item.get("showTime") or "")[:19]
+            try:
+                pub_dt = datetime.strptime(show_time, "%Y-%m-%d %H:%M:%S")
+            except ValueError:
+                pub_dt = datetime.now()
+
+            stock_list = item.get("stockList") or []
+            scode = None
+            sname = None
+            if stock_list and isinstance(stock_list[0], str) and "." in stock_list[0]:
+                scode = normalize_stock_code(stock_list[0].split(".")[-1])
+
+            out.append(
+                {
+                    "stock_code": scode,
+                    "stock_name": sname,
+                    "event_type": "CATALYST_NEWS",
+                    "title": title,
+                    "summary": summary or title,
+                    "source_name": "东方财富 7×24 快讯",
+                    "published_at": pub_dt,
+                    "origin_url": (
+                        f"https://finance.eastmoney.com/a/{news_code}.html"
+                        if news_code
+                        else "https://kuaixun.eastmoney.com/"
+                    ),
+                    "priority": 2,
+                }
+            )
+        return out
+    except Exception as exc:
+        logger.debug("EastMoney fast news fetch failed: %s", exc)
+        return []

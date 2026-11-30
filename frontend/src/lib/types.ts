@@ -78,6 +78,31 @@ export interface MarketOverview {
   };
 }
 
+export interface OrderbookLevel {
+  price: number;
+  hands: number;
+  amount_wan: number;
+}
+
+export interface LiveQuoteLookup {
+  stock_code: string;
+  stock_name: string;
+  prev_close: number;
+  open_price: number;
+  current_price: number;
+  limit_up_price: number;
+  exact_limit_up_pct: number;
+  pct_change: number;
+  vwap: number;
+  turnover_pct: number;
+  float_cap_yi: number;
+  vol_ratio: number | null;
+  bids: OrderbookLevel[];
+  asks: OrderbookLevel[];
+  source: string;
+  quote_time: string;
+}
+
 export interface WatchlistItem {
   id: number;
   trade_date: string;
@@ -122,6 +147,10 @@ export interface WatchlistItem {
     status: "WATCHING" | "P3_PREPARE" | "P2_TRIGGER" | "P0_BLOCKED" | "REVERSE_VETO";
     reverse_veto_reason: string | null;
     p0_blocked: boolean;
+    bids?: OrderbookLevel[];
+    asks?: OrderbookLevel[];
+    orderbook_source?: string;
+    quote_time?: string;
   };
 }
 
