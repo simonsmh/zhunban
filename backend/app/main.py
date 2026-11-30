@@ -176,6 +176,11 @@ async def lifespan(_app: FastAPI):
 
     push_service.start()
 
+    # Redis 缓存必须在预热之前挂好：预热要读 Redis 里的涨停池、写涨跌家数；
+    # 挂晚了，每次重启后的第一份快照都只能现拉上游，收盘后常缺字段导致 UNKNOWN。
+    if settings.redis_url:
+        market_service.shared_chart_cache = SharedChartCache(settings.redis_url)
+
     if market_service.scenario == "live_feed":
         try:
             await market_service.refresh_market_snapshot()
@@ -218,8 +223,6 @@ async def lifespan(_app: FastAPI):
     logger.info("Zhunban backend started (single-worker async monolith + real L5 orderbook scheduler)")
 
     try:
-        if settings.redis_url:
-            market_service.shared_chart_cache = SharedChartCache(settings.redis_url)
         yield
     finally:
         scheduler.shutdown(wait=False)

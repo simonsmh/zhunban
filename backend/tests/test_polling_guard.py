@@ -266,3 +266,83 @@ async def test_breadth_stays_none_without_live_or_cache() -> None:
     assert snap.up_count is None
     assert snap.down_count is None
     assert snap.emotion_temp is None
+
+
+@pytest.mark.asyncio
+async def test_warmup_runs_after_shared_cache_assigned(monkeypatch: pytest.MonkeyPatch) -> None:
+    """启动预热必须在 Redis 缓存挂好之后跑，否则读不到 Redis 里的池子、也写不进宽度."""
+    import app.main as main_mod
+
+    order: list[str] = []
+
+    class _FakeCache:
+        def __init__(self, url: str) -> None:
+            order.append("cache_assigned")
+
+        async def close(self) -> None:
+            return None
+
+    class _FakeService:
+        scenario = "live_feed"
+        shared_chart_cache = None
+
+        async def refresh_market_snapshot(self):
+            order.append("warmup")
+            assert self.shared_chart_cache is not None, "warmup ran before cache was assigned"
+            return None
+
+        async def refresh_live_orderbooks(self, codes):
+            return {}
+
+    class _FakeScalars:
+        def all(self):
+            return []
+
+    class _FakeResult:
+        def scalars(self):
+            return _FakeScalars()
+
+    class _FakeSession:
+        async def execute(self, stmt):
+            return _FakeResult()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    class _FakeSessionLocal:
+        def __call__(self):
+            return _FakeSession()
+
+    class _FakeScheduler:
+        def add_job(self, *args, **kwargs):
+            return None
+
+        def start(self):
+            return None
+
+        def shutdown(self, wait=False):
+            return None
+
+    class _FakeSettings:
+        redis_url = "redis://localhost:6379/0"
+        market_poll_seconds = 5
+        watchlist_poll_seconds = 2
+        news_poll_seconds = 60
+
+    fake_push = type("P", (), {"start": lambda self: None, "stop": AsyncMock()})()
+    monkeypatch.setattr(main_mod, "get_settings", lambda: _FakeSettings())
+    monkeypatch.setattr(main_mod, "init_db", AsyncMock())
+    monkeypatch.setattr(main_mod, "seed_demo_data_if_empty", AsyncMock())
+    monkeypatch.setattr(main_mod, "push_service", fake_push)
+    monkeypatch.setattr(main_mod, "market_service", _FakeService())
+    monkeypatch.setattr(main_mod, "SharedChartCache", _FakeCache)
+    monkeypatch.setattr(main_mod, "AsyncIOScheduler", _FakeScheduler)
+    monkeypatch.setattr(main_mod, "AsyncSessionLocal", _FakeSessionLocal())
+
+    async with main_mod.lifespan(object()):
+        pass
+
+    assert order == ["cache_assigned", "warmup"]
