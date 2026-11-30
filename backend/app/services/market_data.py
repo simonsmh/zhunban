@@ -473,17 +473,16 @@ class MarketDataService:
                 # 2. ZT/ZB/DT pools：收盘后池子冻结，先用进程内缓存，再用 Redis
                 # 共享缓存（盘中 30 秒 / 收盘后 1 小时），都 miss 才打东财。
                 pools: Optional[dict[str, Any]] = None
-                pools_from_cache = False
+                pools_from_redis = False
                 if (
                     self._pools_cache is not None
                     and self._pools_cache_date == now_dt.date()
                     and now_dt.time() >= MARKET_CLOSE
                 ):
                     pools = self._pools_cache
-                    pools_from_cache = True
                 elif shared is not None:
                     pools = await shared.get_json(POOLS_CACHE_KEY)
-                    pools_from_cache = pools is not None
+                    pools_from_redis = pools is not None
 
                 # 3. Concurrently fetch pools (if not cached), breadth fallback, and intraday series
                 pools_task = asyncio.sleep(0, result=pools) if pools is not None else fetch_live_pools_bundle(client)
@@ -495,7 +494,9 @@ class MarketDataService:
                     pools_task, series_task, breadth_task
                 )
 
-                if pools is not None and not pools_from_cache and shared is not None:
+                # 刚拉到的、或进程内收盘缓存的池子都写回 Redis（收盘后 1 小时 TTL），
+                # 让收盘后起的新实例也能直接命中；Redis 命中的不再回写，避免过期数据被续命。
+                if pools is not None and not pools_from_redis and shared is not None:
                     ttl = 3600 if now_dt.time() >= MARKET_CLOSE else 30
                     await shared.set_json(POOLS_CACHE_KEY, pools, ttl)
                 if pools is not None and now_dt.time() >= MARKET_CLOSE:
