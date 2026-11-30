@@ -57,7 +57,18 @@ export function MarketProvider({ children }: { children: React.ReactNode }) {
   );
 
   useEffect(() => {
-    refreshOverview();
+    let disposed = false;
+    void (async () => {
+      try {
+        const data = await api.getMarketOverview();
+        if (!disposed) setOverview(data);
+      } catch {
+        // Keep last known snapshot
+      } finally {
+        if (!disposed) setLoading(false);
+      }
+    })();
+
     registerServiceWorker().then(() => {
       syncExistingPushSubscription();
     });
@@ -66,7 +77,6 @@ export function MarketProvider({ children }: { children: React.ReactNode }) {
 
     let ws: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-    let disposed = false;
 
     const connectWs = () => {
       if (disposed) return;

@@ -1,19 +1,21 @@
 @import "tailwindcss";
 
 :root {
-  --bg-canvas: #f7f7f5;
-  --bg-surface: #ffffff;
-  --bg-subtle: #f1f2f0;
-  --ink-primary: #111827;
-  --ink-secondary: #4b5563;
-  --ink-muted: #9ca3af;
-  --border-hairline: #e5e7eb;
-  --ashare-up: #dc2626;
-  --ashare-up-soft: #fef2f2;
-  --ashare-down: #059669;
-  --ashare-down-soft: #ecfdf5;
-  --warn-amber: #d97706;
-  --warn-amber-soft: #fffbeb;
+  --bg-canvas: hsl(40 16% 96.5%);
+  --bg-surface: hsl(0 0% 100%);
+  --bg-well: hsl(40 14% 97.5%);
+  --bg-subtle: hsl(40 10% 94%);
+  --ink-primary: hsl(222 47% 11%);
+  --ink-secondary: hsl(215 16% 36%);
+  --ink-muted: hsl(215 14% 56%);
+  --border-hairline: hsl(220 13% 89%);
+  --border-strong: hsl(220 13% 80%);
+  --ashare-up: hsl(356 78% 48%);
+  --ashare-up-soft: hsl(356 85% 96.5%);
+  --ashare-down: hsl(161 78% 30%);
+  --ashare-down-soft: hsl(156 68% 95.5%);
+  --warn-amber: hsl(32 92% 40%);
+  --warn-amber-soft: hsl(44 96% 95%);
 }
 
 * {
@@ -23,43 +25,96 @@
 html,
 body {
   background-color: var(--bg-canvas);
+  background-image: radial-gradient(
+    circle at 50% 0%,
+    hsla(0, 0%, 100%, 0.75) 0%,
+    hsla(40, 16%, 96.5%, 0) 58%
+  );
   color: var(--ink-primary);
-  font-family: "Inter", "PingFang SC", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI",
-    sans-serif;
+  font-family: var(--font-sans), "PingFang SC", "Noto Sans SC", "Hiragino Sans GB",
+    "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
 }
 
 .font-num {
-  font-family: "JetBrains Mono", "SFMono-Regular", ui-monospace, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
 }
 
+/* Tactile layered surface with inner highlight and soft elevation */
 .card-surface {
   background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
-  border-radius: 14px;
-  box-shadow: 0 1px 2px rgba(17, 24, 39, 0.03);
+  border-radius: 16px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 8px 20px -12px rgba(15, 23, 42, 0.08);
 }
 
 .card-surface-hover {
-  transition: border-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
+  transition: border-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .card-surface-hover:hover {
-  border-color: #d1d5db;
-  box-shadow: 0 4px 12px rgba(17, 24, 39, 0.05);
+  border-color: var(--border-strong);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    0 4px 10px -2px rgba(15, 23, 42, 0.06),
+    0 14px 28px -14px rgba(15, 23, 42, 0.12);
+  transform: translateY(-1px);
 }
 
-/* Custom subtle scrollbars */
+/* Recessed metric well inside surfaces (avoids nested card borders) */
+.metric-well {
+  background: var(--bg-well);
+  border: 1px solid hsl(220 13% 92%);
+  border-radius: 12px;
+}
+
+/* Crisp tactile button base */
+.btn-tactile {
+  transition: transform 120ms ease, background-color 150ms ease, box-shadow 150ms ease,
+    border-color 150ms ease;
+}
+
+.btn-tactile:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+@keyframes fadeSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-enter {
+  animation: fadeSlideUp 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Subtle custom scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #d1d5db;
+  background: hsl(220 12% 82%);
   border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: hsl(220 12% 70%);
 }
 
 ::-webkit-scrollbar-track {

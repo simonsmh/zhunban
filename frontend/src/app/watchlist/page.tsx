@@ -28,7 +28,6 @@ export default function WatchlistPage() {
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
-  // Add form state
   const [form, setForm] = useState({
     stock_code: "",
     stock_name: "",
@@ -55,8 +54,8 @@ export default function WatchlistPage() {
     return () => clearInterval(timer);
   }, [load, overview?.scenario]);
 
-  const handleToggleMode = async (item: WatchlistItem) => {
-    const nextMode = item.trigger_mode === "MODE_B_SEAL" ? "MODE_A_SWEEP" : "MODE_B_SEAL";
+  const handleToggleMode = async (item: WatchlistItem, nextMode: "MODE_A_SWEEP" | "MODE_B_SEAL") => {
+    if (item.trigger_mode === nextMode) return;
     await api.updateWatchlist(item.id, { trigger_mode: nextMode });
     await load();
   };
@@ -121,7 +120,9 @@ export default function WatchlistPage() {
         force_override: forceOverride,
       });
       setOrderTarget(null);
-      setFeedback(`已记录持仓：${orderTarget.stock_name}（${shares} 股 @ ¥${orderTarget.live.current_price.toFixed(2)}）`);
+      setFeedback(
+        `已记录持仓：${orderTarget.stock_name}（${shares} 股 @ ¥${orderTarget.live.current_price.toFixed(2)}）`
+      );
       setTimeout(() => setFeedback(null), 5000);
       await refreshOverview();
     } catch (err: unknown) {
@@ -151,10 +152,15 @@ export default function WatchlistPage() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold tracking-tight text-slate-900">09:25 预案池与盘中打板指令</h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            精准涨停价 <code className="font-num bg-slate-100 px-1 py-0.5 rounded">round(昨收 × 1.10, 2)</code> 驱动 ·
-            每日精选 ≤ 5 只 · 当前有效单票仓位上限{" "}
+          <h1 className="text-xl font-extrabold tracking-tight text-slate-900">
+            09:25 预案池与盘中打板指令
+          </h1>
+          <p className="text-xs text-slate-500 mt-1">
+            精准涨停价{" "}
+            <code className="font-num bg-white border border-slate-200 px-1.5 py-0.5 rounded-md text-slate-700">
+              round(昨收 × 1.10, 2)
+            </code>{" "}
+            驱动 · 每日精选 ≤ 5 只 · 当前有效单票仓位上限{" "}
             <span className="font-num font-bold text-red-600">≤ {allowedCap}%</span>
           </p>
         </div>
@@ -165,14 +171,14 @@ export default function WatchlistPage() {
             setOrderError(null);
             setShowAddModal(true);
           }}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition-colors cursor-pointer"
+          className="btn-tactile inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 cursor-pointer shadow-xs"
         >
           <Plus className="w-4 h-4" /> 添加预案标的
         </button>
       </div>
 
       {feedback && (
-        <div className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-medium text-emerald-800">
+        <div className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 animate-enter">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span>{feedback}</span>
         </div>
@@ -181,11 +187,11 @@ export default function WatchlistPage() {
       {loading || !data ? (
         <div className="space-y-3 animate-pulse">
           {[1, 2, 3].map((i) => (
-            <div key={i} className="h-36 rounded-xl bg-white border border-slate-200" />
+            <div key={i} className="h-36 rounded-2xl bg-white border border-slate-200" />
           ))}
         </div>
       ) : (
-        <div className="space-y-3.5">
+        <div className="space-y-4">
           {data.items.map((item) => {
             const st = item.live.status;
             const isP0Blocked = data.risk.risk_p0_veto || st === "P0_BLOCKED";
@@ -193,45 +199,50 @@ export default function WatchlistPage() {
             const isExcluded =
               item.auction_status === "EXCLUDED_ONE_WORD" || item.auction_status === "EXCLUDED_LOW_OPEN";
             const canTrigger = !isP0Blocked && !isReverseVeto && !isExcluded;
+            const progressToLimit = Math.min(
+              100,
+              Math.max(0, ((item.live.pct_change + 10) / (item.exact_limit_up_pct + 10)) * 100)
+            );
 
             return (
               <article
                 key={item.id}
-                className={`card-surface p-4 transition-all ${
-                  isExcluded ? "opacity-65 bg-slate-50/80" : ""
+                className={`card-surface p-5 transition-all ${
+                  isExcluded ? "opacity-65 bg-slate-50/70" : "card-surface-hover"
                 }`}
               >
-                <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex flex-wrap items-start justify-between gap-4">
                   {/* Left: Stock identity & Exact Limit-Up Price */}
-                  <div className="space-y-1.5">
+                  <div className="space-y-2 flex-1 min-w-[260px]">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-base font-bold text-slate-900">{item.stock_name}</span>
-                      <span className="font-num text-xs text-slate-500">{item.stock_code}</span>
-                      <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[11px] font-medium">
+                      <span className="text-base font-extrabold text-slate-900 tracking-tight">
+                        {item.stock_name}
+                      </span>
+                      <span className="font-num text-xs font-medium text-slate-500">{item.stock_code}</span>
+                      <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[11px] font-semibold">
                         {item.sector}
                       </span>
-                      <span className="px-2 py-0.5 rounded-md bg-red-50 text-red-700 text-[11px] font-semibold">
+                      <span className="px-2 py-0.5 rounded-md bg-red-50 text-red-700 text-[11px] font-bold">
                         {item.board_position}
                       </span>
 
-                      {/* Signal Status Badge */}
                       {st === "P2_TRIGGER" && !isP0Blocked && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-red-600 text-white text-[11px] font-bold">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-red-600 text-white text-[11px] font-bold shadow-xs">
                           <Zap className="w-3 h-3" /> P2 出手确认
                         </span>
                       )}
                       {st === "P3_PREPARE" && !isP0Blocked && (
-                        <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 text-[11px] font-bold">
+                        <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-bold">
                           P3 准备预警
                         </span>
                       )}
                       {isP0Blocked && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-red-100 text-red-800 border border-red-300 text-[11px] font-bold">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-red-100 text-red-800 border border-red-200 text-[11px] font-bold">
                           <AlertOctagon className="w-3 h-3" /> P0 大盘否决屏蔽
                         </span>
                       )}
                       {isReverseVeto && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-800 text-white text-[11px] font-bold">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-900 text-white text-[11px] font-bold">
                           <ShieldBan className="w-3 h-3" /> 个股反向否决
                         </span>
                       )}
@@ -254,26 +265,43 @@ export default function WatchlistPage() {
                           {fmtSignedPct(item.auction_pct)}
                         </strong>
                       </span>
-                      {item.reason_tag && (
-                        <span className="text-slate-500">
-                          逻辑：{item.reason_tag}（{item.reason_source || "东方财富概念"}）
-                        </span>
-                      )}
+                    </div>
+
+                    {item.reason_tag && (
+                      <div className="text-xs text-slate-500">
+                        催化逻辑：{item.reason_tag}（{item.reason_source || "东方财富概念"}）
+                      </div>
+                    )}
+
+                    {/* Limit-up proximity bar */}
+                    <div className="pt-0.5 max-w-md">
+                      <div className="flex justify-between text-[10px] text-slate-400 mb-1">
+                        <span>冲击涨停进度</span>
+                        <span className="font-num">距涨停 {item.live.dist_to_lu_pct.toFixed(2)}%</span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-300 ${
+                            item.live.dist_to_lu_pct <= 0.05 ? "bg-red-600" : "bg-amber-500"
+                          }`}
+                          style={{ width: `${progressToLimit}%` }}
+                        />
+                      </div>
                     </div>
                   </div>
 
-                  {/* Right: Live Price + Mode Toggle + Action Button */}
-                  <div className="flex items-center gap-3">
+                  {/* Right: Live Price + Segmented Mode Toggle + Action Button */}
+                  <div className="flex items-center gap-4 shrink-0">
                     <div className="text-right">
-                      <div className={`font-num text-xl font-bold ${pctColorClass(item.live.pct_change)}`}>
+                      <div className={`font-num text-2xl font-bold ${pctColorClass(item.live.pct_change)}`}>
                         {item.live.current_price.toFixed(2)}
                       </div>
-                      <div className={`font-num text-xs font-semibold ${pctColorClass(item.live.pct_change)}`}>
-                        {fmtSignedPct(item.live.pct_change)} · 距板 {item.live.dist_to_lu_pct.toFixed(2)}%
+                      <div className={`font-num text-xs font-bold ${pctColorClass(item.live.pct_change)}`}>
+                        {fmtSignedPct(item.live.pct_change)}
                       </div>
                     </div>
 
-                    <div className="flex flex-col gap-1.5">
+                    <div className="flex flex-col items-end gap-2">
                       <button
                         type="button"
                         disabled={!canTrigger}
@@ -281,37 +309,47 @@ export default function WatchlistPage() {
                           setOrderError(null);
                           setOrderTarget(item);
                         }}
-                        className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-colors ${
+                        className={`btn-tactile px-4 py-2 rounded-xl text-xs font-bold transition-colors ${
                           canTrigger
                             ? st === "P2_TRIGGER"
-                              ? "bg-red-600 text-white hover:bg-red-700 cursor-pointer shadow-xs"
+                              ? "bg-red-600 text-white hover:bg-red-700 cursor-pointer shadow-sm"
                               : "bg-slate-900 text-white hover:bg-slate-800 cursor-pointer"
-                            : "bg-slate-200 text-slate-400 cursor-not-allowed"
+                            : "bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed"
                         }`}
-                        title={
-                          isP0Blocked
-                            ? "P0 大盘总闸门否决生效，已锁定出手"
-                            : isReverseVeto
-                              ? item.live.reverse_veto_reason || "触发反向否决"
-                              : "执行打板下单（含仓位红线校验）"
-                        }
                       >
                         {isP0Blocked ? "P0 已锁定" : isReverseVeto ? "已否决" : "确认出手"}
                       </button>
 
-                      <div className="flex items-center justify-end gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => handleToggleMode(item)}
-                          className="text-[11px] px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 cursor-pointer"
-                          title="点击切换模式 A（扫板）/ 模式 B（确认封板·回封）"
-                        >
-                          {item.trigger_mode === "MODE_B_SEAL" ? "模式B·回封" : "模式A·扫板"}
-                        </button>
+                      <div className="flex items-center gap-1.5">
+                        {/* Segmented Mode Toggle */}
+                        <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200/80 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleMode(item, "MODE_A_SWEEP")}
+                            className={`px-2 py-0.5 rounded-md font-semibold cursor-pointer transition-colors ${
+                              item.trigger_mode === "MODE_A_SWEEP"
+                                ? "bg-white text-slate-900 shadow-xs"
+                                : "text-slate-500 hover:text-slate-700"
+                            }`}
+                          >
+                            A扫板
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleMode(item, "MODE_B_SEAL")}
+                            className={`px-2 py-0.5 rounded-md font-semibold cursor-pointer transition-colors ${
+                              item.trigger_mode === "MODE_B_SEAL"
+                                ? "bg-white text-slate-900 shadow-xs"
+                                : "text-slate-500 hover:text-slate-700"
+                            }`}
+                          >
+                            B回封
+                          </button>
+                        </div>
                         <button
                           type="button"
                           onClick={() => handleDelete(item.id)}
-                          className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
                           title="移出预案池"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -322,47 +360,47 @@ export default function WatchlistPage() {
                 </div>
 
                 {/* Orderbook & Rule Metrics Strip */}
-                <div className="mt-3 pt-3 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
-                  <div className="rounded-lg bg-slate-50 px-2.5 py-1.5">
-                    <div className="text-[10px] text-slate-400">封单金额 / 时长</div>
-                    <div className="font-num font-semibold text-slate-900">
+                <div className="mt-3.5 pt-3 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
+                  <div className="metric-well px-3 py-2">
+                    <div className="text-[10px] font-medium text-slate-400">封单金额 / 时长</div>
+                    <div className="font-num font-bold text-slate-900 mt-0.5">
                       {item.live.seal_amount_wan > 0
                         ? `${Math.round(item.live.seal_amount_wan).toLocaleString()}万 · ${item.live.sealed_seconds}s`
                         : "未封板"}
                     </div>
                   </div>
-                  <div className="rounded-lg bg-slate-50 px-2.5 py-1.5">
-                    <div className="text-[10px] text-slate-400">卖一余量 / 3s衰减</div>
-                    <div className="font-num font-semibold text-slate-900">
+                  <div className="metric-well px-3 py-2">
+                    <div className="text-[10px] font-medium text-slate-400">卖一余量 / 3s衰减</div>
+                    <div className="font-num font-bold text-slate-900 mt-0.5">
                       {Math.round(item.live.ask1_amount_wan)}万 · {item.live.ask1_decay_3s_pct.toFixed(0)}%
                     </div>
                   </div>
-                  <div className="rounded-lg bg-slate-50 px-2.5 py-1.5">
-                    <div className="text-[10px] text-slate-400">卖一至卖五总额</div>
-                    <div className="font-num font-semibold text-slate-900">
+                  <div className="metric-well px-3 py-2">
+                    <div className="text-[10px] font-medium text-slate-400">卖一至卖五总额</div>
+                    <div className="font-num font-bold text-slate-900 mt-0.5">
                       {Math.round(item.live.ask1_to_5_total_wan).toLocaleString()}万
                     </div>
                   </div>
-                  <div className="rounded-lg bg-slate-50 px-2.5 py-1.5">
-                    <div className="text-[10px] text-slate-400">分时均线乖离</div>
-                    <div className="font-num font-semibold text-slate-900">
+                  <div className="metric-well px-3 py-2">
+                    <div className="text-[10px] font-medium text-slate-400">分时均线乖离</div>
+                    <div className="font-num font-bold text-slate-900 mt-0.5">
                       {fmtSignedPct(item.live.vwap_bias_pct)}
                     </div>
                   </div>
-                  <div className="rounded-lg bg-slate-50 px-2.5 py-1.5">
-                    <div className="text-[10px] text-slate-400">换手率（&gt;35%否决）</div>
+                  <div className="metric-well px-3 py-2">
+                    <div className="text-[10px] font-medium text-slate-400">换手率（&gt;35%否决）</div>
                     <div
-                      className={`font-num font-semibold ${
+                      className={`font-num font-bold mt-0.5 ${
                         item.live.turnover_pct > 35 ? "text-red-600" : "text-slate-900"
                       }`}
                     >
                       {fmtNumber(item.live.turnover_pct, 1, "%")}
                     </div>
                   </div>
-                  <div className="rounded-lg bg-slate-50 px-2.5 py-1.5">
-                    <div className="text-[10px] text-slate-400">炸板次数（&gt;2次否决）</div>
+                  <div className="metric-well px-3 py-2">
+                    <div className="text-[10px] font-medium text-slate-400">炸板次数（&gt;2次否决）</div>
                     <div
-                      className={`font-num font-semibold ${
+                      className={`font-num font-bold mt-0.5 ${
                         item.live.broken_count > 2 ? "text-red-600" : "text-slate-900"
                       }`}
                     >
@@ -373,35 +411,35 @@ export default function WatchlistPage() {
 
                 {/* Warnings: Auction Note / Reverse Veto / Announcement Risks */}
                 {(item.auction_note || item.live.reverse_veto_reason || item.risk_announcements.length > 0) && (
-                  <div className="mt-2.5 space-y-1.5">
+                  <div className="mt-3 space-y-1.5">
                     {item.live.reverse_veto_reason && (
-                      <div className="flex items-center gap-1.5 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5 font-medium">
-                        <ShieldBan className="w-3.5 h-3.5 shrink-0" />
+                      <div className="flex items-center gap-2 text-xs text-red-800 bg-red-50/90 border border-red-200/80 rounded-xl px-3 py-2 font-medium">
+                        <ShieldBan className="w-3.5 h-3.5 shrink-0 text-red-600" />
                         <span>反向一票否决：{item.live.reverse_veto_reason}</span>
                       </div>
                     )}
                     {item.auction_status !== "VALID" && item.auction_note && (
-                      <div className="flex items-center gap-1.5 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      <div className="flex items-center gap-2 text-xs text-amber-900 bg-amber-50/90 border border-amber-200/80 rounded-xl px-3 py-2">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600" />
                         <span>09:25 竞价核对：{item.auction_note}</span>
                       </div>
                     )}
                     {item.risk_announcements.map((ann) => (
                       <div
                         key={ann.id}
-                        className="flex flex-wrap items-center justify-between gap-2 text-xs text-red-800 bg-red-50/70 border border-red-200 rounded-lg px-2.5 py-1.5"
+                        className="flex flex-wrap items-center justify-between gap-2 text-xs text-red-900 bg-red-50/75 border border-red-200/75 rounded-xl px-3 py-2"
                       >
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-2">
                           <span className="px-1.5 py-0.5 rounded bg-red-600 text-white text-[10px] font-bold">
                             公告排雷
                           </span>
-                          <span className="font-medium">{ann.title}</span>
+                          <span className="font-semibold">{ann.title}</span>
                         </div>
                         <a
                           href={ann.origin_url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-[11px] text-red-700 hover:underline shrink-0"
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-700 hover:underline shrink-0"
                         >
                           来源：{ann.source_name} · {fmtTimeShort(ann.published_at)}
                           <ExternalLink className="w-3 h-3" />
@@ -416,10 +454,10 @@ export default function WatchlistPage() {
         </div>
       )}
 
-      {/* Order Confirmation Modal with Rigid Position Cap Check (PRD 6.1) */}
+      {/* Order Confirmation Modal */}
       {orderTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 max-w-md w-full p-5 shadow-xl space-y-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="card-surface max-w-md w-full p-5 shadow-2xl space-y-4 animate-enter">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-900">
                 下单前风控与仓位二次确认 · {orderTarget.stock_name}
@@ -433,7 +471,7 @@ export default function WatchlistPage() {
               </button>
             </div>
 
-            <div className="rounded-xl bg-slate-50 p-3 text-xs space-y-1.5">
+            <div className="metric-well p-3.5 text-xs space-y-2">
               <div className="flex justify-between">
                 <span className="text-slate-500">精确涨停价 / 当前价</span>
                 <span className="font-num font-bold text-red-600">
@@ -457,7 +495,7 @@ export default function WatchlistPage() {
             </div>
 
             <div>
-              <label htmlFor="input-order-shares" className="block text-xs font-semibold text-slate-700 mb-1">
+              <label htmlFor="input-order-shares" className="block text-xs font-semibold text-slate-700 mb-1.5">
                 买入股数（100 股整数倍）
               </label>
               <input
@@ -487,7 +525,7 @@ export default function WatchlistPage() {
               <button
                 type="button"
                 onClick={() => setOrderTarget(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                className="btn-tactile px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
               >
                 取消
               </button>
@@ -495,7 +533,7 @@ export default function WatchlistPage() {
                 type="button"
                 disabled={submitting}
                 onClick={() => handleConfirmOrder(false)}
-                className="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700 cursor-pointer disabled:opacity-50"
+                className="btn-tactile px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700 cursor-pointer disabled:opacity-50"
               >
                 {submitting ? "校验中..." : "按纪律确认录入持仓"}
               </button>
@@ -506,10 +544,10 @@ export default function WatchlistPage() {
 
       {/* Add Watchlist Modal */}
       {showAddModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-sm flex items-center justify-center p-4">
           <form
             onSubmit={handleAddSubmit}
-            className="bg-white rounded-2xl border border-slate-200 max-w-md w-full p-5 shadow-xl space-y-3.5"
+            className="card-surface max-w-md w-full p-5 shadow-2xl space-y-3.5 animate-enter"
           >
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-900">添加盘前精选预案（上限 5 只）</h2>
@@ -524,27 +562,27 @@ export default function WatchlistPage() {
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">股票代码</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">股票代码</label>
                 <input
                   required
                   placeholder="如 000603"
                   value={form.stock_code}
                   onChange={(e) => setForm({ ...form, stock_code: e.target.value })}
-                  className="w-full font-num rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                  className="w-full font-num rounded-xl border border-slate-300 px-3 py-1.5 text-sm"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">股票名称</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">股票名称</label>
                 <input
                   required
                   placeholder="如 盛达资源"
                   value={form.stock_name}
                   onChange={(e) => setForm({ ...form, stock_name: e.target.value })}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-1.5 text-sm"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">昨日收盘价</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">昨日收盘价</label>
                 <input
                   required
                   type="number"
@@ -552,29 +590,29 @@ export default function WatchlistPage() {
                   placeholder="14.32"
                   value={form.prev_close}
                   onChange={(e) => setForm({ ...form, prev_close: e.target.value })}
-                  className="w-full font-num rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                  className="w-full font-num rounded-xl border border-slate-300 px-3 py-1.5 text-sm"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">预计算精准涨停价</label>
-                <div className="font-num rounded-lg bg-red-50 border border-red-200 px-3 py-1.5 text-sm font-bold text-red-600">
+                <label className="block text-xs font-semibold text-slate-700 mb-1">预计算精准涨停价</label>
+                <div className="font-num rounded-xl bg-red-50 border border-red-200 px-3 py-1.5 text-sm font-bold text-red-600">
                   ¥{previewLimitUp}
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">主线板块</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">主线板块</label>
                 <input
                   value={form.sector}
                   onChange={(e) => setForm({ ...form, sector: e.target.value })}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-1.5 text-sm"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">板位</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">板位</label>
                 <select
                   value={form.board_position}
                   onChange={(e) => setForm({ ...form, board_position: e.target.value })}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-1.5 text-sm bg-white"
                 >
                   <option value="首板">首板</option>
                   <option value="1进2">1进2</option>
@@ -584,11 +622,11 @@ export default function WatchlistPage() {
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">触发模式</label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">触发模式</label>
               <select
                 value={form.trigger_mode}
                 onChange={(e) => setForm({ ...form, trigger_mode: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white"
+                className="w-full rounded-xl border border-slate-300 px-3 py-1.5 text-sm bg-white"
               >
                 <option value="MODE_B_SEAL">模式 B：确认封板 / 分歧回封（推荐默认）</option>
                 <option value="MODE_A_SWEEP">模式 A：扫板模式（高弹性）</option>
@@ -596,17 +634,17 @@ export default function WatchlistPage() {
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">涨停/入选逻辑</label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">涨停/入选逻辑</label>
               <input
                 placeholder="主线共振+换手充分"
                 value={form.reason_tag}
                 onChange={(e) => setForm({ ...form, reason_tag: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                className="w-full rounded-xl border border-slate-300 px-3 py-1.5 text-sm"
               />
             </div>
 
             {orderError && (
-              <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700">
+              <div className="rounded-xl bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700">
                 {orderError}
               </div>
             )}
@@ -615,14 +653,14 @@ export default function WatchlistPage() {
               <button
                 type="button"
                 onClick={() => setShowAddModal(false)}
-                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 cursor-pointer"
+                className="btn-tactile px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 cursor-pointer"
               >
                 取消
               </button>
               <button
                 type="submit"
                 disabled={submitting}
-                className="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700 cursor-pointer"
+                className="btn-tactile px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700 cursor-pointer"
               >
                 保存预案
               </button>

@@ -1,4 +1,3 @@
-/* eslint-disable no-restricted-globals */
 // 短线台 PWA Service Worker — Web Push (VAPID) 离线推送接收与点击直达
 
 self.addEventListener("install", () => {
