@@ -152,7 +152,7 @@ async def get_market_kline(
             fallback_name = wl.stock_name
             fallback_pc = float(wl.prev_close)
     return await market_service.get_kline_data(
-        code=c_norm,
+        code=code,
         period=period,
         limit=limit,
         is_index=is_index,
@@ -382,27 +382,52 @@ async def sync_auction_from_live_quotes(db: AsyncSession = Depends(get_db)) -> d
     if not plans:
         return {"checked": 0, "results": []}
 
-    fetched = await market_service.refresh_live_orderbooks([p.stock_code for p in plans])
+    codes = list(dict.fromkeys(normalize_stock_code(plan.stock_code) for plan in plans))
+    auction_quotes = await market_service.fetch_final_auction_quotes(codes)
+    needs_orderbook = [
+        code for code in codes if code not in auction_quotes
+        or auction_quotes[code].open_price >= calc_limit_up_price(auction_quotes[code].prev_close)
+    ]
+    orderbooks = await market_service.refresh_live_orderbooks(needs_orderbook)
     results = []
     for plan in plans:
-        ob = fetched.get(normalize_stock_code(plan.stock_code))
-        if not ob or ob.prev_close <= 0:
-            continue
-        lu = calc_limit_up_price(ob.prev_close)
-        plan.prev_close = ob.prev_close
+        code = normalize_stock_code(plan.stock_code)
+        quote = auction_quotes.get(code)
+        ob = orderbooks.get(code)
+        if quote is not None:
+            prev_close = quote.prev_close
+            lu = calc_limit_up_price(prev_close)
+            opened_at_limit = quote.open_price >= lu
+            if opened_at_limit and ob is None:
+                # The public auction response has no ask book.
+                continue
+            is_one_word = opened_at_limit and ob is not None and ob.ask1_amount_wan == 0.0
+            auction_pct = quote.pct_change
+            vol_ratio = quote.volume_ratio
+            float_cap_yi = quote.float_cap_yi
+            source = "扶摇竞价"
+        else:
+            if ob is None or ob.prev_close <= 0:
+                continue
+            prev_close = ob.prev_close
+            lu = calc_limit_up_price(prev_close)
+            auction_pct = round(float(((ob.open_price - prev_close) / prev_close) * Decimal("100")), 2)
+            is_one_word = ob.open_price >= lu and ob.ask1_amount_wan == 0.0
+            vol_ratio = ob.vol_ratio
+            float_cap_yi = ob.float_cap_yi
+            source = ob.source
+        plan.prev_close = prev_close
         plan.limit_up_price = lu
-        plan.float_cap_yi = ob.float_cap_yi or plan.float_cap_yi
-        auction_pct = round(float(((ob.open_price - ob.prev_close) / ob.prev_close) * Decimal("100")), 2)
-        is_one_word = ob.open_price >= lu and ob.ask1_amount_wan == 0.0
+        plan.float_cap_yi = float_cap_yi or plan.float_cap_yi
         status, note = evaluate_auction_snapshot(
             auction_pct=auction_pct,
             is_one_word_limit_up=is_one_word,
-            vol_ratio=ob.vol_ratio,
+            vol_ratio=vol_ratio,
         )
         plan.auction_pct = auction_pct
-        plan.auction_vol_ratio = ob.vol_ratio
+        plan.auction_vol_ratio = vol_ratio
         plan.auction_status = status
-        plan.auction_note = f"实盘同步（{ob.source}）：{note}"
+        plan.auction_note = f"实盘同步（{source}）：{note}"
         plan.is_active = status in ("VALID", "WARN_HIGH_OPEN")
         results.append(
             {

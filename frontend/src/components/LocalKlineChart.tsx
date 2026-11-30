@@ -16,6 +16,7 @@ interface LocalKlineChartProps {
 }
 
 const SOURCE_TEXT: Record<string, string> = {
+  fuyao_kline: "扶摇日K",
   eastmoney_kline: "东方财富日K",
   tencent_kline: "腾讯日K",
   eastmoney_intraday: "东方财富分时",
