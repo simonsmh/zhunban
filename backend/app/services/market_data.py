@@ -53,6 +53,9 @@ MARKET_CLOSE = time(15, 5)
 OFFHOURS_REFRESH_SECONDS = 300
 POOLS_CACHE_KEY = "zhunban:pools_bundle:v1"
 INDICES_CACHE_KEY = "zhunban:indices:v1"
+# 涨跌家数缓存键（按交易日分键，避免跨日串值）：收盘后选股宝宽度接口
+# 时有时无，取到就存，取不到时用当日缓存值兜底，避免情绪温度直接归零。
+BREADTH_CACHE_KEY = "zhunban:breadth:v1"
 
 
 def poll_mode_for(now: datetime) -> str:
@@ -539,6 +542,28 @@ class MarketDataService:
             if (up_count is None or down_count is None) and isinstance(breadth_fallback, dict):
                 up_count = breadth_fallback.get("up_count")
                 down_count = breadth_fallback.get("down_count")
+
+            # 宽度兜底：取到了就写 Redis（盘中 5 分钟 TTL，收盘后 12 小时——
+            # 收盘值是当日定稿，整晚复用都有效）；取不到且当日有缓存就用缓存值。
+            breadth_key = f"{BREADTH_CACHE_KEY}:{trade_date_str}"
+            if up_count is not None and down_count is not None:
+                if shared is not None:
+                    breadth_ttl = 43200 if now_dt.time() >= MARKET_CLOSE else 300
+                    await shared.set_json(
+                        breadth_key,
+                        {"up_count": up_count, "down_count": down_count, "flat_count": flat_count},
+                        breadth_ttl,
+                    )
+            elif shared is not None:
+                cached_breadth = await shared.get_json(breadth_key)
+                if isinstance(cached_breadth, dict):
+                    if up_count is None:
+                        up_count = cached_breadth.get("up_count")
+                    if down_count is None:
+                        down_count = cached_breadth.get("down_count")
+                    if flat_count is None:
+                        flat_count = cached_breadth.get("flat_count")
+                    logger.debug("Breadth fallback to Redis cache for %s", trade_date_str)
 
             seal_rate = (pools or {}).get("seal_rate")
             broken_rate = (pools or {}).get("broken_rate")

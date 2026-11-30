@@ -7,6 +7,7 @@ import pytest
 
 from app.engine.rules import RuleEngine
 from app.services.market_data import (
+    BREADTH_CACHE_KEY,
     MARKET_TIMEZONE,
     POOLS_CACHE_KEY,
     MarketDataService,
@@ -159,3 +160,109 @@ async def test_redis_pools_hit_is_not_rewritten() -> None:
         snap = await svc.refresh_market_snapshot()
     assert snap.broken_rate == 13.7
     assert not [c for c in shared.set_calls if c[0] == POOLS_CACHE_KEY]
+
+
+def _indices_payload_no_breadth() -> dict:
+    payload = _indices_payload()
+    for key in ("up_count", "down_count", "flat_count"):
+        payload.pop(key)
+    return payload
+
+
+@pytest.mark.asyncio
+async def test_after_close_live_breadth_written_to_redis() -> None:
+    """取到涨跌家数就写 Redis：收盘后 TTL 12 小时，键按交易日分."""
+    svc = MarketDataService(RuleEngine())
+    svc._pools_cache = _pools_payload()
+    svc._pools_cache_date = date(2026, 11, 30)
+    shared = _FakeSharedCache()
+    svc.shared_chart_cache = shared
+    with (
+        patch("app.services.market_data.datetime", _FixedDatetime),
+        patch(
+            "app.services.market_data.fetch_eastmoney_indices_and_breadth",
+            new=AsyncMock(return_value=_indices_payload()),
+        ),
+        patch(
+            "app.services.market_data.fetch_live_pools_bundle",
+            new=AsyncMock(side_effect=AssertionError("pools must come from cache")),
+        ),
+        patch(
+            "app.services.market_data.fetch_live_intraday_series",
+            new=AsyncMock(return_value=[]),
+        ),
+    ):
+        snap = await svc.refresh_market_snapshot()
+    assert snap.up_count == 4604
+    assert snap.down_count == 522
+    assert (f"{BREADTH_CACHE_KEY}:2026-11-30", 43200) in shared.set_calls
+    assert shared.store[f"{BREADTH_CACHE_KEY}:2026-11-30"]["up_count"] == 4604
+
+
+@pytest.mark.asyncio
+async def test_breadth_falls_back_to_redis_cache_when_live_missing() -> None:
+    """东财没给宽度、选股宝也取不到时，用当日 Redis 缓存值兜底，情绪温度不归零."""
+    svc = MarketDataService(RuleEngine())
+    svc._pools_cache = _pools_payload()
+    svc._pools_cache_date = date(2026, 11, 30)
+    shared = _FakeSharedCache(
+        seed={f"{BREADTH_CACHE_KEY}:2026-11-30": {"up_count": 4604, "down_count": 522, "flat_count": 100}}
+    )
+    svc.shared_chart_cache = shared
+    with (
+        patch("app.services.market_data.datetime", _FixedDatetime),
+        patch(
+            "app.services.market_data.fetch_eastmoney_indices_and_breadth",
+            new=AsyncMock(return_value=_indices_payload_no_breadth()),
+        ),
+        patch(
+            "app.services.market_data.fetch_market_breadth_xuangubao",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "app.services.market_data.fetch_live_pools_bundle",
+            new=AsyncMock(side_effect=AssertionError("pools must come from cache")),
+        ),
+        patch(
+            "app.services.market_data.fetch_live_intraday_series",
+            new=AsyncMock(return_value=[]),
+        ),
+    ):
+        snap = await svc.refresh_market_snapshot()
+    assert snap.up_count == 4604
+    assert snap.down_count == 522
+    assert snap.flat_count == 100
+    assert snap.emotion_temp is not None
+
+
+@pytest.mark.asyncio
+async def test_breadth_stays_none_without_live_or_cache() -> None:
+    """实时和缓存都没有宽度时仍为 None，不崩."""
+    svc = MarketDataService(RuleEngine())
+    svc._pools_cache = _pools_payload()
+    svc._pools_cache_date = date(2026, 11, 30)
+    shared = _FakeSharedCache()
+    svc.shared_chart_cache = shared
+    with (
+        patch("app.services.market_data.datetime", _FixedDatetime),
+        patch(
+            "app.services.market_data.fetch_eastmoney_indices_and_breadth",
+            new=AsyncMock(return_value=_indices_payload_no_breadth()),
+        ),
+        patch(
+            "app.services.market_data.fetch_market_breadth_xuangubao",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "app.services.market_data.fetch_live_pools_bundle",
+            new=AsyncMock(side_effect=AssertionError("pools must come from cache")),
+        ),
+        patch(
+            "app.services.market_data.fetch_live_intraday_series",
+            new=AsyncMock(return_value=[]),
+        ),
+    ):
+        snap = await svc.refresh_market_snapshot()
+    assert snap.up_count is None
+    assert snap.down_count is None
+    assert snap.emotion_temp is None
