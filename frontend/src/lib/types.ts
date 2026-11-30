@@ -1,0 +1,270 @@
+export interface IndexQuote {
+  code: string;
+  name: string;
+  price: number | null;
+  pct_change: number | null;
+  change: number | null;
+  status: "OK" | "DELAYED" | "MISSING";
+}
+
+export interface MarketRisk {
+  risk_p0_veto: boolean;
+  risk_data_anomaly: boolean;
+  veto_reasons: string[];
+  cycle_code: "ICE" | "LAUNCH" | "CLIMAX" | "EBB" | "UNKNOWN";
+  cycle_label: string;
+  total_pos_cap: number;
+  single_pos_cap: number;
+  strategy_advice: string;
+}
+
+export interface MarketOverview {
+  trade_date: string;
+  updated_at: string;
+  freshness_tag: string;
+  data_source: string;
+  data_source_label: string;
+  is_snapshot_delayed: boolean;
+  scenario: string;
+  indices: IndexQuote[];
+  turnover_trillion: number | null;
+  emotion_temp: number | null;
+  up_count: number | null;
+  down_count: number | null;
+  flat_count: number | null;
+  limit_up_count: number | null;
+  limit_down_count: number | null;
+  broken_board_count: number | null;
+  seal_rate: number | null;
+  broken_rate: number | null;
+  yesterday_lu_avg_pct: number | null;
+  yesterday_lu_big_loss_ratio: number | null;
+  max_streak: number | null;
+  streak_2plus_count: number | null;
+  top_sector: string | null;
+  top_sector_count: number | null;
+  top_sector_source: string;
+  big_loss_count: number | null;
+  big_loss_definition: string;
+  risk: MarketRisk;
+  ladder: Array<{
+    streak: number;
+    stocks: Array<{ code: string; name: string; sector: string }>;
+  }>;
+  sectors: Array<{
+    name: string;
+    limit_up_count: number;
+    avg_pct: number;
+  }>;
+  intraday_series: Array<{ time: number; value: number }>;
+  auction_valid_count: number;
+  auction_total_count: number;
+  account: {
+    capital: number;
+    used_position_pct: number;
+    available_position_cap: number;
+    effective_single_cap: number;
+    cooling_off_active: boolean;
+    cooling_off_reason: string | null;
+  };
+  trade_summary: {
+    total_trades: number;
+    win_rate: number | null;
+    sample_warning: boolean;
+    sample_warning_text: string | null;
+    total_net_pnl: number;
+    avg_pnl: number;
+    latest_rolling_ev: number | null;
+  };
+}
+
+export interface WatchlistItem {
+  id: number;
+  trade_date: string;
+  stock_code: string;
+  stock_name: string;
+  sector: string;
+  board_position: string;
+  prev_close: number;
+  limit_up_price: number;
+  exact_limit_up_pct: number;
+  float_cap_yi: number;
+  auction_pct: number | null;
+  auction_vol_ratio: number | null;
+  auction_status: string;
+  auction_note: string | null;
+  trigger_mode: "MODE_A_SWEEP" | "MODE_B_SEAL";
+  reason_tag: string | null;
+  reason_source: string | null;
+  is_active: boolean;
+  risk_announcements: Array<{
+    id: number;
+    title: string;
+    risk_tags: string[];
+    source_name: string;
+    published_at: string;
+    origin_url: string;
+  }>;
+  live: {
+    current_price: number;
+    pct_change: number;
+    vwap: number;
+    vwap_bias_pct: number;
+    dist_to_lu_pct: number;
+    turnover_pct: number;
+    ask1_amount_wan: number;
+    ask1_decay_3s_pct: number;
+    ask1_to_5_total_wan: number;
+    seal_amount_wan: number;
+    sealed_seconds: number;
+    broken_count: number;
+    max_pullback_after_break_pct: number;
+    status: "WATCHING" | "P3_PREPARE" | "P2_TRIGGER" | "P0_BLOCKED" | "REVERSE_VETO";
+    reverse_veto_reason: string | null;
+    p0_blocked: boolean;
+  };
+}
+
+export interface WatchlistResponse {
+  risk: MarketRisk;
+  effective_single_cap: number;
+  cooling_off_active: boolean;
+  data_source_label: string;
+  is_snapshot_delayed: boolean;
+  items: WatchlistItem[];
+}
+
+export interface OpenPosition {
+  id: number;
+  stock_code: string;
+  stock_name: string;
+  buy_date: string;
+  buy_price: number;
+  shares: number;
+  prev_close: number;
+  limit_up_price: number;
+  was_sealed_yesterday: boolean;
+  board_position: string;
+  trigger_mode: string;
+  is_disciplined: boolean;
+  violation_reason: string | null;
+  current_price: number;
+  open_price: number;
+  vwap: number;
+  market_value: number;
+  float_pnl: number;
+  float_pnl_pct: number;
+  exit_discipline: {
+    tier: string;
+    action: string;
+    open_pct: number;
+    current_pct: number;
+    below_vwap: boolean;
+    guidance: string;
+  };
+}
+
+export interface TradeLogItem {
+  id: number;
+  stock_code: string;
+  stock_name: string;
+  trade_date: string;
+  buy_price: number;
+  sell_price: number;
+  shares: number;
+  commission: number;
+  transfer_fee: number;
+  stamp_duty: number;
+  fee_total: number;
+  gross_pnl: number;
+  net_pnl: number;
+  pnl_pct: number;
+  emotion_temp: number | null;
+  emotion_cycle: string | null;
+  market_seal_rate: number | null;
+  board_position: string;
+  trigger_mode: string;
+  was_broken_board: boolean;
+  is_disciplined: boolean;
+  violation_reason: string | null;
+}
+
+export interface GroupStat {
+  label?: string;
+  count: number;
+  win_rate: number | null;
+  net_pnl: number;
+}
+
+export interface TradeAnalytics {
+  total_trades: number;
+  win_count: number;
+  loss_count: number;
+  win_rate: number | null;
+  sample_warning: boolean;
+  sample_warning_text: string | null;
+  total_net_pnl: number;
+  avg_pnl: number;
+  avg_win: number;
+  avg_loss: number;
+  profit_loss_ratio: number | null;
+  latest_rolling_ev: number | null;
+  rolling_ev_curve: Array<{
+    trade_index: number;
+    trade_date: string;
+    stock_name: string;
+    ev_pct: number;
+    net_pnl: number;
+    cum_pnl: number;
+  }>;
+  cooling_off_active: boolean;
+  cooling_off_reason: string | null;
+  consecutive_broken_losses: number;
+  consecutive_wins: number;
+  disciplined_stats: GroupStat;
+  undisciplined_stats: GroupStat;
+  by_board_position: GroupStat[];
+  by_trigger_mode: GroupStat[];
+}
+
+export interface NewsEventItem {
+  id: number;
+  stock_code: string | null;
+  stock_name: string | null;
+  event_type: "ANNOUNCEMENT_RISK" | "CATALYST_NEWS" | "LIMIT_UP_REASON";
+  risk_tags: string[];
+  source_name: string;
+  published_at: string;
+  title: string;
+  summary: string | null;
+  origin_url: string;
+  priority: number;
+}
+
+export interface PushSubItem {
+  id: number;
+  channel_type: string;
+  endpoint: string;
+  device_label: string;
+  sub_levels: Record<string, boolean>;
+  dnd_enabled: boolean;
+  dnd_start: string;
+  dnd_end: string;
+  is_active: boolean;
+  updated_at: string | null;
+}
+
+export interface AlertHistoryItem {
+  id: number;
+  level: string;
+  stock_code: string | null;
+  stock_name: string | null;
+  title: string;
+  body: string;
+  source_footer: string;
+  target_url: string;
+  channel_summary: string;
+  delivery_status: string;
+  error_detail: string | null;
+  created_at: string | null;
+}
