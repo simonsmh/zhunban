@@ -53,6 +53,18 @@ MARKET_CLOSE = time(15, 5)
 OFFHOURS_REFRESH_SECONDS = 300
 POOLS_CACHE_KEY = "zhunban:pools_bundle:v1"
 INDICES_CACHE_KEY = "zhunban:indices:v1"
+
+
+def _is_complete_pools_bundle(pools: dict[str, Any] | None) -> bool:
+    """涨停池是否完整：缺任一核心字段（跌停家数/炸板率/封板率/涨停家数）即视为
+    本次取数失败。不完整的池子不进缓存——否则一次接口抖动会把坏值冻住，
+    情绪温度整晚归零、P0 熔断，直到缓存过期才恢复。"""
+    if not isinstance(pools, dict):
+        return False
+    return all(
+        pools.get(key) is not None
+        for key in ("limit_down_count", "broken_rate", "seal_rate", "limit_up_count")
+    )
 # 涨跌家数缓存键（按交易日分键，避免跨日串值）：收盘后选股宝宽度接口
 # 时有时无，取到就存，取不到时用当日缓存值兜底，避免情绪温度直接归零。
 # （Portainer 轮询自动部署冒烟测试 2026-11-30）
@@ -476,6 +488,7 @@ class MarketDataService:
 
                 # 2. ZT/ZB/DT pools：收盘后池子冻结，先用进程内缓存，再用 Redis
                 # 共享缓存（盘中 30 秒 / 收盘后 1 小时），都 miss 才打东财。
+                # Redis 里不完整的池子视为 miss：现拉一次，拉到完整的再写回覆盖坏键。
                 pools: Optional[dict[str, Any]] = None
                 pools_from_redis = False
                 if (
@@ -485,8 +498,10 @@ class MarketDataService:
                 ):
                     pools = self._pools_cache
                 elif shared is not None:
-                    pools = await shared.get_json(POOLS_CACHE_KEY)
-                    pools_from_redis = pools is not None
+                    cached_pools = await shared.get_json(POOLS_CACHE_KEY)
+                    if _is_complete_pools_bundle(cached_pools):
+                        pools = cached_pools
+                        pools_from_redis = True
 
                 # 3. Concurrently fetch pools (if not cached), breadth fallback, and intraday series
                 pools_task = asyncio.sleep(0, result=pools) if pools is not None else fetch_live_pools_bundle(client)
@@ -500,10 +515,20 @@ class MarketDataService:
 
                 # 刚拉到的、或进程内收盘缓存的池子都写回 Redis（收盘后 1 小时 TTL），
                 # 让收盘后起的新实例也能直接命中；Redis 命中的不再回写，避免过期数据被续命。
-                if pools is not None and not pools_from_redis and shared is not None:
+                # 只写回完整的池子：不完整的会把 Redis 里原来好的值覆盖成坏值。
+                if (
+                    pools is not None
+                    and not pools_from_redis
+                    and shared is not None
+                    and _is_complete_pools_bundle(pools)
+                ):
                     ttl = 3600 if now_dt.time() >= MARKET_CLOSE else 30
                     await shared.set_json(POOLS_CACHE_KEY, pools, ttl)
-                if pools is not None and now_dt.time() >= MARKET_CLOSE:
+                if (
+                    pools is not None
+                    and now_dt.time() >= MARKET_CLOSE
+                    and _is_complete_pools_bundle(pools)
+                ):
                     self._pools_cache = pools
                     self._pools_cache_date = now_dt.date()
 

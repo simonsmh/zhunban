@@ -268,6 +268,71 @@ async def test_breadth_stays_none_without_live_or_cache() -> None:
     assert snap.emotion_temp is None
 
 
+def _incomplete_pools_payload() -> dict:
+    payload = _pools_payload()
+    payload["limit_down_count"] = None
+    return payload
+
+
+@pytest.mark.asyncio
+async def test_incomplete_pools_not_cached_after_close() -> None:
+    """收盘后拉到缺跌停家数的池子：本轮快照如实为 None，但不进进程内缓存、
+    不写 Redis，下轮重试拉到完整的就恢复——坏值不能被冻住."""
+    svc = MarketDataService(RuleEngine())
+    shared = _FakeSharedCache()
+    svc.shared_chart_cache = shared
+    pools_mock = AsyncMock(side_effect=[_incomplete_pools_payload(), _pools_payload()])
+    with (
+        patch("app.services.market_data.datetime", _FixedDatetime),
+        patch(
+            "app.services.market_data.fetch_eastmoney_indices_and_breadth",
+            new=AsyncMock(return_value=_indices_payload()),
+        ),
+        patch("app.services.market_data.fetch_live_pools_bundle", new=pools_mock),
+        patch(
+            "app.services.market_data.fetch_live_intraday_series",
+            new=AsyncMock(return_value=[]),
+        ),
+    ):
+        snap_bad = await svc.refresh_market_snapshot()
+        assert snap_bad.limit_down_count is None
+        assert snap_bad.emotion_temp is None
+        assert svc._pools_cache is None
+        assert not [c for c in shared.set_calls if c[0] == POOLS_CACHE_KEY]
+
+        snap_good = await svc.refresh_market_snapshot()
+    assert snap_good.limit_down_count == 0
+    assert snap_good.emotion_temp is not None
+    assert svc._pools_cache is not None
+    assert (POOLS_CACHE_KEY, 3600) in shared.set_calls
+
+
+@pytest.mark.asyncio
+async def test_incomplete_redis_pools_treated_as_miss() -> None:
+    """Redis 里是不完整的池子（坏键）：视为 miss，现拉完整的覆盖写回."""
+    svc = MarketDataService(RuleEngine())
+    shared = _FakeSharedCache(seed={POOLS_CACHE_KEY: _incomplete_pools_payload()})
+    svc.shared_chart_cache = shared
+    pools_mock = AsyncMock(return_value=_pools_payload())
+    with (
+        patch("app.services.market_data.datetime", _FixedDatetime),
+        patch(
+            "app.services.market_data.fetch_eastmoney_indices_and_breadth",
+            new=AsyncMock(return_value=_indices_payload()),
+        ),
+        patch("app.services.market_data.fetch_live_pools_bundle", new=pools_mock),
+        patch(
+            "app.services.market_data.fetch_live_intraday_series",
+            new=AsyncMock(return_value=[]),
+        ),
+    ):
+        snap = await svc.refresh_market_snapshot()
+    assert pools_mock.call_count == 1
+    assert snap.limit_down_count == 0
+    assert snap.emotion_temp is not None
+    assert shared.store[POOLS_CACHE_KEY]["limit_down_count"] == 0
+
+
 @pytest.mark.asyncio
 async def test_warmup_runs_after_shared_cache_assigned(monkeypatch: pytest.MonkeyPatch) -> None:
     """启动预热必须在 Redis 缓存挂好之后跑，否则读不到 Redis 里的池子、也写不进宽度."""
