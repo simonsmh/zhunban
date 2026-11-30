@@ -90,7 +90,7 @@ export default function HomePage() {
           </h1>
           <p className="text-xs text-slate-500 mt-1">
             主板（10cm）非 ST 打板监控 · 口径与 P0 总闸门严格一致 · 更新{" "}
-            <span className="font-num font-medium text-slate-700">{overview.updated_at}</span>
+            <span className="font-num font-medium text-slate-700">{overview.updated_at} UTC+8</span>
           </p>
         </div>
         <Link

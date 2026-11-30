@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any, Optional
+from zoneinfo import ZoneInfo
 
 from cachetools import TTLCache
 import httpx
@@ -40,6 +41,7 @@ from app.services.adapters import (
 from app.services.fuyao import AuctionQuote, FuyaoMarketData
 
 logger = logging.getLogger(__name__)
+MARKET_TIMEZONE = ZoneInfo("Asia/Shanghai")
 
 
 @dataclass
@@ -174,8 +176,7 @@ class MarketDataService:
         return points
 
     def _build_scenario_snapshot(self, scenario: str) -> MarketOverviewSnapshot:
-        now = datetime.now()
-        now_str = now.strftime("%H:%M:%S")
+        now_str = datetime.now(MARKET_TIMEZONE).strftime("%H:%M:%S")
         today_str = date.today().isoformat()
         jitter = (self._tick_counter % 5 - 2) * 0.04
 
@@ -446,7 +447,7 @@ class MarketDataService:
                 self.latest_snapshot = snap
                 return snap
 
-            now_str = datetime.now().strftime("%H:%M:%S")
+            now_str = datetime.now(MARKET_TIMEZONE).strftime("%H:%M:%S")
             trade_date_str = (pools or {}).get("trade_date") or date.today().isoformat()
             if pools:
                 self._pool_by_code = pools.get("pool_by_code") or {}
