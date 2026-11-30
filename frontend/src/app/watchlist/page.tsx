@@ -18,6 +18,7 @@ import {
 import { api } from "@/lib/api";
 import { useMarket } from "@/components/MarketProvider";
 import { LocalKlineChart } from "@/components/LocalKlineChart";
+import { ModalOverlay } from "@/components/ModalOverlay";
 import { OrderbookDepth } from "@/components/OrderbookDepth";
 import { fmtNumber, fmtSignedPct, fmtTimeShort, pctColorClass } from "@/lib/format";
 import type { WatchlistItem, WatchlistResponse } from "@/lib/types";
@@ -556,8 +557,8 @@ export default function WatchlistPage() {
 
       {/* Order Confirmation Modal (Mobile bottom-sheet + Desktop centered) */}
       {orderTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="card-surface rounded-b-none sm:rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-5 shadow-2xl space-y-4 animate-enter">
+        <ModalOverlay>
+          <div className="card-surface rounded-b-none sm:rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto overscroll-contain p-5 shadow-2xl space-y-4 animate-enter">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-900">
                 下单前风控与仓位二次确认 · {orderTarget.stock_name}
@@ -639,15 +640,15 @@ export default function WatchlistPage() {
               </button>
             </div>
           </div>
-        </div>
+        </ModalOverlay>
       )}
 
       {/* Add Watchlist Modal with Live Quote Auto-Fill */}
       {showAddModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <ModalOverlay>
           <form
             onSubmit={handleAddSubmit}
-            className="card-surface rounded-b-none sm:rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-5 shadow-2xl space-y-3.5 animate-enter"
+            className="card-surface rounded-b-none sm:rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto overscroll-contain p-5 shadow-2xl space-y-3.5 animate-enter"
           >
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-900">添加盘前精选预案（上限 5 只）</h2>
@@ -789,7 +790,7 @@ export default function WatchlistPage() {
               </button>
             </div>
           </form>
-        </div>
+        </ModalOverlay>
       )}
     </div>
   );

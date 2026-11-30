@@ -21,6 +21,7 @@ import {
 } from "recharts";
 import { api } from "@/lib/api";
 import { useMarket } from "@/components/MarketProvider";
+import { ModalOverlay } from "@/components/ModalOverlay";
 import { fmtCurrency, fmtNumber, fmtSignedPct, pctColorClass } from "@/lib/format";
 import type { OpenPosition, TradeAnalytics, TradeLogItem } from "@/lib/types";
 
@@ -465,10 +466,10 @@ export default function PortfolioPage() {
 
       {/* Close Position Modal */}
       {closingPos && (
-        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <ModalOverlay>
           <form
             onSubmit={handleClosePosition}
-            className="card-surface rounded-b-none sm:rounded-2xl max-w-sm w-full p-5 shadow-2xl space-y-4 animate-enter"
+            className="card-surface rounded-b-none sm:rounded-2xl max-w-sm w-full max-h-[90dvh] overflow-y-auto overscroll-contain p-5 shadow-2xl space-y-4 animate-enter"
           >
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-900">平仓结算 · {closingPos.stock_name}</h2>
@@ -513,7 +514,7 @@ export default function PortfolioPage() {
               </button>
             </div>
           </form>
-        </div>
+        </ModalOverlay>
       )}
     </div>
   );
