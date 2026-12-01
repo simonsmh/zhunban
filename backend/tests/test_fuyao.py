@@ -110,7 +110,14 @@ async def test_auction_requires_final_data(monkeypatch, phase, status, expected)
 
 
 @pytest.mark.asyncio
-async def test_auction_sync_keeps_limit_opening_pending_when_orderbook_is_missing(monkeypatch):
+@pytest.mark.parametrize("quote_at", [None, datetime(2026, 12, 1, 10, 0)])
+async def test_auction_sync_keeps_limit_opening_pending_without_auction_orderbook(monkeypatch, quote_at):
+    class MarketClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 1, 9, 26, tzinfo=tz)
+
+    monkeypatch.setattr(routes, "datetime", MarketClock)
     plan = SimpleNamespace(stock_code="600519", auction_status="PENDING", is_active=True)
     db = SimpleNamespace(
         execute=AsyncMock(return_value=SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [plan]))),
@@ -123,9 +130,32 @@ async def test_auction_sync_keeps_limit_opening_pending_when_orderbook_is_missin
     monkeypatch.setattr(routes.market_service, "fetch_final_auction_quotes", AsyncMock(
         return_value={"600519": quote},
     ))
-    refresh_orderbooks = AsyncMock(return_value={})
+    books = {"600519": SimpleNamespace(quote_at=quote_at)} if quote_at else {}
+    refresh_orderbooks = AsyncMock(return_value=books)
     monkeypatch.setattr(routes.market_service, "refresh_live_orderbooks", refresh_orderbooks)
 
-    assert await routes.sync_auction_from_live_quotes(db) == {"checked": 0, "results": []}
-    refresh_orderbooks.assert_awaited_once_with(["600519"])
+    result = await routes.sync_auction_from_live_quotes(db)
+    assert result == {"total": 1, "checked": 0, "volume_ratio_count": 0, "status": "unavailable", "results": []}
+    refresh_orderbooks.assert_awaited_once_with(["600519"], auction_date=MarketClock.now().date())
     assert vars(plan) == {"stock_code": "600519", "auction_status": "PENDING", "is_active": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("plans", "status"), [([], "empty"), ([object()], "not_ready")])
+async def test_auction_does_not_query_upstream_when_empty_or_before_open(monkeypatch, plans, status):
+    class MarketClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 2, 9, 24, tzinfo=tz)
+
+    monkeypatch.setattr(routes, "datetime", MarketClock)
+    fetch = AsyncMock()
+    monkeypatch.setattr(routes.market_service, "fetch_final_auction_quotes", fetch)
+    db = SimpleNamespace(
+        execute=AsyncMock(return_value=SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: plans))),
+        commit=AsyncMock(),
+    )
+    result = await routes.sync_auction_from_live_quotes(db)
+    assert (result["status"], result["total"], result["checked"]) == (status, len(plans), 0)
+    fetch.assert_not_awaited()
+    db.commit.assert_not_awaited()

@@ -196,12 +196,26 @@ export interface WatchlistItem {
 }
 
 export interface WatchlistResponse {
+  trade_date?: string;
   risk: MarketRisk;
   effective_single_cap: number;
   cooling_off_active: boolean;
   data_source_label: string;
   is_snapshot_delayed: boolean;
   items: WatchlistItem[];
+}
+
+export interface WatchlistCandidatesResponse {
+  trade_date: string;
+  updated_at: string;
+  source: string;
+  items: Array<{
+    stock_code: string;
+    stock_name: string;
+    sector: string;
+    streak: number;
+    in_watchlist: boolean;
+  }>;
 }
 
 export interface OpenPosition {

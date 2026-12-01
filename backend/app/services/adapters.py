@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any, Optional
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -48,6 +49,29 @@ def to_eastmoney_secid(code: str) -> str:
     c = normalize_stock_code(code)
     market = "1" if c.startswith(("6", "5", "9")) else "0"
     return f"{market}.{c}"
+
+
+async def search_a_share_symbols(client: httpx.AsyncClient, query: str) -> list[dict[str, str]]:
+    response = await client.get(
+        "https://searchapi.eastmoney.com/api/suggest/get",
+        params={"input": query, "type": "14", "count": 10},
+        headers=DEFAULT_HEADERS,
+        timeout=3,
+    )
+    response.raise_for_status()
+    table = response.json()["QuotationCodeTable"]
+    if table["Status"] != 0:
+        raise ValueError("Quote search rejected the request")
+    matches = {}
+    for row in table.get("Data") or []:
+        code, name = row.get("Code"), row.get("Name")
+        if (
+            row.get("Classify") == "AStock"
+            and isinstance(code, str) and len(code) == 6 and code.isascii() and code.isdigit()
+            and isinstance(name, str) and name
+        ):
+            matches[code] = {"stock_code": code, "stock_name": name}
+    return list(matches.values())
 
 
 def _safe_float(val: Any) -> Optional[float]:
@@ -106,6 +130,17 @@ class LiveOrderbookSnapshot:
     ask1_to_5_total_wan: float = 0.0
     quote_time: str = ""
     source: str = "tencent_l5"
+    quote_at: datetime | None = None
+    reported_open_price: Decimal | None = None
+    reported_prev_close: Decimal | None = None
+    reported_float_cap_yi: float | None = None
+
+
+def _quote_timestamp(value: str, fmt: str) -> datetime | None:
+    try:
+        return datetime.strptime(value, fmt)
+    except ValueError:
+        return None
 
 
 @dataclass
@@ -263,7 +298,7 @@ async def fetch_eastmoney_orderbook_single(
         "invt": "2",
         "secid": secid,
         "fields": (
-            "f43,f44,f45,f46,f47,f48,f57,f58,f60,f71,f117,f168,f170,f50,"
+            "f43,f44,f45,f46,f47,f48,f57,f58,f60,f71,f86,f117,f168,f170,f50,"
             "f19,f20,f17,f18,f15,f16,f13,f14,f11,f12,"
             "f39,f40,f37,f38,f35,f36,f33,f34,f31,f32"
         ),
@@ -279,6 +314,14 @@ async def fetch_eastmoney_orderbook_single(
         cur = to_decimal(d["f43"])
         prev = to_decimal(d.get("f60") or d["f43"])
         open_p = to_decimal(d.get("f46") or d["f43"])
+        source_open = _safe_float(d.get("f46"))
+        source_prev = _safe_float(d.get("f60"))
+        source_float_cap = _safe_float(d.get("f117"))
+        float_cap_yi = round(source_float_cap / 1e8, 2) if source_float_cap is not None else None
+        quote_at = None
+        epoch = _safe_int(d.get("f86"))
+        if 1_000_000_000 <= epoch < 5_000_000_000:
+            quote_at = datetime.fromtimestamp(epoch, ZoneInfo("Asia/Shanghai")).replace(tzinfo=None)
         high_p = to_decimal(d.get("f44") or d["f43"])
         low_p = to_decimal(d.get("f45") or d["f43"])
         vwap = to_decimal(d.get("f71") or d["f43"])
@@ -314,7 +357,7 @@ async def fetch_eastmoney_orderbook_single(
             pct_change=round(_safe_float(d.get("f170")) or 0.0, 2),
             vwap=vwap,
             turnover_pct=round(_safe_float(d.get("f168")) or 0.0, 2),
-            float_cap_yi=round((_safe_float(d.get("f117")) or 0.0) / 1e8, 2),
+            float_cap_yi=float_cap_yi or 0.0,
             vol_ratio=_safe_float(d.get("f50")),
             amount_wan=round((_safe_float(d.get("f48")) or 0.0) / 10000.0, 1),
             bids=bids,
@@ -322,8 +365,12 @@ async def fetch_eastmoney_orderbook_single(
             seal_amount_wan=seal_wan,
             ask1_amount_wan=ask1_wan,
             ask1_to_5_total_wan=ask1_5_wan,
-            quote_time=datetime.now().strftime("%H:%M:%S"),
+            quote_time=(quote_at or datetime.now()).strftime("%H:%M:%S"),
             source="eastmoney_l5",
+            quote_at=quote_at,
+            reported_open_price=to_decimal(source_open) if source_open and source_prev and source_prev > 0 else None,
+            reported_prev_close=to_decimal(source_prev) if source_prev is not None else None,
+            reported_float_cap_yi=float_cap_yi,
         )
     except Exception as exc:
         logger.debug("EastMoney L5 fetch failed for %s: %s", code, exc)
@@ -363,7 +410,9 @@ async def fetch_tencent_orderbooks_batch(
             code_norm = normalize_stock_code(parts[2])
             cur = to_decimal(f"{cur_f:.2f}")
             prev = to_decimal(f"{prev_f:.2f}")
-            open_f = _safe_float(parts[5]) or cur_f
+            source_open = _safe_float(parts[5])
+            source_float_cap = _safe_float(parts[44])
+            open_f = source_open or cur_f
             high_f = _safe_float(parts[33]) or cur_f
             low_f = _safe_float(parts[34]) or cur_f
             lu_price = calc_limit_up_price(prev)
@@ -408,7 +457,7 @@ async def fetch_tencent_orderbooks_batch(
                 pct_change=round(_safe_float(parts[32]) or 0.0, 2),
                 vwap=to_decimal(f"{vwap_f:.2f}"),
                 turnover_pct=round(_safe_float(parts[38]) or 0.0, 2),
-                float_cap_yi=round(_safe_float(parts[44]) or 50.0, 2),
+                float_cap_yi=round(source_float_cap or 50.0, 2),
                 vol_ratio=_safe_float(parts[49]) if len(parts) > 49 else None,
                 amount_wan=round(_safe_float(parts[37]) or 0.0, 1),
                 bids=bids,
@@ -418,6 +467,10 @@ async def fetch_tencent_orderbooks_batch(
                 ask1_to_5_total_wan=ask1_5_wan,
                 quote_time=qtime,
                 source="tencent_l5",
+                quote_at=_quote_timestamp(qtime_raw, "%Y%m%d%H%M%S"),
+                reported_open_price=to_decimal(source_open) if source_open else None,
+                reported_prev_close=prev,
+                reported_float_cap_yi=source_float_cap,
             )
         return results
     except Exception as exc:
@@ -455,7 +508,8 @@ async def fetch_sina_orderbooks_batch(
 
             cur = to_decimal(f"{cur_f:.2f}")
             prev = to_decimal(f"{prev_f:.2f}")
-            open_f = _safe_float(parts[1]) or cur_f
+            source_open = _safe_float(parts[1])
+            open_f = source_open or cur_f
             high_f = _safe_float(parts[4]) or cur_f
             low_f = _safe_float(parts[5]) or cur_f
             vol_shares = _safe_float(parts[8]) or 0.0
@@ -503,6 +557,9 @@ async def fetch_sina_orderbooks_batch(
                 ask1_to_5_total_wan=ask1_5_wan,
                 quote_time=parts[31] if len(parts) > 31 else datetime.now().strftime("%H:%M:%S"),
                 source="sina_l5",
+                quote_at=_quote_timestamp(f"{parts[30]} {parts[31]}", "%Y-%m-%d %H:%M:%S"),
+                reported_open_price=to_decimal(source_open) if source_open else None,
+                reported_prev_close=prev,
             )
         return results
     except Exception as exc:
@@ -692,7 +749,10 @@ async def fetch_live_pools_bundle(client: httpx.AsyncClient) -> Optional[dict[st
     - Excludes ST stocks
     - Excludes pure one-word limit-ups when computing seal_rate / broken_rate
     """
-    today = date.today()
+    now = datetime.now(ZoneInfo("Asia/Shanghai"))
+    today = now.date()
+    if now.time() < time(9, 25):
+        today -= timedelta(days=1)
     active_date: Optional[date] = None
     zt_data: Optional[dict[str, Any]] = None
 

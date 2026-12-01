@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy import func, select
@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import MarketDailySnapshot, Position, TradeLog, WatchlistPlan
 from app.engine.calculator import calc_limit_up_price, calc_trade_fees
+from app.services.market_data import MARKET_TIMEZONE
 from app.services.news_service import seed_initial_news
 
 
@@ -15,7 +16,7 @@ async def seed_demo_data_if_empty(session: AsyncSession) -> None:
     """Populate initial realistic A-share watchlist, positions, trades, and news on first boot."""
     await seed_initial_news(session)
 
-    today = date.today()
+    today = datetime.now(MARKET_TIMEZONE).date()
     wl_count = await session.scalar(select(func.count(WatchlistPlan.id)))
     if not wl_count:
         plans = [

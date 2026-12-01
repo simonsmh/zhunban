@@ -8,6 +8,7 @@ import type {
   PushSubItem,
   TradeAnalytics,
   TradeLogItem,
+  WatchlistCandidatesResponse,
   WatchlistResponse,
 } from "./types";
 
@@ -96,10 +97,26 @@ export const api = {
   },
   lookupQuote: (code: string) =>
     request<LiveQuoteLookup>(`/api/quotes/lookup?code=${encodeURIComponent(code)}`),
+  searchQuotes: (query: string) =>
+    request<{ items: Array<{ stock_code: string; stock_name: string }> }>(
+      `/api/quotes/search?q=${encodeURIComponent(query)}`,
+    ),
 
   getWatchlist: () => request<WatchlistResponse>("/api/watchlist"),
+  getWatchlistCandidates: () => request<WatchlistCandidatesResponse>("/api/watchlist/candidates"),
+  addWatchlistCandidate: (stockCode: string) =>
+    request<{ id: number; stock_code: string; stock_name: string; already_added: boolean }>(
+      "/api/watchlist/from-candidate",
+      { method: "POST", body: JSON.stringify({ stock_code: stockCode }) },
+    ),
   syncWatchlistAuction: () =>
-    request<{ checked: number; results: Array<{ id: number; stock_name: string; status: string }> }>(
+    request<{
+      total: number;
+      checked: number;
+      volume_ratio_count: number;
+      status: "empty" | "not_ready" | "unavailable" | "partial" | "complete";
+      results: Array<{ id: number; stock_name: string; status: string }>;
+    }>(
       "/api/watchlist/sync-auction",
       { method: "POST" }
     ),

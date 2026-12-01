@@ -4,7 +4,7 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 from dataclasses import asdict
-from datetime import date, datetime
+from datetime import datetime
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI
@@ -77,7 +77,7 @@ async def _scheduled_orderbook_tick() -> None:
     if poll_mode_for(datetime.now(MARKET_TIMEZONE)) != "fast":
         return
     try:
-        today = date.today()
+        today = datetime.now(MARKET_TIMEZONE).date()
         async with AsyncSessionLocal() as session:
             wl_res = await session.execute(
                 select(WatchlistPlan).where(
@@ -105,6 +105,8 @@ async def _scheduled_orderbook_tick() -> None:
 
         # Evaluate P2 / P3 on active watchlist
         for idx, p in enumerate(plans):
+            if p.auction_status == "PENDING":
+                continue
             tick, _extra = market_service.build_watchlist_live_tick(
                 stock_code=p.stock_code,
                 stock_name=p.stock_name,
@@ -158,7 +160,7 @@ async def _scheduled_news_sync() -> None:
     if market_service.scenario != "live_feed":
         return
     try:
-        today = date.today()
+        today = datetime.now(MARKET_TIMEZONE).date()
         async with AsyncSessionLocal() as session:
             wl_res = await session.execute(select(WatchlistPlan.stock_code).where(WatchlistPlan.trade_date == today))
             pos_res = await session.execute(select(Position.stock_code).where(Position.status == "OPEN"))
@@ -176,7 +178,7 @@ async def _warm_live_market() -> None:
             return
         if ws_manager.active_count:
             await ws_manager.broadcast("market_overview", asdict(snap))
-        today = date.today()
+        today = datetime.now(MARKET_TIMEZONE).date()
         async with AsyncSessionLocal() as session:
             wl_res = await session.execute(select(WatchlistPlan.stock_code).where(WatchlistPlan.trade_date == today))
             pos_res = await session.execute(select(Position.stock_code).where(Position.status == "OPEN"))

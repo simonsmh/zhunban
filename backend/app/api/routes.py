@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict
+import math
+import re
+from dataclasses import asdict, replace
 from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Any, Optional
 
+import httpx
 from cachetools import TTLCache
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
-from sqlalchemy import desc, select
+from sqlalchemy import desc, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.schemas import (
@@ -19,6 +22,7 @@ from app.api.schemas import (
     PushSubscriptionUpdate,
     ScenarioSwitchRequest,
     TradeLogCreate,
+    WatchlistCandidateCreate,
     WatchlistCreate,
     WatchlistUpdate,
 )
@@ -35,8 +39,8 @@ from app.engine.calculator import (
     to_decimal,
 )
 from app.engine.rules import MarketRiskEvaluation, PositionExitTick, RuleEngine, RuleSignal
-from app.services.adapters import normalize_stock_code
-from app.services.market_data import MarketDataService
+from app.services.adapters import LiveOrderbookSnapshot, normalize_stock_code, search_a_share_symbols
+from app.services.market_data import MARKET_TIMEZONE, MarketDataService
 from app.services.news_service import sync_live_news_and_announcements
 from app.services.push_service import push_service
 from app.services.ws_manager import ws_manager
@@ -105,12 +109,12 @@ async def health() -> dict[str, Any]:
 @router.get("/api/market/overview")
 async def get_market_overview(response: Response, db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     response.headers["Cache-Control"] = "private, no-store"
-    today = date.today()
+    today = datetime.now(MARKET_TIMEZONE).date()
     wl_res = await db.execute(
         select(WatchlistPlan).where(WatchlistPlan.trade_date == today)
     )
     plans = list(wl_res.scalars().all())
-    valid_plans_count = sum(1 for p in plans if p.is_active and p.auction_status in ("VALID", "WARN_HIGH_OPEN", "PENDING"))
+    valid_plans_count = sum(1 for p in plans if p.is_active and p.auction_status in ("VALID", "WARN_HIGH_OPEN"))
 
     analytics = await _get_display_analytics(db)
     used_pos_pct = await _get_used_position_pct(db)
@@ -144,12 +148,36 @@ async def get_market_overview(response: Response, db: AsyncSession = Depends(get
     return payload
 
 
+_QUOTE_CODE = re.compile(r"(?:SH|SZ|BJ|[01]\.)?([0-9]{6})(?:\.(?:SH|SZ|BJ))?", re.IGNORECASE)
+_MAIN_BOARD_CODE = re.compile(r"(?:00[0-3]|60[0135])[0-9]{3}")
+_CANDIDATE_SOURCE = "东方财富涨停池"
+
+
+def _parse_quote_code(code: str) -> str:
+    ticker = _QUOTE_CODE.fullmatch(code.strip())
+    if ticker is None:
+        raise HTTPException(status_code=422, detail="请输入完整的 6 位股票代码")
+    return ticker[1]
+
+
 @router.get("/api/quotes/lookup")
 async def lookup_quote(code: str = Query(..., min_length=6, max_length=12)) -> dict[str, Any]:
-    quote = await market_service.lookup_stock_quote(code)
+    quote = await market_service.lookup_stock_quote(_parse_quote_code(code))
     if not quote:
-        raise HTTPException(status_code=404, detail="未查询到该股票实盘行情，请检查 6 位股票代码")
+        raise HTTPException(status_code=404, detail="该代码暂未返回实盘报价，请核对代码或稍后重试")
     return quote
+
+
+@router.get("/api/quotes/search")
+async def search_quotes(q: str = Query(..., min_length=1, max_length=32)) -> dict[str, Any]:
+    query = q.strip()
+    if not query:
+        raise HTTPException(status_code=422, detail="请输入股票简称或代码")
+    try:
+        async with httpx.AsyncClient() as client:
+            return {"items": await search_a_share_symbols(client, query)}
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+        raise HTTPException(status_code=503, detail="股票搜索源暂不可用，可直接输入六位代码拉取实盘")
 
 
 @router.get("/api/market/kline")
@@ -182,7 +210,7 @@ async def get_market_kline(
 
 @router.get("/api/watchlist")
 async def list_watchlist(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
-    today = date.today()
+    today = datetime.now(MARKET_TIMEZONE).date()
     res = await db.execute(
         select(WatchlistPlan).where(WatchlistPlan.trade_date == today).order_by(WatchlistPlan.id.asc())
     )
@@ -227,6 +255,7 @@ async def list_watchlist(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
 
     items: list[dict[str, Any]] = []
     for idx, p in enumerate(plans):
+        auction_pending = p.auction_status == "PENDING"
         tick, ob_extra = market_service.build_watchlist_live_tick(
             stock_code=p.stock_code,
             stock_name=p.stock_name,
@@ -234,9 +263,12 @@ async def list_watchlist(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
             float_cap_yi=p.float_cap_yi,
             sector=p.sector,
             trigger_mode=p.trigger_mode,
-            is_active=p.is_active,
+            is_active=p.is_active and not auction_pending,
             index_in_list=idx,
         )
+        if auction_pending:
+            # The latest order book may still be from the previous session before the open.
+            tick = replace(tick, prev_close=p.prev_close, limit_up_price=p.limit_up_price, float_cap_yi=p.float_cap_yi)
         eval_res = rule_engine.evaluate_watchlist_tick(
             tick=tick,
             risk=risk,
@@ -253,9 +285,9 @@ async def list_watchlist(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
                 "stock_name": tick.stock_name,
                 "sector": p.sector,
                 "board_position": p.board_position,
-                "prev_close": ob_extra["live_prev_close"],
-                "limit_up_price": ob_extra["live_limit_up_price"],
-                "exact_limit_up_pct": ob_extra["live_exact_limit_up_pct"],
+                "prev_close": float(tick.prev_close),
+                "limit_up_price": float(tick.limit_up_price),
+                "exact_limit_up_pct": calc_exact_limit_up_pct(tick.prev_close),
                 "float_cap_yi": tick.float_cap_yi,
                 "auction_pct": p.auction_pct,
                 "auction_vol_ratio": p.auction_vol_ratio,
@@ -292,6 +324,7 @@ async def list_watchlist(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
         )
 
     return {
+        "trade_date": today.isoformat(),
         "risk": asdict(risk),
         "effective_single_cap": effective_single_cap,
         "cooling_off_active": analytics["cooling_off_active"],
@@ -301,21 +334,162 @@ async def list_watchlist(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     }
 
 
+async def _day_watchlist(db: AsyncSession, day: date) -> list[WatchlistPlan]:
+    return list(await db.scalars(
+        select(WatchlistPlan).where(WatchlistPlan.trade_date == day).order_by(WatchlistPlan.id)
+    ))
+
+
+def _watchlist_by_code(plans: list[WatchlistPlan]) -> dict[str, WatchlistPlan]:
+    by_code = {}
+    for plan in plans:
+        match = _QUOTE_CODE.fullmatch(plan.stock_code.strip())
+        if match:
+            by_code.setdefault(match[1], plan)
+    return by_code
+
+
+def _check_watchlist_capacity(plans: list[WatchlistPlan]) -> None:
+    if sum(plan.is_active for plan in plans) >= 5:
+        raise HTTPException(status_code=400, detail="盘前预案池每日精选上限为 5 只，请先剔除弱势标的")
+
+
+async def _save_watchlist_plan(db: AsyncSession, new_plan: WatchlistPlan) -> tuple[WatchlistPlan, bool]:
+    async with db.begin():
+        # Serialize duplicate and capacity checks across concurrent plan inserts.
+        database = db.get_bind().dialect.name
+        if database == "postgresql":
+            await db.execute(text("SELECT pg_advisory_xact_lock(674089162)"))
+        elif database == "sqlite":
+            await db.execute(text("BEGIN IMMEDIATE"))
+
+        if new_plan.trade_date != datetime.now(MARKET_TIMEZONE).date():
+            raise HTTPException(status_code=409, detail="北京时间日期已切换，请刷新后重试")
+        plans = await _day_watchlist(db, new_plan.trade_date)
+        existing = _watchlist_by_code(plans).get(new_plan.stock_code)
+        if existing is not None:
+            return existing, True
+        _check_watchlist_capacity(plans)
+
+        db.add(new_plan)
+    return new_plan, False
+
+
+def _watchlist_candidates(today: date) -> tuple[date | None, dict[str, dict[str, Any]]]:
+    snap = market_service.latest_snapshot
+    if market_service.scenario != "live_feed" or snap.scenario != "live_feed" or not snap.ladder:
+        return None, {}
+    try:
+        source_date = date.fromisoformat(snap.trade_date)
+    except ValueError:
+        return None, {}
+    if source_date > today:
+        return None, {}
+
+    candidates = {}
+    for tier in snap.ladder:
+        if tier["streak"] < 2:
+            continue
+        for stock in tier["stocks"]:
+            code, name = stock["code"], stock["name"]
+            if _MAIN_BOARD_CODE.fullmatch(code) and name and "ST" not in name.upper():
+                candidates.setdefault(code, {
+                    "stock_code": code,
+                    "stock_name": name,
+                    "sector": stock.get("sector") or "行业未分类",
+                    "streak": tier["streak"],
+                })
+    return source_date, candidates
+
+
+@router.get("/api/watchlist/candidates")
+async def list_watchlist_candidates(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    today = datetime.now(MARKET_TIMEZONE).date()
+    source_date, candidates = _watchlist_candidates(today)
+    updated_at = market_service.latest_snapshot.updated_at if source_date else ""
+    plans = _watchlist_by_code(await _day_watchlist(db, today)) if candidates else {}
+    return {
+        "items": [dict(item, in_watchlist=code in plans) for code, item in candidates.items()],
+        "trade_date": source_date.isoformat() if source_date else "",
+        "updated_at": updated_at,
+        "source": _CANDIDATE_SOURCE if source_date else "",
+    }
+
+
+def _candidate_reference_close(book: LiveOrderbookSnapshot, source_date: date, today: date) -> Decimal | None:
+    if book.quote_at is None or not (source_date <= book.quote_at.date() <= today):
+        return None
+    if book.quote_at.date() == today:
+        close = book.reported_prev_close
+    elif book.quote_at.time() >= time(15, 0):
+        close = book.current_price
+    else:
+        return None
+    return close if close is not None and close.is_finite() and close > 0 else None
+
+
+@router.post("/api/watchlist/from-candidate")
+async def add_watchlist_candidate(
+    body: WatchlistCandidateCreate, db: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    code = _parse_quote_code(body.stock_code)
+    today = datetime.now(MARKET_TIMEZONE).date()
+
+    plans = await _day_watchlist(db, today)
+    existing = _watchlist_by_code(plans).get(code)
+    if existing is not None:
+        return {"id": existing.id, "stock_code": code, "stock_name": existing.stock_name, "already_added": True}
+    _check_watchlist_capacity(plans)
+    await db.rollback()
+
+    source_date, candidates = _watchlist_candidates(today)
+    candidate = candidates.get(code)
+    if source_date is None or candidate is None:
+        raise HTTPException(status_code=404, detail="最新实盘连板候选中暂无该标的，请刷新候选列表")
+
+    def usable_quote(book: LiveOrderbookSnapshot) -> bool:
+        cap = book.reported_float_cap_yi
+        return (
+            cap is not None and math.isfinite(cap) and cap >= 0.01
+            and _candidate_reference_close(book, source_date, today) is not None
+        )
+
+    books = await market_service.refresh_live_orderbooks([code], quote_filter=usable_quote)
+    book = books.get(code)
+    if book is None or not usable_quote(book):
+        raise HTTPException(status_code=503, detail="缺少可核实的昨收或流通市值，暂无法一键加入")
+
+    prev_close = _candidate_reference_close(book, source_date, today)
+    assert prev_close is not None and book.reported_float_cap_yi is not None
+    plan, already_added = await _save_watchlist_plan(db, WatchlistPlan(
+        trade_date=today,
+        stock_code=code,
+        stock_name=(book.stock_name.strip() or candidate["stock_name"])[:64],
+        sector=candidate["sector"][:64],
+        board_position="连板",
+        prev_close=prev_close,
+        limit_up_price=calc_limit_up_price(prev_close),
+        float_cap_yi=round(book.reported_float_cap_yi, 2),
+        trigger_mode="MODE_B_SEAL",
+        reason_tag=f"{candidate['streak']} 连板 · 行情日期 {source_date.isoformat()}",
+        reason_source=_CANDIDATE_SOURCE,
+        auction_status="PENDING",
+        auction_note="由实盘连板候选加入，等待当日竞价核对",
+        is_active=True,
+    ))
+    return {"id": plan.id, "stock_code": code, "stock_name": plan.stock_name, "already_added": already_added}
+
+
 @router.post("/api/watchlist")
 async def create_watchlist_plan(body: WatchlistCreate, db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
-    today = date.today()
-    existing_res = await db.execute(
-        select(WatchlistPlan).where(WatchlistPlan.trade_date == today, WatchlistPlan.is_active.is_(True))
-    )
-    active_plans = list(existing_res.scalars().all())
-    if len(active_plans) >= 5:
-        raise HTTPException(status_code=400, detail="盘前预案池每日精选上限为 5 只，请先剔除弱势标的")
+    code = _parse_quote_code(body.stock_code)
+    today = datetime.now(MARKET_TIMEZONE).date()
 
     pc = to_decimal(body.prev_close)
     lu = calc_limit_up_price(pc)
     plan = WatchlistPlan(
         trade_date=today,
-        stock_code=body.stock_code.strip(),
+        stock_code=code,
         stock_name=body.stock_name.strip(),
         sector=body.sector.strip(),
         board_position=body.board_position,
@@ -329,9 +503,7 @@ async def create_watchlist_plan(body: WatchlistCreate, db: AsyncSession = Depend
         auction_note="手工录入有效预案池（精确涨停价已按交易所规则预计算）",
         is_active=True,
     )
-    db.add(plan)
-    await db.commit()
-    await db.refresh(plan)
+    plan, _ = await _save_watchlist_plan(db, plan)
     return {
         "id": plan.id,
         "stock_code": plan.stock_code,
@@ -398,11 +570,14 @@ async def run_auction_check(
 @router.post("/api/watchlist/sync-auction")
 async def sync_auction_from_live_quotes(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     """Pull real 09:25 opening price & volume ratio for today's watchlist and apply PRD 4.2 rules."""
-    today = date.today()
+    now = datetime.now(MARKET_TIMEZONE)
+    today = now.date()
     res = await db.execute(select(WatchlistPlan).where(WatchlistPlan.trade_date == today))
     plans = list(res.scalars().all())
     if not plans:
-        return {"checked": 0, "results": []}
+        return {"total": 0, "checked": 0, "volume_ratio_count": 0, "status": "empty", "results": []}
+    if now.time() < time(9, 25):
+        return {"total": len(plans), "checked": 0, "volume_ratio_count": 0, "status": "not_ready", "results": []}
 
     codes = list(dict.fromkeys(normalize_stock_code(plan.stock_code) for plan in plans))
     auction_quotes = await market_service.fetch_final_auction_quotes(codes)
@@ -410,32 +585,37 @@ async def sync_auction_from_live_quotes(db: AsyncSession = Depends(get_db)) -> d
         code for code in codes if code not in auction_quotes
         or auction_quotes[code].open_price >= calc_limit_up_price(auction_quotes[code].prev_close)
     ]
-    orderbooks = await market_service.refresh_live_orderbooks(needs_orderbook)
+    orderbooks = await market_service.refresh_live_orderbooks(needs_orderbook, auction_date=today)
     results = []
+    volume_ratio_count = 0
     for plan in plans:
         code = normalize_stock_code(plan.stock_code)
         quote = auction_quotes.get(code)
         ob = orderbooks.get(code)
+        auction_book = ob if ob and ob.quote_at and ob.quote_at.time() < time(9, 30) else None
         if quote is not None:
             prev_close = quote.prev_close
             lu = calc_limit_up_price(prev_close)
             opened_at_limit = quote.open_price >= lu
-            if opened_at_limit and ob is None:
-                # The public auction response has no ask book.
+            if opened_at_limit and auction_book is None:
+                # A later order book cannot establish whether the auction was sealed.
                 continue
-            is_one_word = opened_at_limit and ob is not None and ob.ask1_amount_wan == 0.0
+            is_one_word = opened_at_limit and auction_book is not None and auction_book.ask1_amount_wan == 0.0
             auction_pct = quote.pct_change
             vol_ratio = quote.volume_ratio
             float_cap_yi = quote.float_cap_yi
             source = "扶摇竞价"
         else:
-            if ob is None or ob.prev_close <= 0:
+            if ob is None or ob.prev_close <= 0 or ob.reported_open_price is None:
                 continue
             prev_close = ob.prev_close
             lu = calc_limit_up_price(prev_close)
-            auction_pct = round(float(((ob.open_price - prev_close) / prev_close) * Decimal("100")), 2)
-            is_one_word = ob.open_price >= lu and ob.ask1_amount_wan == 0.0
-            vol_ratio = ob.vol_ratio
+            opened_at_limit = ob.reported_open_price >= lu
+            if opened_at_limit and auction_book is None:
+                continue
+            auction_pct = round(float(((ob.reported_open_price - prev_close) / prev_close) * Decimal("100")), 2)
+            is_one_word = opened_at_limit and auction_book is not None and auction_book.ask1_amount_wan == 0.0
+            vol_ratio = auction_book.vol_ratio if auction_book is not None else None
             float_cap_yi = ob.float_cap_yi
             source = ob.source
         plan.prev_close = prev_close
@@ -451,6 +631,8 @@ async def sync_auction_from_live_quotes(db: AsyncSession = Depends(get_db)) -> d
         plan.auction_status = status
         plan.auction_note = f"实盘同步（{source}）：{note}"
         plan.is_active = status in ("VALID", "WARN_HIGH_OPEN")
+        if vol_ratio is not None:
+            volume_ratio_count += 1
         results.append(
             {
                 "id": plan.id,
@@ -462,7 +644,13 @@ async def sync_auction_from_live_quotes(db: AsyncSession = Depends(get_db)) -> d
             }
         )
     await db.commit()
-    return {"checked": len(results), "results": results}
+    return {
+        "total": len(plans),
+        "checked": len(results),
+        "volume_ratio_count": volume_ratio_count,
+        "status": "complete" if len(results) == len(plans) else "partial" if results else "unavailable",
+        "results": results,
+    }
 
 
 @router.get("/api/positions")
@@ -767,7 +955,7 @@ async def list_news(
 @router.post("/api/news/sync")
 async def sync_news_live(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     """Pull live EastMoney company announcements for watchlist/positions and 7x24 fast news."""
-    today = date.today()
+    today = datetime.now(MARKET_TIMEZONE).date()
     wl_res = await db.execute(select(WatchlistPlan.stock_code).where(WatchlistPlan.trade_date == today))
     pos_res = await db.execute(select(Position.stock_code).where(Position.status == "OPEN"))
     codes = list({c for c in list(wl_res.scalars().all()) + list(pos_res.scalars().all()) if c})
@@ -928,7 +1116,7 @@ async def switch_scenario(
 
     if body.scenario == "live_feed":
         snap = await market_service.refresh_market_snapshot()
-        today = date.today()
+        today = datetime.now(MARKET_TIMEZONE).date()
         wl_res = await db.execute(select(WatchlistPlan.stock_code).where(WatchlistPlan.trade_date == today))
         pos_res = await db.execute(select(Position.stock_code).where(Position.status == "OPEN"))
         codes = list({c for c in list(wl_res.scalars().all()) + list(pos_res.scalars().all()) if c})

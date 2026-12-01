@@ -4,6 +4,7 @@ import asyncio
 import logging
 import math
 import random
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -696,7 +697,13 @@ class MarketDataService:
             self.last_snapshot_at = datetime.now(MARKET_TIMEZONE)
             return self.latest_snapshot
 
-    async def refresh_live_orderbooks(self, codes: list[str]) -> dict[str, LiveOrderbookSnapshot]:
+    async def refresh_live_orderbooks(
+        self,
+        codes: list[str],
+        *,
+        auction_date: date | None = None,
+        quote_filter: Callable[[LiveOrderbookSnapshot], bool] | None = None,
+    ) -> dict[str, LiveOrderbookSnapshot]:
         """
         High-frequency (1–3s) 5-level orderbook batch refresh strictly scoped to
         active watchlist (≤ 5) + open positions.
@@ -705,6 +712,20 @@ class MarketDataService:
         norm_codes = list({normalize_stock_code(c) for c in codes if c})
         if not norm_codes:
             return {}
+
+        def accepts_quote(book: LiveOrderbookSnapshot) -> bool:
+            if quote_filter is not None and not quote_filter(book):
+                return False
+            if auction_date is None:
+                return True
+            return (
+                book.quote_at is not None
+                and book.quote_at.date() == auction_date
+                and book.quote_at.time() >= time(9, 25)
+                and book.reported_open_price is not None
+                and book.reported_open_price.is_finite()
+                and book.reported_open_price > 0
+            )
 
         async with self._get_lock('ob'):
             fetched: dict[str, LiveOrderbookSnapshot] = {}
@@ -717,19 +738,20 @@ class MarketDataService:
                     if em_ok:
                         self.em_breaker.record_success()
                         for r in em_ok:
-                            fetched[r.stock_code] = r
+                            if accepts_quote(r):
+                                fetched[r.stock_code] = r
                     else:
                         self.em_breaker.record_failure()
 
                 missing_codes = [c for c in norm_codes if c not in fetched]
                 if missing_codes:
                     qq_res = await fetch_tencent_orderbooks_batch(client, missing_codes)
-                    fetched.update(qq_res)
+                    fetched.update({code: book for code, book in qq_res.items() if accepts_quote(book)})
 
                 still_missing = [c for c in norm_codes if c not in fetched]
                 if still_missing:
                     sina_res = await fetch_sina_orderbooks_batch(client, still_missing)
-                    fetched.update(sina_res)
+                    fetched.update({code: book for code, book in sina_res.items() if accepts_quote(book)})
 
             for code, ob in fetched.items():
                 self.live_orderbooks[code] = ob
@@ -1055,9 +1077,6 @@ class MarketDataService:
                 "asks": [asdict(a) for a in ob.asks],
                 "orderbook_source": ob.source,
                 "quote_time": ob.quote_time,
-                "live_prev_close": float(ob.prev_close),
-                "live_limit_up_price": float(lu_price),
-                "live_exact_limit_up_pct": calc_exact_limit_up_pct(ob.prev_close),
             }
             return tick, extra
 
@@ -1159,9 +1178,6 @@ class MarketDataService:
             "asks": asks,
             "orderbook_source": "simulated_l5",
             "quote_time": datetime.now().strftime("%H:%M:%S"),
-            "live_prev_close": float(prev_close),
-            "live_limit_up_price": float(lu_price),
-            "live_exact_limit_up_pct": calc_exact_limit_up_pct(prev_close),
         }
         return tick, extra
 

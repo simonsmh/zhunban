@@ -17,6 +17,10 @@ class WatchlistCreate(BaseModel):
     reason_source: str = "东方财富概念"
 
 
+class WatchlistCandidateCreate(BaseModel):
+    stock_code: str = Field(..., min_length=6, max_length=12)
+
+
 class WatchlistUpdate(BaseModel):
     trigger_mode: Optional[str] = None
     is_active: Optional[bool] = None

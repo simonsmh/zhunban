@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertOctagon,
   AlertTriangle,
@@ -21,7 +21,7 @@ import { LocalKlineChart } from "@/components/LocalKlineChart";
 import { ModalOverlay } from "@/components/ModalOverlay";
 import { OrderbookDepth } from "@/components/OrderbookDepth";
 import { fmtNumber, fmtSignedPct, fmtTimeShort, pctColorClass } from "@/lib/format";
-import type { WatchlistItem, WatchlistResponse } from "@/lib/types";
+import type { WatchlistCandidatesResponse, WatchlistItem, WatchlistResponse } from "@/lib/types";
 
 export default function WatchlistPage() {
   const { overview, refreshOverview } = useMarket();
@@ -35,7 +35,14 @@ export default function WatchlistPage() {
   const [syncingAuction, setSyncingAuction] = useState(false);
   const [lookingUp, setLookingUp] = useState(false);
   const [expandedL5, setExpandedL5] = useState<Record<number, boolean>>({});
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ text: string; warning?: boolean } | null>(null);
+  const [symbolMatches, setSymbolMatches] = useState<Array<{ stock_code: string; stock_name: string }>>([]);
+  const [candidates, setCandidates] = useState<WatchlistCandidatesResponse | null>(null);
+  const [candidatesLoading, setCandidatesLoading] = useState(true);
+  const [candidatesError, setCandidatesError] = useState(false);
+  const [addingCandidate, setAddingCandidate] = useState<string | null>(null);
+  const candidateRequest = useRef(0);
+  const addCandidatePending = useRef(false);
 
   const [form, setForm] = useState({
     stock_code: "",
@@ -63,6 +70,46 @@ export default function WatchlistPage() {
     return () => clearInterval(timer);
   }, [load, overview?.scenario]);
 
+  const loadCandidates = useCallback(async () => {
+    const request = ++candidateRequest.current;
+    const result = await api.getWatchlistCandidates().catch(() => null);
+    if (request !== candidateRequest.current) return;
+    if (result) setCandidates(result);
+    setCandidatesError(result === null);
+    setCandidatesLoading(false);
+  }, []);
+
+  useEffect(() => {
+    const start = setTimeout(loadCandidates, 0);
+    return () => clearTimeout(start);
+  }, [loadCandidates, data?.trade_date, overview?.trade_date, overview?.scenario, overview?.data_source]);
+
+  const handleAddCandidate = async (code: string) => {
+    if (addCandidatePending.current) return;
+    addCandidatePending.current = true;
+    setAddingCandidate(code);
+    setFeedback(null);
+    try {
+      const result = await api.addWatchlistCandidate(code);
+      setCandidates((previous) => previous && {
+        ...previous,
+        items: previous.items.map((item) => item.stock_code === code ? { ...item, in_watchlist: true } : item),
+      });
+      setFeedback({
+        text: result.already_added
+          ? `${result.stock_name}已在今日预案中。`
+          : `已将 ${result.stock_name} 加入今日预案。`,
+      });
+      await Promise.allSettled([load(), loadCandidates(), refreshOverview()]);
+    } catch (error) {
+      const detail = (error as { detail?: unknown }).detail;
+      setFeedback({ text: typeof detail === "string" ? detail : "加入预案失败，请稍后重试。", warning: true });
+    } finally {
+      setAddingCandidate(null);
+      addCandidatePending.current = false;
+    }
+  };
+
   const handleToggleMode = async (item: WatchlistItem, nextMode: "MODE_A_SWEEP" | "MODE_B_SEAL") => {
     if (item.trigger_mode === nextMode) return;
     await api.updateWatchlist(item.id, { trigger_mode: nextMode });
@@ -72,31 +119,59 @@ export default function WatchlistPage() {
   const handleDelete = async (id: number) => {
     await api.deleteWatchlist(id);
     await load();
+    await loadCandidates();
     await refreshOverview();
   };
 
   const handleSyncAuction = async () => {
     setSyncingAuction(true);
+    setFeedback(null);
     try {
       const res = await api.syncWatchlistAuction();
-      await load();
-      await refreshOverview();
-      setFeedback(`已完成 09:25 实盘竞价核对：共校验 ${res.checked} 只预案标的（已同步最新昨收、精确涨停价与量比）`);
-      setTimeout(() => setFeedback(null), 6000);
+      if (res.status === "empty") {
+        setFeedback({ text: "今日预案池为空。请先添加标的，再进行竞价核对。", warning: true });
+      } else if (res.status === "not_ready") {
+        setFeedback({ text: "今日竞价尚未结束，请在北京时间 09:25 后核对。", warning: true });
+      } else if (res.checked === 0) {
+        setFeedback({ text: "未能取得足够的当日竞价或盘口数据，预案未更新。", warning: true });
+      } else {
+        const skipped = res.total - res.checked;
+        setFeedback({
+          text: `已核对 ${res.checked}/${res.total} 只，${res.volume_ratio_count} 只取得量比。${skipped ? `另有 ${skipped} 只未更新。` : ""}`,
+          warning: skipped > 0,
+        });
+        await load();
+        await refreshOverview();
+      }
+    } catch {
+      setFeedback({ text: "竞价核对请求失败，请稍后重试。", warning: true });
     } finally {
       setSyncingAuction(false);
     }
   };
 
-  const handleLookupQuote = async () => {
-    const code = form.stock_code.trim();
-    if (code.length < 6) {
-      setOrderError("请输入完整 6 位股票代码再拉取实盘行情");
+  const handleLookupQuote = async (selectedCode?: string) => {
+    const query = (selectedCode ?? form.stock_code).normalize("NFKC").trim();
+    if (!query) {
+      setOrderError("请输入股票简称或 6 位代码");
       return;
     }
     setLookingUp(true);
     setOrderError(null);
+    setSymbolMatches([]);
     try {
+      let code = query;
+      if (!/^(?:SH|SZ|BJ|[01]\.)?[0-9]{6}(?:\.(?:SH|SZ|BJ))?$/i.test(query)) {
+        const { items } = await api.searchQuotes(query);
+        const exact = items.filter((item) => item.stock_name === query);
+        const matches = exact.length ? exact : items;
+        if (matches.length !== 1) {
+          setSymbolMatches(matches);
+          if (!matches.length) setOrderError("未找到相关 A 股，请核对简称或输入 6 位代码");
+          return;
+        }
+        code = matches[0].stock_code;
+      }
       const q = await api.lookupQuote(code);
       setForm((prev) => ({
         ...prev,
@@ -105,8 +180,9 @@ export default function WatchlistPage() {
         prev_close: q.prev_close.toFixed(2),
         float_cap_yi: String(q.float_cap_yi || 50),
       }));
-    } catch {
-      setOrderError("未能从实盘行情源查询到该代码，请检查输入");
+    } catch (error) {
+      const detail = (error as { detail?: unknown }).detail;
+      setOrderError(typeof detail === "string" ? detail : "行情请求失败，请稍后重试");
     } finally {
       setLookingUp(false);
     }
@@ -114,11 +190,16 @@ export default function WatchlistPage() {
 
   const handleAddSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const code = form.stock_code.normalize("NFKC").trim();
+    if (!/^[0-9]{6}$/.test(code)) {
+      setOrderError("请先搜索并选择标的，或直接输入完整 6 位代码");
+      return;
+    }
     setSubmitting(true);
     setOrderError(null);
     try {
       await api.addWatchlist({
-        stock_code: form.stock_code,
+        stock_code: code,
         stock_name: form.stock_name,
         sector: form.sector,
         board_position: form.board_position,
@@ -128,6 +209,7 @@ export default function WatchlistPage() {
         reason_tag: form.reason_tag || undefined,
       });
       setShowAddModal(false);
+      setFeedback(null);
       setForm({
         stock_code: "",
         stock_name: "",
@@ -166,9 +248,7 @@ export default function WatchlistPage() {
         force_override: forceOverride,
       });
       setOrderTarget(null);
-      setFeedback(
-        `已记录持仓：${orderTarget.stock_name}（${shares} 股 @ ¥${orderTarget.live.current_price.toFixed(2)}）`
-      );
+      setFeedback({ text: `已记录持仓：${orderTarget.stock_name}（${shares} 股 @ ¥${orderTarget.live.current_price.toFixed(2)}）` });
       setTimeout(() => setFeedback(null), 5000);
       await refreshOverview();
     } catch (err: unknown) {
@@ -193,6 +273,7 @@ export default function WatchlistPage() {
   const estOrderValue = orderTarget ? orderTarget.live.current_price * (Number(orderShares) || 0) : 0;
   const estOrderPct = capital > 0 ? (estOrderValue / capital) * 100 : 0;
   const allowedCap = data?.effective_single_cap ?? 0;
+  const activePlansFull = (data?.items.filter((item) => item.is_active).length ?? 0) >= 5;
 
   return (
     <div className="space-y-5">
@@ -226,6 +307,7 @@ export default function WatchlistPage() {
             type="button"
             onClick={() => {
               setOrderError(null);
+              setSymbolMatches([]);
               setShowAddModal(true);
             }}
             className="btn-tactile flex-1 sm:flex-none justify-center inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 cursor-pointer shadow-xs"
@@ -236,11 +318,69 @@ export default function WatchlistPage() {
       </div>
 
       {feedback && (
-        <div className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 animate-enter">
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span>{feedback}</span>
+        <div role="status" className={`flex items-center gap-2 px-4 py-2.5 rounded-xl border text-xs font-semibold animate-enter ${feedback.warning ? "bg-amber-50 border-amber-200 text-amber-800" : "bg-emerald-50 border-emerald-200 text-emerald-800"}`}>
+          {feedback.warning ? <AlertTriangle className="w-4 h-4 shrink-0" /> : <CheckCircle2 className="w-4 h-4 shrink-0" />}
+          <span>{feedback.text}</span>
         </div>
       )}
+
+      <section aria-labelledby="candidate-heading" className="card-surface p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 id="candidate-heading" className="text-sm font-bold text-slate-900">连板候选</h2>
+            {candidates?.trade_date && (
+              <p className="mt-1 text-xs text-slate-500">
+                行情日期 {candidates.trade_date}{candidates.updated_at ? ` · 更新 ${candidates.updated_at}` : ""}
+                {candidates.source ? ` · ${candidates.source}` : ""}
+              </p>
+            )}
+          </div>
+          <button
+            type="button"
+            disabled={candidatesLoading}
+            onClick={() => {
+              setCandidatesLoading(true);
+              void loadCandidates();
+            }}
+            className="btn-tactile inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${candidatesLoading ? "animate-spin" : ""}`} />
+            刷新候选
+          </button>
+        </div>
+        {candidatesError && <p role="status" className="mt-3 text-xs text-amber-800">暂时无法获取候选，请刷新后重试。</p>}
+        {candidates?.items.length ? (
+          <ul className="mt-3 max-h-72 divide-y divide-slate-100 overflow-y-auto">
+            {candidates.items.map((item) => {
+              const inWatchlist = item.in_watchlist || data?.items.some((plan) => plan.stock_code === item.stock_code);
+              return (
+                <li key={item.stock_code} className="flex items-center justify-between gap-3 py-2.5">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-baseline gap-x-2">
+                      <span className="text-sm font-semibold text-slate-900">{item.stock_name}</span>
+                      <span className="font-num text-xs text-slate-500">{item.stock_code}</span>
+                    </div>
+                    <p className="mt-0.5 text-xs text-slate-600">
+                      {item.streak > 1 ? `${item.streak} 连板` : "首板"}
+                      {item.sector ? ` · ${item.sector}` : ""}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={inWatchlist || activePlansFull || addingCandidate !== null}
+                    onClick={() => void handleAddCandidate(item.stock_code)}
+                    className="btn-tactile shrink-0 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    {inWatchlist ? "已加入" : addingCandidate === item.stock_code ? "加入中…" : activePlansFull ? "预案已满" : "加入今日预案"}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        ) : !candidatesError && (
+          <p className="mt-3 text-xs text-slate-500">{candidatesLoading ? "正在加载连板候选…" : "当前快照没有可显示的连板候选。"}</p>
+        )}
+      </section>
 
       {loading || !data ? (
         <div className="space-y-3 animate-pulse">
@@ -250,13 +390,19 @@ export default function WatchlistPage() {
         </div>
       ) : (
         <div className="space-y-4">
+          {data.items.length === 0 && (
+            <p className="rounded-xl border border-slate-200 bg-white px-4 py-6 text-sm text-slate-600">
+              今日预案池为空。可从连板候选加入，或点击「添加预案标的」搜索股票。
+            </p>
+          )}
           {data.items.map((item) => {
             const st = item.live.status;
             const isP0Blocked = data.risk.risk_p0_veto || st === "P0_BLOCKED";
             const isReverseVeto = st === "REVERSE_VETO";
             const isExcluded =
               item.auction_status === "EXCLUDED_ONE_WORD" || item.auction_status === "EXCLUDED_LOW_OPEN";
-            const canTrigger = !isP0Blocked && !isReverseVeto && !isExcluded;
+            const isAuctionPending = item.auction_status === "PENDING";
+            const canTrigger = !isAuctionPending && !isP0Blocked && !isReverseVeto && !isExcluded;
             const progressToLimit = Math.min(
               100,
               Math.max(0, ((item.live.pct_change + 10) / (item.exact_limit_up_pct + 10)) * 100)
@@ -284,12 +430,12 @@ export default function WatchlistPage() {
                         {item.board_position}
                       </span>
 
-                      {st === "P2_TRIGGER" && !isP0Blocked && (
+                      {st === "P2_TRIGGER" && !isP0Blocked && !isAuctionPending && (
                         <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-red-600 text-white text-[11px] font-bold shadow-xs">
                           <Zap className="w-3 h-3" /> P2 出手确认
                         </span>
                       )}
-                      {st === "P3_PREPARE" && !isP0Blocked && (
+                      {st === "P3_PREPARE" && !isP0Blocked && !isAuctionPending && (
                         <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-bold">
                           P3 准备预警
                         </span>
@@ -375,7 +521,7 @@ export default function WatchlistPage() {
                             : "bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed"
                         }`}
                       >
-                        {isP0Blocked ? "P0 已锁定" : isReverseVeto ? "已否决" : "确认出手"}
+                        {isAuctionPending ? "待竞价核对" : isP0Blocked ? "P0 已锁定" : isReverseVeto ? "已否决" : "确认出手"}
                       </button>
 
                       <div className="flex items-center gap-1.5">
@@ -664,26 +810,41 @@ export default function WatchlistPage() {
             <div className="grid grid-cols-2 gap-3">
               <div className="col-span-2">
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  股票代码（支持一键拉取腾讯/新浪实盘昨收与流通市值）
+                  股票简称或代码
                 </label>
                 <div className="flex gap-2">
                   <input
                     required
-                    placeholder="如 000603"
+                    placeholder="如 盛达资源或 000603"
                     value={form.stock_code}
-                    onChange={(e) => setForm({ ...form, stock_code: e.target.value })}
+                    disabled={lookingUp}
+                    onChange={(e) => {
+                      setSymbolMatches([]);
+                      setForm({ ...form, stock_code: e.target.value });
+                    }}
                     className="flex-1 font-num rounded-xl border border-slate-300 px-3 py-1.5 text-sm"
                   />
                   <button
                     type="button"
                     disabled={lookingUp}
-                    onClick={handleLookupQuote}
+                    onClick={() => handleLookupQuote()}
                     className="btn-tactile inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-800 text-xs font-bold hover:bg-slate-200 cursor-pointer shrink-0 disabled:opacity-50"
                   >
                     <Search className="w-3.5 h-3.5" />
-                    <span>{lookingUp ? "拉取中..." : "拉取实盘"}</span>
+                    <span>{lookingUp ? "查询中..." : "搜索标的"}</span>
                   </button>
                 </div>
+                {symbolMatches.length > 0 && (
+                  <ul className="mt-2 max-h-40 overflow-y-auto divide-y rounded-lg border border-slate-200">
+                    {symbolMatches.map((item) => (
+                      <li key={item.stock_code}>
+                        <button type="button" className="w-full px-3 py-2 text-left text-sm hover:bg-slate-50" onClick={() => handleLookupQuote(item.stock_code)}>
+                          {item.stock_name} <span className="font-num text-slate-500">{item.stock_code}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">股票名称</label>
@@ -783,7 +944,7 @@ export default function WatchlistPage() {
               </button>
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || lookingUp}
                 className="btn-tactile px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700 cursor-pointer"
               >
                 保存预案
