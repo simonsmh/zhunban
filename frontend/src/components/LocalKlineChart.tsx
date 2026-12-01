@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
 import { api } from "@/lib/api";
 import type { IntradayBar, KlineBar, KlineResponse } from "@/lib/types";
@@ -13,6 +13,8 @@ interface LocalKlineChartProps {
   defaultPeriod?: "intraday" | "day";
   height?: number;
   limitUpPrice?: number | null;
+  intradaySnapshot?: KlineResponse;
+  waitForIntradaySnapshot?: boolean;
 }
 
 const SOURCE_TEXT: Record<string, string> = {
@@ -33,13 +35,19 @@ export function LocalKlineChart({
   defaultPeriod = "intraday",
   height = 240,
   limitUpPrice = null,
+  intradaySnapshot,
+  waitForIntradaySnapshot = false,
 }: LocalKlineChartProps) {
   const [period, setPeriod] = useState<"intraday" | "day">(defaultPeriod);
-  const [payload, setPayload] = useState<KlineResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [result, setResult] = useState<{ key: string; data: KlineResponse | null } | null>(null);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [visibleCount, setVisibleCount] = useState<number>(48);
   const [panOffset, setPanOffset] = useState<number>(0);
+  const requestKey = `${scenarioKey}:${code}:${period}:${isIndex}`;
+  const snapshot = period === "intraday" ? intradaySnapshot : undefined;
+  const needsRequest = !snapshot && !(period === "intraday" && waitForIntradaySnapshot);
+  const payload = snapshot ?? (result?.key === requestKey ? result.data : null);
+  const loading = !snapshot && result?.key !== requestKey;
 
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -51,27 +59,26 @@ export function LocalKlineChart({
 
   // Fetch data from backend data service and store locally for zero-dependency local redraw
   useEffect(() => {
+    if (!needsRequest) return;
     let cancelled = false;
     void (async () => {
       try {
-        const res = await api.getMarketKline(code, period, isIndex, 90);
+        const res = await api.getMarketKline(code, period, isIndex, 90, scenarioKey);
         if (!cancelled) {
-          setPayload(res);
+          setResult({ key: requestKey, data: res });
           setHoverIdx(null);
           setPanOffset(0);
         }
       } catch {
         if (!cancelled) {
-          setPayload(null);
+          setResult({ key: requestKey, data: null });
         }
-      } finally {
-        if (!cancelled) setLoading(false);
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [code, period, isIndex, scenarioKey]);
+  }, [code, period, isIndex, scenarioKey, needsRequest, requestKey]);
 
   const allBars: KlineBar[] = useMemo(() => payload?.bars ?? [], [payload]);
   const allIntraday: IntradayBar[] = useMemo(() => payload?.intraday ?? [], [payload]);
@@ -107,10 +114,14 @@ export function LocalKlineChart({
     if (width <= 0) return;
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = Math.floor(width * dpr);
-    canvas.height = Math.floor(height * dpr);
-    canvas.style.width = `${width}px`;
-    canvas.style.height = `${height}px`;
+    const pixelWidth = Math.floor(width * dpr);
+    const pixelHeight = Math.floor(height * dpr);
+    if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+      canvas.width = pixelWidth;
+      canvas.height = pixelHeight;
+      canvas.style.width = `${width}px`;
+      canvas.style.height = `${height}px`;
+    }
 
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
@@ -447,15 +458,21 @@ export function LocalKlineChart({
     return () => cancelAnimationFrame(raf);
   }, [drawChart]);
 
+  const drawOnResize = useEffectEvent(drawChart);
   useEffect(() => {
     const el = wrapperRef.current;
     if (!el) return;
+    let frame = 0;
     const obs = new ResizeObserver(() => {
-      requestAnimationFrame(drawChart);
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => drawOnResize());
     });
     obs.observe(el);
-    return () => obs.disconnect();
-  }, [drawChart]);
+    return () => {
+      cancelAnimationFrame(frame);
+      obs.disconnect();
+    };
+  }, []);
 
   const updateHoverByClientX = (clientX: number) => {
     const wrapper = wrapperRef.current;

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -8,6 +9,7 @@ from datetime import date, datetime
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from sqlalchemy import select
 
 from app.api.routes import market_service, router, rule_engine
@@ -167,6 +169,24 @@ async def _scheduled_news_sync() -> None:
         logger.debug("Scheduled news sync error: %s", exc)
 
 
+async def _warm_live_market() -> None:
+    try:
+        snap = await market_service.refresh_market_snapshot()
+        if market_service.scenario != "live_feed":
+            return
+        if ws_manager.active_count:
+            await ws_manager.broadcast("market_overview", asdict(snap))
+        today = date.today()
+        async with AsyncSessionLocal() as session:
+            wl_res = await session.execute(select(WatchlistPlan.stock_code).where(WatchlistPlan.trade_date == today))
+            pos_res = await session.execute(select(Position.stock_code).where(Position.status == "OPEN"))
+            codes = list({code for code in (*wl_res.scalars(), *pos_res.scalars()) if code})
+        if codes and market_service.scenario == "live_feed":
+            await market_service.refresh_live_orderbooks(codes)
+    except Exception as exc:
+        logger.warning("Initial live_feed warmup failed (will retry on schedule): %s", exc)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     settings = get_settings()
@@ -180,19 +200,6 @@ async def lifespan(_app: FastAPI):
     # 挂晚了，每次重启后的第一份快照都只能现拉上游，收盘后常缺字段导致 UNKNOWN。
     if settings.redis_url:
         market_service.shared_chart_cache = SharedChartCache(settings.redis_url)
-
-    if market_service.scenario == "live_feed":
-        try:
-            await market_service.refresh_market_snapshot()
-            today = date.today()
-            async with AsyncSessionLocal() as session:
-                wl_res = await session.execute(select(WatchlistPlan.stock_code).where(WatchlistPlan.trade_date == today))
-                pos_res = await session.execute(select(Position.stock_code).where(Position.status == "OPEN"))
-                codes = list({c for c in list(wl_res.scalars().all()) + list(pos_res.scalars().all()) if c})
-                if codes:
-                    await market_service.refresh_live_orderbooks(codes)
-        except Exception as exc:
-            logger.warning("Initial live_feed warmup failed (will retry on schedule): %s", exc)
 
     scheduler = AsyncIOScheduler()
     scheduler.add_job(
@@ -219,13 +226,25 @@ async def lifespan(_app: FastAPI):
         max_instances=1,
         coalesce=True,
     )
-    scheduler.start()
     logger.info("Zhunban backend started (single-worker async monolith + real L5 orderbook scheduler)")
 
+    scheduler_started = False
+
+    async def start_market_jobs() -> None:
+        nonlocal scheduler_started
+        if market_service.scenario == "live_feed":
+            await _warm_live_market()
+        scheduler.start()
+        scheduler_started = True
+
+    startup_task = asyncio.create_task(start_market_jobs(), name="market-warmup")
     try:
         yield
     finally:
-        scheduler.shutdown(wait=False)
+        startup_task.cancel()
+        await asyncio.gather(startup_task, return_exceptions=True)
+        if scheduler_started:
+            scheduler.shutdown(wait=False)
         await push_service.stop()
         if market_service.shared_chart_cache is not None:
             await market_service.shared_chart_cache.close()
@@ -239,6 +258,7 @@ def create_app() -> FastAPI:
         version="1.3.0",
         lifespan=lifespan,
     )
+    app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=3)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list + ["*"],

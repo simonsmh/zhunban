@@ -31,7 +31,6 @@ from app.services.adapters import (
     fetch_eastmoney_indices_and_breadth,
     fetch_eastmoney_orderbook_single,
     fetch_intraday_minute_bars,
-    fetch_live_intraday_series,
     fetch_live_pools_bundle,
     fetch_market_breadth_xuangubao,
     fetch_sina_orderbooks_batch,
@@ -133,6 +132,8 @@ class MarketOverviewSnapshot:
     sectors: list[dict[str, Any]] = field(default_factory=list)
     # 8. 上证分时走势（供 TradingView Lightweight Charts）
     intraday_series: list[dict[str, Any]] = field(default_factory=list)
+    intraday_source: str | None = None
+    intraday_prev_close: float | None = None
 
 
 class MarketDataService:
@@ -174,8 +175,10 @@ class MarketDataService:
         self._kline_cache: TTLCache[str, dict[str, Any]] = TTLCache(maxsize=128, ttl=120)
         self._intraday_cache: TTLCache[str, dict[str, Any]] = TTLCache(maxsize=128, ttl=20)
         self._upstream_chart_misses: TTLCache[str, bool] = TTLCache(maxsize=128, ttl=2)
-        self.latest_snapshot: MarketOverviewSnapshot = self._build_scenario_snapshot("launch_window")
+        self.latest_snapshot: MarketOverviewSnapshot = self._build_scenario_snapshot("data_missing")
         self.latest_snapshot.scenario = "live_feed"
+        self.latest_snapshot.freshness_tag = "初始化中"
+        self.latest_snapshot.data_source_label = "正在获取首份实盘行情"
 
     def _get_freshness_tag(self, snap_date_str: Optional[str] = None) -> str:
         now = datetime.now()
@@ -449,6 +452,36 @@ class MarketDataService:
             intraday_series=self._build_intraday_series(3331.50, 0.76),
         )
 
+    async def _fetch_indices_and_breadth(
+        self, client: httpx.AsyncClient, shared: SharedChartCache | None
+    ) -> tuple[dict[str, Any] | None, dict[str, int] | None]:
+        # 1. Indices & turnover (EastMoney -> Tencent -> Fuyao index quotes).
+        # 多实例共享：先读 Redis（5 秒 TTL），命中则不打源站。
+        idx_payload: Optional[dict[str, Any]] = None
+        if shared is not None:
+            idx_payload = await shared.get_json(INDICES_CACHE_KEY)
+        if idx_payload is None:
+            if self.em_breaker.allow_request():
+                idx_payload = await fetch_eastmoney_indices_and_breadth(client)
+                if idx_payload:
+                    self.em_breaker.record_success()
+                else:
+                    self.em_breaker.record_failure()
+
+            if idx_payload is None:
+                idx_payload = await fetch_tencent_indices_and_turnover(client)
+
+            if idx_payload is None:
+                idx_payload = await self._fuyao.index_snapshot(client)
+
+            if idx_payload is not None and shared is not None:
+                await shared.set_json(INDICES_CACHE_KEY, idx_payload, 5)
+
+        breadth = None
+        if idx_payload is None or idx_payload.get("up_count") is None or idx_payload.get("down_count") is None:
+            breadth = await fetch_market_breadth_xuangubao(client)
+        return idx_payload, breadth
+
     async def refresh_market_snapshot(self) -> MarketOverviewSnapshot:
         """
         Single-flight market refresh.
@@ -464,28 +497,6 @@ class MarketDataService:
             now_dt = datetime.now(MARKET_TIMEZONE)
             shared = self.shared_chart_cache
             async with httpx.AsyncClient(follow_redirects=True) as client:
-                # 1. Indices & turnover (EastMoney -> Tencent -> Fuyao index quotes).
-                # 多实例共享：先读 Redis（5 秒 TTL），命中则不打源站。
-                idx_payload: Optional[dict[str, Any]] = None
-                if shared is not None:
-                    idx_payload = await shared.get_json(INDICES_CACHE_KEY)
-                if idx_payload is None:
-                    if self.em_breaker.allow_request():
-                        idx_payload = await fetch_eastmoney_indices_and_breadth(client)
-                        if idx_payload:
-                            self.em_breaker.record_success()
-                        else:
-                            self.em_breaker.record_failure()
-
-                    if idx_payload is None:
-                        idx_payload = await fetch_tencent_indices_and_turnover(client)
-
-                    if idx_payload is None:
-                        idx_payload = await self._fuyao.index_snapshot(client)
-
-                    if idx_payload is not None and shared is not None:
-                        await shared.set_json(INDICES_CACHE_KEY, idx_payload, 5)
-
                 # 2. ZT/ZB/DT pools：收盘后池子冻结，先用进程内缓存，再用 Redis
                 # 共享缓存（盘中 30 秒 / 收盘后 1 小时），都 miss 才打东财。
                 # Redis 里不完整的池子视为 miss：现拉一次，拉到完整的再写回覆盖坏键。
@@ -505,12 +516,10 @@ class MarketDataService:
 
                 # 3. Concurrently fetch pools (if not cached), breadth fallback, and intraday series
                 pools_task = asyncio.sleep(0, result=pools) if pools is not None else fetch_live_pools_bundle(client)
-                series_task = fetch_live_intraday_series(client, "sh000001")
-                need_breadth = idx_payload is None or idx_payload.get("up_count") is None
-                breadth_task = fetch_market_breadth_xuangubao(client) if need_breadth else asyncio.sleep(0, result=None)
-
-                pools, series, breadth_fallback = await asyncio.gather(
-                    pools_task, series_task, breadth_task
+                (idx_payload, breadth_fallback), pools, chart = await asyncio.gather(
+                    self._fetch_indices_and_breadth(client, shared),
+                    pools_task,
+                    fetch_intraday_minute_bars(client, "000001", is_index=True),
                 )
 
                 # 刚拉到的、或进程内收盘缓存的池子都写回 Redis（收盘后 1 小时 TTL），
@@ -531,6 +540,9 @@ class MarketDataService:
                 ):
                     self._pools_cache = pools
                     self._pools_cache_date = now_dt.date()
+
+            if self.scenario != "live_feed":
+                return self.latest_snapshot
 
             if idx_payload is None and pools is None:
                 snap = self._build_scenario_snapshot("data_missing")
@@ -630,6 +642,23 @@ class MarketDataService:
             else:
                 src_label = "实盘·腾讯行情+东财涨跌停池"
 
+            series = []
+            if chart:
+                try:
+                    series_date = date.fromisoformat(str(chart["trade_date"]))
+                    for point in chart["intraday"]:
+                        timestamp = datetime.combine(
+                            series_date, time.fromisoformat(point["time"]), MARKET_TIMEZONE
+                        )
+                        series.append({
+                            **point,
+                            "label": point["time"],
+                            "time": int(timestamp.timestamp()),
+                            "value": point["price"],
+                        })
+                except (KeyError, ValueError):
+                    series = []
+
             self.latest_snapshot = MarketOverviewSnapshot(
                 trade_date=trade_date_str,
                 updated_at=now_str,
@@ -661,6 +690,8 @@ class MarketDataService:
                 ladder=(pools or {}).get("ladder", []),
                 sectors=(pools or {}).get("sectors", []),
                 intraday_series=series,
+                intraday_source=chart["source"] if series else None,
+                intraday_prev_close=chart["prev_close"] if series else None,
             )
             self.last_snapshot_at = datetime.now(MARKET_TIMEZONE)
             return self.latest_snapshot

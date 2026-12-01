@@ -1,7 +1,8 @@
 "use client";
 
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { api, getWsUrl } from "@/lib/api";
+import { preload } from "react-dom";
+import { api, getWsUrl, marketOverviewUrl } from "@/lib/api";
 import { registerServiceWorker, syncExistingPushSubscription } from "@/lib/push";
 import type { MarketOverview } from "@/lib/types";
 
@@ -28,6 +29,9 @@ interface MarketContextValue {
 const MarketContext = createContext<MarketContextValue | null>(null);
 
 export function MarketProvider({ children }: { children: React.ReactNode }) {
+  if (typeof window === "undefined") {
+    preload(marketOverviewUrl, { as: "fetch", crossOrigin: "anonymous" });
+  }
   const [overview, setOverview] = useState<MarketOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [apiError, setApiError] = useState<string | null>(null);

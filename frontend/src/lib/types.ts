@@ -64,6 +64,8 @@ export interface MarketOverview {
     vwap?: number;
     volume?: number;
   }>;
+  intraday_source?: string | null;
+  intraday_prev_close?: number | null;
   auction_valid_count: number;
   auction_total_count: number;
   account: {

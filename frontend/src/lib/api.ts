@@ -12,6 +12,8 @@ import type {
 } from "./types";
 
 const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || "").replace(/\/$/, "");
+const MARKET_OVERVIEW_PATH = "/api/market/overview";
+export const marketOverviewUrl = `${API_BASE}${MARKET_OVERVIEW_PATH}`;
 
 export function getWsUrl(): string {
   if (process.env.NEXT_PUBLIC_WS_URL) {
@@ -26,13 +28,14 @@ export function getWsUrl(): string {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers);
+  if (typeof init?.body === "string" && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
   const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers || {}),
-    },
     cache: "no-store",
+    ...init,
+    headers,
   });
 
   if (!res.ok) {
@@ -50,17 +53,47 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
+const chartResponses = new Map<string, { expiresAt: number; response: Promise<KlineResponse> }>();
+
+function getMarketKline(code: string, period: "day" | "intraday", isIndex = false, limit = 80, scenario = "") {
+  const path = `/api/market/kline?code=${encodeURIComponent(code)}&period=${period}&is_index=${isIndex}&limit=${limit}`;
+  const key = `${scenario}:${path}`;
+  const cached = chartResponses.get(key);
+  if (cached && cached.expiresAt > Date.now()) return cached.response;
+
+  const response = request<KlineResponse>(path);
+  const entry = { expiresAt: Infinity, response };
+  chartResponses.set(key, entry);
+  if (chartResponses.size > 64) {
+    const oldest = chartResponses.keys().next().value;
+    if (oldest !== undefined) chartResponses.delete(oldest);
+  }
+  void response.then(
+    (data) => {
+      if (data.status === "OK" && !(scenario === "live_feed" && data.source === "server_snapshot")) {
+        entry.expiresAt = Date.now() + (period === "day" ? 30000 : 5000);
+      } else if (chartResponses.get(key) === entry) {
+        chartResponses.delete(key);
+      }
+    },
+    () => {
+      if (chartResponses.get(key) === entry) chartResponses.delete(key);
+    },
+  );
+  return response;
+}
+
 export const api = {
-  getMarketOverview: () => request<MarketOverview>("/api/market/overview"),
-  getMarketKline: (code: string, period: "day" | "intraday", isIndex = false, limit = 80) =>
-    request<KlineResponse>(
-      `/api/market/kline?code=${encodeURIComponent(code)}&period=${period}&is_index=${isIndex}&limit=${limit}`
-    ),
-  switchScenario: (scenario: string) =>
-    request<{ scenario: string }>("/api/sim/scenario", {
+  getMarketOverview: () => request<MarketOverview>(MARKET_OVERVIEW_PATH, { cache: "default" }),
+  getMarketKline,
+  switchScenario: async (scenario: string) => {
+    const result = await request<{ scenario: string }>("/api/sim/scenario", {
       method: "POST",
       body: JSON.stringify({ scenario }),
-    }),
+    });
+    chartResponses.clear();
+    return result;
+  },
   lookupQuote: (code: string) =>
     request<LiveQuoteLookup>(`/api/quotes/lookup?code=${encodeURIComponent(code)}`),
 

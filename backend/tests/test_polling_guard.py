@@ -127,8 +127,8 @@ async def test_after_close_memory_pools_written_back_to_redis() -> None:
             new=AsyncMock(side_effect=AssertionError("pools must come from cache")),
         ),
         patch(
-            "app.services.market_data.fetch_live_intraday_series",
-            new=AsyncMock(return_value=[]),
+            "app.services.market_data.fetch_intraday_minute_bars",
+            new=AsyncMock(return_value=None),
         ),
     ):
         snap = await svc.refresh_market_snapshot()
@@ -153,8 +153,8 @@ async def test_redis_pools_hit_is_not_rewritten() -> None:
             new=AsyncMock(side_effect=AssertionError("pools must come from cache")),
         ),
         patch(
-            "app.services.market_data.fetch_live_intraday_series",
-            new=AsyncMock(return_value=[]),
+            "app.services.market_data.fetch_intraday_minute_bars",
+            new=AsyncMock(return_value=None),
         ),
     ):
         snap = await svc.refresh_market_snapshot()
@@ -188,8 +188,8 @@ async def test_after_close_live_breadth_written_to_redis() -> None:
             new=AsyncMock(side_effect=AssertionError("pools must come from cache")),
         ),
         patch(
-            "app.services.market_data.fetch_live_intraday_series",
-            new=AsyncMock(return_value=[]),
+            "app.services.market_data.fetch_intraday_minute_bars",
+            new=AsyncMock(return_value=None),
         ),
     ):
         snap = await svc.refresh_market_snapshot()
@@ -224,8 +224,8 @@ async def test_breadth_falls_back_to_redis_cache_when_live_missing() -> None:
             new=AsyncMock(side_effect=AssertionError("pools must come from cache")),
         ),
         patch(
-            "app.services.market_data.fetch_live_intraday_series",
-            new=AsyncMock(return_value=[]),
+            "app.services.market_data.fetch_intraday_minute_bars",
+            new=AsyncMock(return_value=None),
         ),
     ):
         snap = await svc.refresh_market_snapshot()
@@ -258,8 +258,8 @@ async def test_breadth_stays_none_without_live_or_cache() -> None:
             new=AsyncMock(side_effect=AssertionError("pools must come from cache")),
         ),
         patch(
-            "app.services.market_data.fetch_live_intraday_series",
-            new=AsyncMock(return_value=[]),
+            "app.services.market_data.fetch_intraday_minute_bars",
+            new=AsyncMock(return_value=None),
         ),
     ):
         snap = await svc.refresh_market_snapshot()
@@ -290,8 +290,8 @@ async def test_incomplete_pools_not_cached_after_close() -> None:
         ),
         patch("app.services.market_data.fetch_live_pools_bundle", new=pools_mock),
         patch(
-            "app.services.market_data.fetch_live_intraday_series",
-            new=AsyncMock(return_value=[]),
+            "app.services.market_data.fetch_intraday_minute_bars",
+            new=AsyncMock(return_value=None),
         ),
     ):
         snap_bad = await svc.refresh_market_snapshot()
@@ -322,8 +322,8 @@ async def test_incomplete_redis_pools_treated_as_miss() -> None:
         ),
         patch("app.services.market_data.fetch_live_pools_bundle", new=pools_mock),
         patch(
-            "app.services.market_data.fetch_live_intraday_series",
-            new=AsyncMock(return_value=[]),
+            "app.services.market_data.fetch_intraday_minute_bars",
+            new=AsyncMock(return_value=None),
         ),
     ):
         snap = await svc.refresh_market_snapshot()
@@ -336,9 +336,13 @@ async def test_incomplete_redis_pools_treated_as_miss() -> None:
 @pytest.mark.asyncio
 async def test_warmup_runs_after_shared_cache_assigned(monkeypatch: pytest.MonkeyPatch) -> None:
     """启动预热必须在 Redis 缓存挂好之后跑，否则读不到 Redis 里的池子、也写不进宽度."""
+    import asyncio
+
     import app.main as main_mod
 
     order: list[str] = []
+    warmup_started = asyncio.Event()
+    complete_warmup = asyncio.Event()
 
     class _FakeCache:
         def __init__(self, url: str) -> None:
@@ -354,7 +358,8 @@ async def test_warmup_runs_after_shared_cache_assigned(monkeypatch: pytest.Monke
         async def refresh_market_snapshot(self):
             order.append("warmup")
             assert self.shared_chart_cache is not None, "warmup ran before cache was assigned"
-            return None
+            warmup_started.set()
+            await complete_warmup.wait()
 
         async def refresh_live_orderbooks(self, codes):
             return {}
@@ -408,6 +413,7 @@ async def test_warmup_runs_after_shared_cache_assigned(monkeypatch: pytest.Monke
     monkeypatch.setattr(main_mod, "AsyncSessionLocal", _FakeSessionLocal())
 
     async with main_mod.lifespan(object()):
-        pass
-
-    assert order == ["cache_assigned", "warmup"]
+        await asyncio.wait_for(warmup_started.wait(), timeout=1)
+        assert order == ["cache_assigned", "warmup"]
+        # A stalled upstream does not delay application readiness or shutdown.
+        assert not complete_warmup.is_set()

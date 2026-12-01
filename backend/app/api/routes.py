@@ -7,7 +7,7 @@ from decimal import Decimal
 from typing import Any, Optional
 
 from cachetools import TTLCache
-from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -103,8 +103,8 @@ async def health() -> dict[str, Any]:
 
 
 @router.get("/api/market/overview")
-async def get_market_overview(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
-    snap = market_service.latest_snapshot
+async def get_market_overview(response: Response, db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "private, no-store"
     today = date.today()
     wl_res = await db.execute(
         select(WatchlistPlan).where(WatchlistPlan.trade_date == today)
@@ -114,6 +114,7 @@ async def get_market_overview(db: AsyncSession = Depends(get_db)) -> dict[str, A
 
     analytics = await _get_display_analytics(db)
     used_pos_pct = await _get_used_position_pct(db)
+    snap = market_service.latest_snapshot
     risk = _current_risk_eval()
     available_cap = max(0, risk.total_pos_cap - int(used_pos_pct))
     effective_single_cap = calc_effective_single_pos_cap(

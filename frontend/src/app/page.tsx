@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -15,6 +15,7 @@ import {
 import { useMarket } from "@/components/MarketProvider";
 import { EmotionGauge } from "@/components/EmotionGauge";
 import { LocalKlineChart } from "@/components/LocalKlineChart";
+import type { KlineResponse } from "@/lib/types";
 import {
   fmtCurrency,
   fmtInt,
@@ -28,6 +29,29 @@ import {
 export default function HomePage() {
   const { overview, loading, apiError, refreshOverview } = useMarket();
   const [selectedIndexCode, setSelectedIndexCode] = useState("000001");
+  const intradaySeries = overview?.intraday_series;
+  const intradaySource = overview?.intraday_source;
+  const intradayPrevClose = overview?.intraday_prev_close;
+  const shanghaiChart = useMemo<KlineResponse | undefined>(() => {
+    if (!intradaySource || !intradaySeries?.length) return undefined;
+    const points = intradaySeries.flatMap(({ label, value, vwap, volume }) =>
+      label && vwap !== undefined && volume !== undefined
+        ? [{ time: label, price: value, vwap, volume }]
+        : [],
+    );
+    if (!points.length) return undefined;
+    return {
+      code: "000001",
+      name: "上证指数",
+      period: "intraday",
+      source: intradaySource,
+      status: "OK",
+      prev_close: intradayPrevClose ?? null,
+      limit_up_price: null,
+      bars: [],
+      intraday: points,
+    };
+  }, [intradaySeries, intradaySource, intradayPrevClose]);
 
   if (loading) {
     return (
@@ -301,6 +325,8 @@ export default function HomePage() {
             title={`${activeIdx?.name || "上证指数"}（本地Canvas渲染）`}
             isIndex={true}
             scenarioKey={overview.scenario}
+            intradaySnapshot={activeIdx?.code === "000001" ? shanghaiChart : undefined}
+            waitForIntradaySnapshot={activeIdx?.code === "000001" && overview.freshness_tag === "初始化中"}
             defaultPeriod="intraday"
             height={220}
           />

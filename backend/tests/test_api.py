@@ -13,6 +13,7 @@ def test_api_end_to_end_flow():
         assert r_health.status_code == 200
         assert r_health.json()["status"] == "ok"
 
+        assert client.post("/api/sim/scenario", json={"scenario": "launch_window"}).status_code == 200
         r_overview = client.get("/api/market/overview")
         assert r_overview.status_code == 200
         ov = r_overview.json()

@@ -835,60 +835,6 @@ async def fetch_live_pools_bundle(client: httpx.AsyncClient) -> Optional[dict[st
     }
 
 
-async def fetch_live_intraday_series(
-    client: httpx.AsyncClient, symbol: str = "sh000001"
-) -> list[dict[str, Any]]:
-    """Fetch real 1-minute intraday time-series via EastMoney push2his with Tencent fallback."""
-    # Primary: EastMoney push2his trends2
-    secid = "1.000001" if symbol == "sh000001" else to_eastmoney_secid(symbol[-6:])
-    em_url = "https://push2his.eastmoney.com/api/qt/stock/trends2/get"
-    try:
-        resp = await client.get(
-            em_url,
-            params={"fields1": "f1,f2,f3", "fields2": "f51,f52,f53", "secid": secid},
-            headers=DEFAULT_HEADERS,
-            timeout=2.5,
-        )
-        if resp.status_code == 200:
-            trends = (resp.json().get("data") or {}).get("trends") or []
-            pts: list[dict[str, Any]] = []
-            for row in trends:
-                segs = str(row).split(",")
-                if len(segs) >= 3:
-                    dt = datetime.strptime(segs[0], "%Y-%m-%d %H:%M")
-                    val = _safe_float(segs[2])
-                    if val is not None:
-                        pts.append({"time": int(dt.timestamp()), "value": round(val, 2)})
-            if pts:
-                return pts
-    except Exception as exc:
-        logger.debug("EastMoney trends2 failed: %s", exc)
-
-    # Fallback: Tencent minute query
-    qq_url = f"https://web.ifzq.gtimg.cn/appstock/app/minute/query?code={symbol}"
-    try:
-        resp = await client.get(qq_url, headers={"User-Agent": DEFAULT_HEADERS["User-Agent"]}, timeout=2.5)
-        if resp.status_code == 200:
-            root = resp.json().get("data", {}).get(symbol, {}).get("data", {})
-            raw_date = str(root.get("date") or date.today().strftime("%Y%m%d"))
-            rows = root.get("data") or []
-            pts = []
-            for row in rows:
-                segs = str(row).split()
-                if len(segs) >= 2:
-                    hhmm = segs[0]
-                    val = _safe_float(segs[1])
-                    if len(hhmm) == 4 and val is not None:
-                        dt = datetime.strptime(f"{raw_date} {hhmm}", "%Y%m%d %H%M")
-                        pts.append({"time": int(dt.timestamp()), "value": round(val, 2)})
-            if pts:
-                return pts
-    except Exception as exc:
-        logger.debug("Tencent minute query failed: %s", exc)
-
-    return []
-
-
 def _enrich_kline_indicators(bars: list[dict[str, Any]]) -> list[dict[str, Any]]:
     closes: list[float] = []
     for i, b in enumerate(bars):
@@ -1025,6 +971,7 @@ async def fetch_intraday_minute_bars(
             data = resp.json().get("data")
             if isinstance(data, dict) and data.get("trends"):
                 pts: list[dict[str, Any]] = []
+                trade_date = None
                 for row in data["trends"]:
                     segs = str(row).split(",")
                     if len(segs) >= 5:
@@ -1033,6 +980,7 @@ async def fetch_intraday_minute_bars(
                         vol = _safe_float(segs[3]) or 0.0
                         vwap = _safe_float(segs[4]) or price
                         if price is not None:
+                            trade_date = segs[0].split(" ", 1)[0]
                             pts.append(
                                 {
                                     "time": hhmm,
@@ -1047,6 +995,7 @@ async def fetch_intraday_minute_bars(
                         "prev_close": _safe_float(data.get("preClose")) or pts[0]["price"],
                         "intraday": pts,
                         "source": "eastmoney_intraday",
+                        "trade_date": trade_date,
                     }
     except Exception as exc:
         logger.debug("EastMoney intraday failed for %s: %s", c_norm, exc)
@@ -1057,7 +1006,8 @@ async def fetch_intraday_minute_bars(
         resp = await client.get(qq_url, headers={"User-Agent": DEFAULT_HEADERS["User-Agent"]}, timeout=2.5)
         if resp.status_code == 200:
             node = (resp.json().get("data") or {}).get(qq_sym) or {}
-            rows = (node.get("data") or {}).get("data") or []
+            minute_data = node.get("data") or {}
+            rows = minute_data.get("data") or []
             qt_info = node.get("qt", {}).get(qq_sym) or []
             name = qt_info[1] if len(qt_info) > 1 else c_norm
             prev_close = _safe_float(qt_info[4]) if len(qt_info) > 4 else None
@@ -1095,6 +1045,7 @@ async def fetch_intraday_minute_bars(
                     "prev_close": prev_close or pts[0]["price"],
                     "intraday": pts,
                     "source": "tencent_intraday",
+                    "trade_date": minute_data.get("date"),
                 }
     except Exception as exc:
         logger.debug("Tencent intraday failed for %s: %s", c_norm, exc)
