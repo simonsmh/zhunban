@@ -22,6 +22,7 @@ from app.engine.calculator import (
     to_decimal,
 )
 from app.engine.rules import RuleEngine, StockOrderbookTick
+from app.engine.position_tracking import EXIT_START
 from app.services.adapters import (
     LiveOrderbookSnapshot,
     OrderbookLevel,
@@ -79,6 +80,16 @@ def poll_mode_for(now: datetime) -> str:
     if MARKET_OPEN <= t < MARKET_CLOSE:
         return "fast"
     return "slow"
+
+
+def is_current_position_quote(book: LiveOrderbookSnapshot | None, now: datetime) -> bool:
+    return (
+        book is not None and book.quote_at is not None
+        and book.quote_at.date() == now.date() and EXIT_START <= book.quote_at.time() <= now.time()
+        and book.reported_open_price is not None and book.reported_open_price.is_finite()
+        and book.reported_open_price > 0 and book.reported_prev_close is not None
+        and book.reported_prev_close.is_finite() and book.reported_prev_close > 0
+    )
 
 
 @dataclass

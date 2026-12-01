@@ -15,10 +15,13 @@ from sqlalchemy import select
 from app.api.routes import market_service, router, rule_engine
 from app.config import get_settings
 from app.db.models import Position, WatchlistPlan
+from app.db.position_tracking import get_exit_tracking_parameters
 from app.db.session import AsyncSessionLocal, init_db
 from app.engine.rules import PositionExitTick
+from app.engine.position_tracking import exit_tracking_blocker, is_exit_tracking_time
+from app.services.adapters import normalize_stock_code
 from app.services.chart_cache import SharedChartCache
-from app.services.market_data import MARKET_TIMEZONE, OFFHOURS_REFRESH_SECONDS, poll_mode_for
+from app.services.market_data import MARKET_TIMEZONE, OFFHOURS_REFRESH_SECONDS, is_current_position_quote, poll_mode_for
 from app.services.news_service import sync_live_news_and_announcements
 from app.services.push_service import push_service
 from app.services.seed_data import seed_demo_data_if_empty
@@ -100,7 +103,15 @@ async def _scheduled_orderbook_tick() -> None:
         if not codes:
             return
 
-        await market_service.refresh_live_orderbooks(codes)
+        now = datetime.now(MARKET_TIMEZONE)
+        tracking_codes = {
+            normalize_stock_code(pos.stock_code) for pos in positions
+            if pos.buy_date < now.date() and is_exit_tracking_time(now)
+        }
+        books = await market_service.refresh_live_orderbooks(
+            codes, quote_filter=lambda book: book.stock_code not in tracking_codes
+            or is_current_position_quote(book, datetime.now(MARKET_TIMEZONE)),
+        )
         now = datetime.now(MARKET_TIMEZONE)
         if market_service.scenario != "live_feed" or poll_mode_for(now) != "fast":
             return
@@ -138,9 +149,17 @@ async def _scheduled_orderbook_tick() -> None:
             if res["signal"]:
                 await push_service.enqueue(res["signal"])
 
-        # Evaluate P1 next-day exit on open positions
+        if not positions or not is_exit_tracking_time(now):
+            return
+        async with AsyncSessionLocal() as session:
+            tracking_parameters = await get_exit_tracking_parameters(session)
+
+        # Evaluate P1 after T+1 using the same parameters as the portfolio and replay.
         now_t = now.time()
         for pos in positions:
+            book = books.get(normalize_stock_code(pos.stock_code))
+            if exit_tracking_blocker(now, pos.buy_date, is_current_position_quote(book, now)):
+                continue
             live = market_service.get_position_live_price(
                 pos.stock_code, pos.prev_close, pos.was_sealed_yesterday
             )
@@ -158,6 +177,7 @@ async def _scheduled_orderbook_tick() -> None:
                 ),
                 source_label=snap.data_source_label,
                 use_debounce=True,
+                parameters=tracking_parameters,
             )
             if ex["signal"]:
                 await push_service.enqueue(ex["signal"])

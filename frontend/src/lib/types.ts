@@ -320,6 +320,57 @@ export interface TradeAnalytics {
   by_trigger_mode: GroupStat[];
 }
 
+export interface ExitTrackingParameters {
+  weak_open_pct: number;
+  strong_open_pct: number;
+  weak_wait_minutes: number;
+  flat_wait_minutes: number;
+  flat_target_pct: number;
+}
+
+export interface ExitTrackingProfile {
+  parameters: ExitTrackingParameters;
+  defaults: ExitTrackingParameters;
+  csv_columns: string[];
+}
+
+export interface ExitBacktestInput {
+  csv_text: string;
+  experiment: ExitTrackingParameters;
+  start_date: string | null;
+  end_date: string | null;
+  horizon_minutes: number;
+  optimize: boolean;
+}
+
+interface ExitBacktestWindow {
+  start_date: string;
+  end_date: string;
+  sessions: number;
+  samples: number;
+}
+
+export interface ExitBacktestMetrics {
+  parameters: ExitTrackingParameters;
+  net_pnl: number;
+  return_pct: number;
+  win_rate: number;
+  triggered: number;
+  valued_at_end: number;
+}
+
+export interface ExitBacktestResult {
+  observation_minutes: number;
+  excluded_samples: number;
+  omitted_sessions: number;
+  comparison: ExitBacktestWindow;
+  training: ExitBacktestWindow | null;
+  trials: number;
+  baseline: ExitBacktestMetrics;
+  experiment: ExitBacktestMetrics;
+  optimized: ExitBacktestMetrics | null;
+}
+
 export interface NewsEventItem {
   id: number;
   stock_code: string | null;

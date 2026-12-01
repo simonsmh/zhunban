@@ -1,5 +1,9 @@
 import type {
   AlertHistoryItem,
+  ExitBacktestInput,
+  ExitBacktestResult,
+  ExitTrackingParameters,
+  ExitTrackingProfile,
   KlineResponse,
   LiveQuoteLookup,
   MarketOverview,
@@ -86,6 +90,11 @@ function getMarketKline(code: string, period: "day" | "intraday", isIndex = fals
 }
 
 export const api = {
+  getExitTracking: () => request<ExitTrackingProfile>("/api/portfolio/exit-tracking"),
+  saveExitTracking: (parameters: ExitTrackingParameters) =>
+    request<ExitTrackingParameters>("/api/portfolio/exit-tracking", { method: "PUT", body: JSON.stringify(parameters) }),
+  runExitBacktest: (input: ExitBacktestInput) =>
+    request<ExitBacktestResult>("/api/portfolio/exit-backtest", { method: "POST", body: JSON.stringify(input) }),
   getMarketOverview: () => request<MarketOverview>(MARKET_OVERVIEW_PATH, { cache: "default" }),
   getMarketKline,
   switchScenario: async (scenario: string) => {

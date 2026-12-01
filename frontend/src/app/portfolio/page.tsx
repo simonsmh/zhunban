@@ -22,6 +22,7 @@ import {
 import { api } from "@/lib/api";
 import { useMarket } from "@/components/MarketProvider";
 import { ModalOverlay } from "@/components/ModalOverlay";
+import { PortfolioExitLab } from "@/components/PortfolioExitLab";
 import { fmtCurrency, fmtNumber, fmtSignedPct, pctColorClass } from "@/lib/format";
 import type { OpenPosition, TradeAnalytics, TradeLogItem } from "@/lib/types";
 
@@ -82,6 +83,11 @@ export default function PortfolioPage() {
   };
 
   const exitBadge = (action: string) => {
+    const waitingLabels: Record<string, string> = { WAIT_T1: "待 T+1", WAIT_WINDOW: "等待跟踪时段", WAIT_QUOTE: "等待当日行情" };
+    const waiting = waitingLabels[action];
+    if (waiting) {
+      return <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-600">{waiting}</span>;
+    }
     if (action === "STOP_LOSS_NOW") {
       return (
         <span className="px-2.5 py-0.5 rounded-full bg-red-600 text-white text-[11px] font-bold">
@@ -123,6 +129,7 @@ export default function PortfolioPage() {
         <p className="text-xs text-slate-500 mt-1">
           T+1 次日三档分时离场监控 · 全成本口径（双边佣金+过户费+卖出印花税）· 20 笔滚动 EV 与违纪代价量化
         </p>
+        <a href="#exit-tracking" className="mt-2 inline-block text-xs font-semibold text-red-700 hover:underline">策略说明、跟踪参数与回测</a>
       </div>
 
       {/* Cooling-Off Alert Banner */}
@@ -243,6 +250,8 @@ export default function PortfolioPage() {
           </div>
         )}
       </section>
+
+      <PortfolioExitLab onSaved={() => void loadAll().catch(() => undefined)} />
 
       {/* 2. Analytics & Rolling 20-Trade EV Curve + Violation Cost */}
       {analytics && (

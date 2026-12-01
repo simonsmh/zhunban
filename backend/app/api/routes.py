@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 import json
 import logging
 import math
@@ -14,6 +15,7 @@ from uuid import uuid4
 import httpx
 from cachetools import TTLCache
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy import desc, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,6 +34,7 @@ from app.api.schemas import (
 )
 from app.config import get_settings
 from app.db.models import AlertHistory, NewsEvent, Position, PushSubscription, TradeLog, WatchlistCandidateBatch, WatchlistPlan
+from app.db.position_tracking import get_exit_tracking_parameters, save_exit_tracking_parameters
 from app.db.session import AsyncSessionLocal, get_db
 from app.engine.calculator import (
     calc_effective_single_pos_cap,
@@ -43,8 +46,10 @@ from app.engine.calculator import (
     to_decimal,
 )
 from app.engine.rules import MarketRiskEvaluation, PositionExitTick, RuleEngine, RuleSignal
+from app.engine.exit_backtest import CSV_COLUMNS, ExitBacktestRequest, run_exit_backtest
+from app.engine.position_tracking import DEFAULT_EXIT_TRACKING, ExitTrackingParameters, exit_tracking_blocker, is_exit_tracking_time
 from app.services.adapters import LiveOrderbookSnapshot, normalize_stock_code, search_a_share_symbols
-from app.services.market_data import MARKET_TIMEZONE, MarketDataService
+from app.services.market_data import MARKET_TIMEZONE, MarketDataService, is_current_position_quote
 from app.services.news_service import sync_live_news_and_announcements
 from app.services.push_service import push_service
 from app.services.ws_manager import ws_manager
@@ -783,20 +788,55 @@ async def sync_auction_from_live_quotes(db: AsyncSession = Depends(get_db)) -> d
     }
 
 
+@router.get("/api/portfolio/exit-tracking")
+async def read_exit_tracking(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    parameters = await get_exit_tracking_parameters(db)
+    return {"parameters": parameters, "defaults": DEFAULT_EXIT_TRACKING, "csv_columns": CSV_COLUMNS}
+
+
+@router.put("/api/portfolio/exit-tracking")
+async def update_exit_tracking(
+    parameters: ExitTrackingParameters, db: AsyncSession = Depends(get_db),
+) -> ExitTrackingParameters:
+    await save_exit_tracking_parameters(db, parameters)
+    return parameters
+
+
+@router.post("/api/portfolio/exit-backtest")
+async def exit_backtest(request: ExitBacktestRequest, db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    baseline = await get_exit_tracking_parameters(db)
+    await db.rollback()
+    try:
+        return await run_in_threadpool(run_exit_backtest, request, baseline)
+    except (ValueError, csv.Error) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @router.get("/api/positions")
 async def list_positions(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     res = await db.execute(select(Position).where(Position.status == "OPEN").order_by(desc(Position.id)))
     positions = list(res.scalars().all())
+    now = datetime.now(MARKET_TIMEZONE)
     if market_service.scenario == "live_feed" and positions:
+        tracking_codes = {
+            normalize_stock_code(p.stock_code) for p in positions
+            if p.buy_date < now.date() and is_exit_tracking_time(now)
+        }
+        books = market_service.live_orderbooks
         missing = [
-            p.stock_code
-            for p in positions
-            if normalize_stock_code(p.stock_code) not in market_service.live_orderbooks
+            code for code in {normalize_stock_code(p.stock_code) for p in positions}
+            if code not in books or (code in tracking_codes and not is_current_position_quote(books.get(code), now))
         ]
         if missing:
-            await market_service.refresh_live_orderbooks(missing)
+            await market_service.refresh_live_orderbooks(
+                missing, quote_filter=lambda book: book.stock_code not in tracking_codes
+                or is_current_position_quote(book, datetime.now(MARKET_TIMEZONE)),
+            )
 
     snap = market_service.latest_snapshot
+    now = datetime.now(MARKET_TIMEZONE)
+    live_feed = market_service.scenario == "live_feed"
+    tracking_parameters = await get_exit_tracking_parameters(db) if positions else DEFAULT_EXIT_TRACKING
     items = []
     total_market_value = 0.0
     total_float_pnl = 0.0
@@ -815,11 +855,17 @@ async def list_positions(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
                 vwap=live["vwap"],
                 limit_up_price=live_lu,
                 was_sealed_yesterday=p.was_sealed_yesterday,
-                current_time=datetime.now().time() if market_service.scenario == "live_feed" else time(9, 48),
+                current_time=now.time() if live_feed else time(9, 48),
             ),
             source_label=snap.data_source_label,
-            use_debounce=True,
+            use_debounce=False,
+            parameters=tracking_parameters,
         )
+        if live_feed:
+            book = market_service.live_orderbooks.get(normalize_stock_code(p.stock_code))
+            blocker = exit_tracking_blocker(now, p.buy_date, is_current_position_quote(book, now))
+            if blocker is not None:
+                exit_eval["action"], exit_eval["guidance"] = blocker
         mv = float(cur_price) * p.shares
         cost = float(p.buy_price) * p.shares
         float_pnl = round(mv - cost, 2)
@@ -904,7 +950,7 @@ async def open_position(body: PositionCreate, db: AsyncSession = Depends(get_db)
     pos = Position(
         stock_code=body.stock_code.strip(),
         stock_name=body.stock_name.strip(),
-        buy_date=date.today(),
+        buy_date=datetime.now(MARKET_TIMEZONE).date(),
         buy_price=to_decimal(body.buy_price),
         shares=body.shares,
         prev_close=pc,

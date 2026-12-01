@@ -8,6 +8,7 @@ from typing import Optional
 from cachetools import TTLCache
 
 from app.engine.calculator import calc_limit_up_price, map_emotion_cycle, to_decimal
+from app.engine.position_tracking import DEFAULT_EXIT_TRACKING, ExitTrackingParameters, decide_exit, minutes_from_open
 
 
 @dataclass
@@ -331,6 +332,7 @@ class RuleEngine:
         pos: PositionExitTick,
         source_label: str = "东方财富实时",
         use_debounce: bool = True,
+        parameters: ExitTrackingParameters = DEFAULT_EXIT_TRACKING,
     ) -> dict:
         """
         PRD Section 7 次日持仓离场三档可执行纪律：
@@ -344,43 +346,29 @@ class RuleEngine:
         sealed_today = pos.current_price >= pos.limit_up_price
         now_str = pos.current_time.strftime("%H:%M:%S")
 
-        action = "HOLD"
-        tier = "FLAT_OPEN"
-        guidance = ""
-        trigger_p1 = False
-
-        if (not pos.was_sealed_yesterday) or open_pct <= -3.0:
-            tier = "WEAK_OR_BROKEN"
-            guidance = "弱势低开/昨日炸板：严禁补仓摊低成本；开盘5-15分钟反抽无法站稳分时均线即无条件止损"
-            if below_vwap and pos.current_time >= time(9, 35):
-                action = "STOP_LOSS_NOW"
-                trigger_p1 = True
-        elif open_pct >= 3.0:
-            tier = "STRONG_GAP_UP"
-            if sealed_today:
-                action = "LOCK_LIMIT_UP"
+        tier, action = decide_exit(
+            open_pct, cur_pct, below_vwap, sealed_today, pos.was_sealed_yesterday,
+            minutes_from_open(pos.current_time), parameters,
+        )
+        if tier == "WEAK_OR_BROKEN":
+            guidance = f"弱势低开或昨日炸板：开盘 {parameters.weak_wait_minutes} 分钟后若仍低于分时均价线则止损。"
+        elif tier == "STRONG_GAP_UP":
+            if action == "LOCK_LIMIT_UP":
                 guidance = "强势高开且已封死涨停，继续锁仓博弈连板"
-            elif below_vwap:
-                action = "TAKE_PROFIT_VWAP_BREAK"
+            elif action == "TAKE_PROFIT_VWAP_BREAK":
                 guidance = "强势高开但跌破分时均价线，分批止盈离场"
-                trigger_p1 = True
             else:
                 guidance = "强势高开，持仓观察至 10:00，守住分时均线博弈连板"
         else:
-            tier = "FLAT_OR_SLIGHT_UP"
-            guidance = "平开/小幅高开：15-30分钟内未突破+5%或跌破0%红绿线即果断止盈/保本离场"
-            if cur_pct < 0.0:
-                action = "EXIT_BELOW_ZERO"
-                trigger_p1 = True
-            elif pos.current_time >= time(9, 45) and cur_pct < 5.0:
-                action = "EXIT_NO_STRENGTH"
-                trigger_p1 = True
+            guidance = (f"平开或小幅波动：跌破昨收，或开盘 {parameters.flat_wait_minutes} 分钟后"
+                        f"涨幅仍低于 {parameters.flat_target_pct:g}%，则离场。")
 
         signal: Optional[RuleSignal] = None
-        if trigger_p1:
+        if action not in ("HOLD", "LOCK_LIMIT_UP"):
             cache_key = f"{pos.stock_code}:P1:{action}"
             if (not use_debounce) or (cache_key not in self._p1_cache):
-                self._p1_cache[cache_key] = True
+                if use_debounce:
+                    self._p1_cache[cache_key] = True
                 signal = RuleSignal(
                     level="P1",
                     stock_code=pos.stock_code,

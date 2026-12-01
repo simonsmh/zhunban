@@ -12,6 +12,13 @@ class Base(DeclarativeBase):
     pass
 
 
+class PositionTrackingProfile(Base):
+    __tablename__ = "position_tracking_profiles"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    parameters_json: Mapped[str] = mapped_column(Text, nullable=False)
+
+
 class WatchlistCandidateBatch(Base):
     __tablename__ = "watchlist_candidate_batches"
 
