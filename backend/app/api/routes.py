@@ -1,17 +1,20 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import math
 import re
 from dataclasses import asdict, replace
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Optional
+from uuid import uuid4
 
 import httpx
 from cachetools import TTLCache
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
-from sqlalchemy import desc, select, text
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
+from sqlalchemy import desc, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.schemas import (
@@ -22,13 +25,14 @@ from app.api.schemas import (
     PushSubscriptionUpdate,
     ScenarioSwitchRequest,
     TradeLogCreate,
+    WatchlistCandidateBatchCreate,
     WatchlistCandidateCreate,
     WatchlistCreate,
     WatchlistUpdate,
 )
 from app.config import get_settings
-from app.db.models import AlertHistory, NewsEvent, Position, PushSubscription, TradeLog, WatchlistPlan
-from app.db.session import get_db
+from app.db.models import AlertHistory, NewsEvent, Position, PushSubscription, TradeLog, WatchlistCandidateBatch, WatchlistPlan
+from app.db.session import AsyncSessionLocal, get_db
 from app.engine.calculator import (
     calc_effective_single_pos_cap,
     calc_exact_limit_up_pct,
@@ -49,6 +53,7 @@ rule_engine = RuleEngine()
 market_service = MarketDataService(rule_engine)
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 _display_analytics: TTLCache = TTLCache(maxsize=4, ttl=5)
 
 
@@ -349,23 +354,39 @@ def _watchlist_by_code(plans: list[WatchlistPlan]) -> dict[str, WatchlistPlan]:
     return by_code
 
 
+async def _lock_watchlist_writes(db: AsyncSession) -> None:
+    # Serialize duplicate checks across concurrent plan inserts.
+    database = db.get_bind().dialect.name
+    if database == "postgresql":
+        await db.execute(text("SELECT pg_advisory_xact_lock(674089162)"))
+    elif database == "sqlite":
+        await db.execute(text("BEGIN IMMEDIATE"))
+
+
+async def _stage_watchlist_plans(
+    db: AsyncSession, day: date, new_plans: list[WatchlistPlan]
+) -> list[tuple[WatchlistPlan, bool]]:
+    plans_by_code = _watchlist_by_code(await _day_watchlist(db, day))
+    stored = []
+    for plan in new_plans:
+        existing = plans_by_code.get(plan.stock_code)
+        if existing is not None:
+            stored.append((existing, True))
+        else:
+            db.add(plan)
+            plans_by_code[plan.stock_code] = plan
+            stored.append((plan, False))
+    await db.flush()
+    return stored
+
+
 async def _save_watchlist_plan(db: AsyncSession, new_plan: WatchlistPlan) -> tuple[WatchlistPlan, bool]:
     async with db.begin():
-        # Serialize duplicate checks across concurrent plan inserts.
-        database = db.get_bind().dialect.name
-        if database == "postgresql":
-            await db.execute(text("SELECT pg_advisory_xact_lock(674089162)"))
-        elif database == "sqlite":
-            await db.execute(text("BEGIN IMMEDIATE"))
-
+        await _lock_watchlist_writes(db)
         if new_plan.trade_date != datetime.now(MARKET_TIMEZONE).date():
             raise HTTPException(status_code=409, detail="北京时间日期已切换，请刷新后重试")
-        plans = await _day_watchlist(db, new_plan.trade_date)
-        existing = _watchlist_by_code(plans).get(new_plan.stock_code)
-        if existing is not None:
-            return existing, True
-        db.add(new_plan)
-    return new_plan, False
+        stored = await _stage_watchlist_plans(db, new_plan.trade_date, [new_plan])
+    return stored[0]
 
 
 def _watchlist_candidates(today: date) -> tuple[date | None, dict[str, dict[str, Any]]]:
@@ -421,23 +442,28 @@ def _candidate_reference_close(book: LiveOrderbookSnapshot, source_date: date, t
     return close if close is not None and close.is_finite() and close > 0 else None
 
 
-@router.post("/api/watchlist/from-candidate")
-async def add_watchlist_candidate(
-    body: WatchlistCandidateCreate, db: AsyncSession = Depends(get_db)
-) -> dict[str, Any]:
-    code = _parse_quote_code(body.stock_code)
-    today = datetime.now(MARKET_TIMEZONE).date()
+def _candidate_result(code: str, plan: WatchlistPlan, already_added: bool) -> dict[str, Any]:
+    return {"id": plan.id, "stock_code": code, "stock_name": plan.stock_name, "already_added": already_added}
 
-    plans = await _day_watchlist(db, today)
-    existing = _watchlist_by_code(plans).get(code)
-    if existing is not None:
-        return {"id": existing.id, "stock_code": code, "stock_name": existing.stock_name, "already_added": True}
+
+async def _prepare_candidate_plans(
+    db: AsyncSession, codes: list[str], today: date
+) -> tuple[list[WatchlistPlan], dict[str, dict[str, Any]]]:
+    existing = _watchlist_by_code(await _day_watchlist(db, today))
+    results = {code: _candidate_result(code, existing[code], True) for code in codes if code in existing}
     await db.rollback()
 
     source_date, candidates = _watchlist_candidates(today)
-    candidate = candidates.get(code)
-    if source_date is None or candidate is None:
-        raise HTTPException(status_code=404, detail="最新实盘连板候选中暂无该标的，请刷新候选列表")
+    pending = []
+    for code in codes:
+        if code in results:
+            continue
+        if code not in candidates:
+            results[code] = {"stock_code": code, "error": "最新实盘连板候选中暂无该标的，请刷新候选列表", "status_code": 404}
+        else:
+            pending.append(code)
+    if not pending or source_date is None:
+        return [], results
 
     def usable_quote(book: LiveOrderbookSnapshot) -> bool:
         cap = book.reported_float_cap_yi
@@ -446,30 +472,142 @@ async def add_watchlist_candidate(
             and _candidate_reference_close(book, source_date, today) is not None
         )
 
-    books = await market_service.refresh_live_orderbooks([code], quote_filter=usable_quote)
-    book = books.get(code)
-    if book is None or not usable_quote(book):
-        raise HTTPException(status_code=503, detail="缺少可核实的昨收或流通市值，暂无法一键加入")
+    books = await market_service.refresh_live_orderbooks(pending, quote_filter=usable_quote)
+    new_plans = []
+    for code in pending:
+        book = books.get(code)
+        candidate = candidates[code]
+        if book is None or not usable_quote(book):
+            results[code] = {
+                "stock_code": code, "stock_name": candidate["stock_name"],
+                "error": "缺少可核实的昨收或流通市值", "status_code": 503,
+            }
+            continue
 
-    prev_close = _candidate_reference_close(book, source_date, today)
-    assert prev_close is not None and book.reported_float_cap_yi is not None
-    plan, already_added = await _save_watchlist_plan(db, WatchlistPlan(
-        trade_date=today,
-        stock_code=code,
-        stock_name=(book.stock_name.strip() or candidate["stock_name"])[:64],
-        sector=candidate["sector"][:64],
-        board_position="连板",
-        prev_close=prev_close,
-        limit_up_price=calc_limit_up_price(prev_close),
-        float_cap_yi=round(book.reported_float_cap_yi, 2),
-        trigger_mode="MODE_B_SEAL",
-        reason_tag=f"{candidate['streak']} 连板 · 行情日期 {source_date.isoformat()}",
-        reason_source=_CANDIDATE_SOURCE,
-        auction_status="PENDING",
-        auction_note="由实盘连板候选加入，等待当日竞价核对",
-        is_active=True,
-    ))
-    return {"id": plan.id, "stock_code": code, "stock_name": plan.stock_name, "already_added": already_added}
+        prev_close = _candidate_reference_close(book, source_date, today)
+        assert prev_close is not None and book.reported_float_cap_yi is not None
+        new_plans.append(WatchlistPlan(
+            trade_date=today,
+            stock_code=code,
+            stock_name=(book.stock_name.strip() or candidate["stock_name"])[:64],
+            sector=candidate["sector"][:64],
+            board_position="连板",
+            prev_close=prev_close,
+            limit_up_price=calc_limit_up_price(prev_close),
+            float_cap_yi=round(book.reported_float_cap_yi, 2),
+            trigger_mode="MODE_B_SEAL",
+            reason_tag=f"{candidate['streak']} 连板 · 行情日期 {source_date.isoformat()}",
+            reason_source=_CANDIDATE_SOURCE,
+            auction_status="PENDING",
+            auction_note="由实盘连板候选加入，等待当日竞价核对",
+            is_active=True,
+        ))
+    return new_plans, results
+
+
+@router.post("/api/watchlist/from-candidate")
+async def add_watchlist_candidate(
+    body: WatchlistCandidateCreate, db: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    code = _parse_quote_code(body.stock_code)
+    today = datetime.now(MARKET_TIMEZONE).date()
+    plans, results = await _prepare_candidate_plans(db, [code], today)
+    if plans:
+        plan, already_added = await _save_watchlist_plan(db, plans[0])
+        return _candidate_result(code, plan, already_added)
+    result = results[code]
+    if "error" in result:
+        raise HTTPException(status_code=result["status_code"], detail=result["error"])
+    return result
+
+
+_CANDIDATE_BATCH_LEASE = timedelta(seconds=60)
+
+
+async def _run_candidate_batch(batch_id: str) -> None:
+    started_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    async with AsyncSessionLocal() as db:
+        async with db.begin():
+            claimed = (await db.execute(
+                update(WatchlistCandidateBatch).where(
+                    WatchlistCandidateBatch.id == batch_id,
+                    WatchlistCandidateBatch.results_json.is_(None),
+                    or_(WatchlistCandidateBatch.started_at.is_(None),
+                        WatchlistCandidateBatch.started_at <= started_at - _CANDIDATE_BATCH_LEASE),
+                ).values(started_at=started_at).returning(
+                    WatchlistCandidateBatch.trade_date, WatchlistCandidateBatch.stock_codes_json
+                )
+            )).one_or_none()
+        if claimed is None:
+            return
+
+        day, codes_json = claimed
+        codes = json.loads(codes_json)
+        plans: list[WatchlistPlan] = []
+        results: dict[str, dict[str, Any]] = {}
+        if day == datetime.now(MARKET_TIMEZONE).date():
+            try:
+                async with asyncio.timeout(30):
+                    plans, results = await _prepare_candidate_plans(db, codes, day)
+            except Exception:
+                logger.exception("Unable to prepare watchlist batch %s", batch_id)
+                await db.rollback()
+
+        async with db.begin():
+            await _lock_watchlist_writes(db)
+            batch = await db.get(WatchlistCandidateBatch, batch_id, with_for_update=True)
+            if batch is None or batch.started_at != started_at or batch.results_json is not None:
+                return
+            error = "处理失败，请稍后重试"
+            if day != datetime.now(MARKET_TIMEZONE).date():
+                error = "北京时间日期已切换，请重新加入今日预案"
+                results.clear()
+            elif plans:
+                stored = await _stage_watchlist_plans(db, day, plans)
+                results.update({plan.stock_code: _candidate_result(plan.stock_code, plan, duplicate)
+                                for plan, duplicate in stored})
+            batch.results_json = json.dumps([
+                results.get(code, {"stock_code": code, "error": error}) for code in codes
+            ], ensure_ascii=False)
+
+
+def _candidate_batch_payload(batch: WatchlistCandidateBatch) -> dict[str, Any]:
+    return {
+        "id": batch.id,
+        "stock_codes": json.loads(batch.stock_codes_json),
+        "results": json.loads(batch.results_json) if batch.results_json is not None else None,
+    }
+
+
+@router.post("/api/watchlist/candidate-batches", status_code=202)
+async def start_candidate_batch(
+    body: WatchlistCandidateBatchCreate, tasks: BackgroundTasks, db: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    codes = list(dict.fromkeys(_parse_quote_code(code) for code in body.stock_codes))
+    batch = WatchlistCandidateBatch(
+        id=uuid4().hex, trade_date=datetime.now(MARKET_TIMEZONE).date(), stock_codes_json=json.dumps(codes),
+    )
+    db.add(batch)
+    await db.commit()
+    tasks.add_task(_run_candidate_batch, batch.id)
+    return _candidate_batch_payload(batch)
+
+
+@router.get("/api/watchlist/candidate-batches/{batch_id}")
+async def get_candidate_batch(
+    batch_id: str, tasks: BackgroundTasks, response: Response, db: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "private, no-store"
+    batch = await db.get(WatchlistCandidateBatch, batch_id)
+    if batch is None:
+        raise HTTPException(status_code=404, detail="未找到这批候选任务，请重新提交")
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - _CANDIDATE_BATCH_LEASE
+    payload = _candidate_batch_payload(batch)
+    if batch.results_json is None and (batch.started_at is None or batch.started_at <= cutoff):
+        # A status check can resume an interrupted batch after its processing lease expires.
+        tasks.add_task(_run_candidate_batch, batch.id)
+        await db.rollback()
+    return payload
 
 
 @router.post("/api/watchlist")

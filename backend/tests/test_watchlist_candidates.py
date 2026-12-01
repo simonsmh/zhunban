@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.api import routes
-from app.db.models import Base, WatchlistPlan
+from app.db.models import Base, WatchlistCandidateBatch, WatchlistPlan
 from app.db.session import get_db
 from app.services.market_data import MarketOverviewSnapshot
 
@@ -211,3 +211,69 @@ async def test_manual_and_candidate_accept_more_than_five_daily_plans(candidate_
     assert retry.json()["id"] == candidate.json()["id"]
     async with sessions() as session:
         assert len((await session.scalars(select(WatchlistPlan))).all()) == 7
+
+
+@pytest.mark.asyncio
+async def test_candidate_batch_reads_quotes_once_and_keeps_partial_results(candidate_api, monkeypatch):
+    client, sessions, snapshot = candidate_api
+    monkeypatch.setattr(routes, "AsyncSessionLocal", sessions)
+    snapshot.ladder[1]["stocks"].append(candidate("600001", "待核验标的"))
+    manual = await client.post("/api/watchlist", json={
+        "stock_code": "000603", "stock_name": "盛达资源", "prev_close": 10,
+    })
+    assert manual.status_code == 200
+    quote = SimpleNamespace(
+        quote_at=datetime(2026, 12, 1, 15), current_price=Decimal("110.25"),
+        reported_float_cap_yi=650.0, stock_name="贵州茅台",
+    )
+
+    async def refresh(codes, *, quote_filter):
+        assert codes == ["600519", "600001"]
+        assert quote_filter(quote)
+        return {"600519": quote}
+
+    quotes = AsyncMock(side_effect=refresh)
+    monkeypatch.setattr(routes.market_service, "refresh_live_orderbooks", quotes)
+
+    response = await client.post("/api/watchlist/candidate-batches", json={
+        "stock_codes": ["600519.SH", "000603", "600519", "600001", "300001"],
+    })
+    assert response.status_code == 202
+    batch = response.json()
+    assert batch["results"] is None
+    assert batch["stock_codes"] == ["600519", "000603", "600001", "300001"]
+
+    status = await client.get(f"/api/watchlist/candidate-batches/{batch['id']}")
+    results = status.json()["results"]
+    assert results[0]["already_added"] is False
+    assert results[1]["already_added"] is True
+    assert results[2]["status_code"] == 503
+    assert results[3]["status_code"] == 404
+    quotes.assert_awaited_once()
+    async with sessions() as session:
+        plan = await session.get(WatchlistPlan, results[0]["id"])
+        assert plan.auction_status == "PENDING"
+        assert plan.prev_close == Decimal("110.25")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batch_date", [PLAN_DATE, SOURCE_DATE])
+async def test_candidate_batch_status_resumes_expired_attempt(candidate_api, monkeypatch, batch_date):
+    client, sessions, _ = candidate_api
+    monkeypatch.setattr(routes, "AsyncSessionLocal", sessions)
+    quotes = mock_quoted_close(monkeypatch)
+    async with sessions.begin() as session:
+        session.add(WatchlistCandidateBatch(
+            id="interrupted-batch", trade_date=batch_date,
+            stock_codes_json='["600519"]', started_at=datetime(2026, 12, 1),
+        ))
+
+    path = "/api/watchlist/candidate-batches/interrupted-batch"
+    assert (await client.get(path)).json()["results"] is None
+    result = (await client.get(path)).json()["results"][0]
+    if batch_date == PLAN_DATE:
+        assert result["already_added"] is False
+        quotes.assert_awaited_once()
+    else:
+        assert "日期已切换" in result["error"]
+        quotes.assert_not_awaited()

@@ -21,6 +21,10 @@ class WatchlistCandidateCreate(BaseModel):
     stock_code: str = Field(..., min_length=6, max_length=12)
 
 
+class WatchlistCandidateBatchCreate(BaseModel):
+    stock_codes: list[str] = Field(..., min_length=1, max_length=100)
+
+
 class WatchlistUpdate(BaseModel):
     trigger_mode: Optional[str] = None
     is_active: Optional[bool] = None

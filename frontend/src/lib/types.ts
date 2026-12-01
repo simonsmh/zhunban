@@ -205,6 +205,15 @@ export interface WatchlistResponse {
   items: WatchlistItem[];
 }
 
+export interface WatchlistCandidateBatch {
+  id: string;
+  stock_codes: string[];
+  results: Array<
+    | { stock_code: string; stock_name: string; id: number; already_added: boolean }
+    | { stock_code: string; stock_name?: string; error: string }
+  > | null;
+}
+
 export interface WatchlistCandidatesResponse {
   trade_date: string;
   updated_at: string;

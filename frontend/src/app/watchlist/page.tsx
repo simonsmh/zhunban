@@ -23,6 +23,25 @@ import { OrderbookDepth } from "@/components/OrderbookDepth";
 import { fmtNumber, fmtSignedPct, fmtTimeShort, pctColorClass } from "@/lib/format";
 import type { WatchlistCandidatesResponse, WatchlistItem, WatchlistResponse } from "@/lib/types";
 
+const CANDIDATE_BATCH_STORAGE_KEY = "zhunban.watchlist.candidate-batch";
+
+function readCandidateBatchId(): string | null {
+  try {
+    return sessionStorage.getItem(CANDIDATE_BATCH_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function saveCandidateBatchId(id: string | null) {
+  try {
+    if (id) sessionStorage.setItem(CANDIDATE_BATCH_STORAGE_KEY, id);
+    else sessionStorage.removeItem(CANDIDATE_BATCH_STORAGE_KEY);
+  } catch {
+    // The active page can still poll when session storage is unavailable.
+  }
+}
+
 export default function WatchlistPage() {
   const { overview, refreshOverview } = useMarket();
   const [data, setData] = useState<WatchlistResponse | null>(null);
@@ -40,7 +59,10 @@ export default function WatchlistPage() {
   const [candidates, setCandidates] = useState<WatchlistCandidatesResponse | null>(null);
   const [candidatesLoading, setCandidatesLoading] = useState(true);
   const [candidatesError, setCandidatesError] = useState(false);
-  const [addingCandidate, setAddingCandidate] = useState<string | null>(null);
+  const [selectedCandidates, setSelectedCandidates] = useState<string[]>([]);
+  const [pendingCandidates, setPendingCandidates] = useState<string[]>([]);
+  const [candidateBatchId, setCandidateBatchId] = useState<string | null>(null);
+  const [batchFeedback, setBatchFeedback] = useState<{ text: string; errors?: Record<string, string> } | null>(null);
   const candidateRequest = useRef(0);
   const addCandidatePending = useRef(false);
 
@@ -84,28 +106,91 @@ export default function WatchlistPage() {
     return () => clearTimeout(start);
   }, [loadCandidates, data?.trade_date, overview?.trade_date, overview?.scenario, overview?.data_source]);
 
-  const handleAddCandidate = async (code: string) => {
+  useEffect(() => {
+    const resume = setTimeout(() => setCandidateBatchId(readCandidateBatchId()), 0);
+    return () => clearTimeout(resume);
+  }, []);
+
+  useEffect(() => {
+    if (!candidateBatchId) return;
+    const id = candidateBatchId;
+    let disposed = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+
+    async function pollBatch() {
+      try {
+        const batch = await api.getWatchlistCandidateBatch(id);
+        if (disposed) return;
+        if (batch.results === null) {
+          setPendingCandidates(batch.stock_codes);
+          setBatchFeedback(null);
+          retry = setTimeout(pollBatch, 1000);
+          return;
+        }
+
+        const joined = new Set<string>();
+        const errors: Record<string, string> = {};
+        let added = 0;
+        let existing = 0;
+        for (const result of batch.results) {
+          if ("error" in result) {
+            errors[result.stock_code] = result.error;
+          } else {
+            joined.add(result.stock_code);
+            if (result.already_added) existing++;
+            else added++;
+          }
+        }
+        setCandidates((previous) => previous && {
+          ...previous,
+          items: previous.items.map((item) => joined.has(item.stock_code) ? { ...item, in_watchlist: true } : item),
+        });
+        setSelectedCandidates((previous) => previous.filter((code) => !joined.has(code)));
+        setBatchFeedback({ text: `新增 ${added} 只 · 已在预案 ${existing} 只 · 失败 ${Object.keys(errors).length} 只`, errors });
+        saveCandidateBatchId(null);
+        setCandidateBatchId(null);
+        setPendingCandidates([]);
+        void Promise.allSettled([load(), loadCandidates(), refreshOverview()]);
+      } catch (error) {
+        if (disposed) return;
+        if ((error as { status?: number }).status === 404) {
+          saveCandidateBatchId(null);
+          setCandidateBatchId(null);
+          setPendingCandidates([]);
+          setBatchFeedback({ text: "未找到这批候选任务，请重新提交。" });
+          return;
+        }
+        setBatchFeedback({ text: "暂时无法查询处理结果，将自动重试。" });
+        retry = setTimeout(pollBatch, 3000);
+      }
+    }
+
+    void pollBatch();
+    return () => {
+      disposed = true;
+      clearTimeout(retry);
+    };
+  }, [candidateBatchId, load, loadCandidates, refreshOverview]);
+
+  const handleAddCandidates = async (codes: string[]) => {
     if (addCandidatePending.current) return;
+    const savedId = readCandidateBatchId();
+    if (candidateBatchId || savedId) {
+      if (!candidateBatchId) setCandidateBatchId(savedId);
+      return;
+    }
     addCandidatePending.current = true;
-    setAddingCandidate(code);
-    setFeedback(null);
+    setPendingCandidates(codes);
+    setBatchFeedback(null);
     try {
-      const result = await api.addWatchlistCandidate(code);
-      setCandidates((previous) => previous && {
-        ...previous,
-        items: previous.items.map((item) => item.stock_code === code ? { ...item, in_watchlist: true } : item),
-      });
-      setFeedback({
-        text: result.already_added
-          ? `${result.stock_name}已在今日预案中。`
-          : `已将 ${result.stock_name} 加入今日预案。`,
-      });
-      await Promise.allSettled([load(), loadCandidates(), refreshOverview()]);
+      const batch = await api.startWatchlistCandidateBatch(codes);
+      saveCandidateBatchId(batch.id);
+      setCandidateBatchId(batch.id);
     } catch (error) {
       const detail = (error as { detail?: unknown }).detail;
-      setFeedback({ text: typeof detail === "string" ? detail : "加入预案失败，请稍后重试。", warning: true });
+      setPendingCandidates([]);
+      setBatchFeedback({ text: typeof detail === "string" ? detail : "提交候选失败，请稍后重试。" });
     } finally {
-      setAddingCandidate(null);
       addCandidatePending.current = false;
     }
   };
@@ -273,6 +358,14 @@ export default function WatchlistPage() {
   const estOrderValue = orderTarget ? orderTarget.live.current_price * (Number(orderShares) || 0) : 0;
   const estOrderPct = capital > 0 ? (estOrderValue / capital) * 100 : 0;
   const allowedCap = data?.effective_single_cap ?? 0;
+  const watchlistCodes = new Set(data?.items.map((item) => item.stock_code));
+  const pendingCodes = new Set(pendingCandidates);
+  const batchBusy = candidateBatchId !== null || pendingCandidates.length > 0;
+  const availableCodes = (candidates?.items ?? [])
+    .filter((item) => !item.in_watchlist && !watchlistCodes.has(item.stock_code) && !pendingCodes.has(item.stock_code))
+    .map((item) => item.stock_code);
+  const selectedCodes = availableCodes.filter((code) => selectedCandidates.includes(code));
+  const allSelected = availableCodes.length > 0 && selectedCodes.length === availableCodes.length;
 
   return (
     <div className="space-y-5">
@@ -348,13 +441,59 @@ export default function WatchlistPage() {
           </button>
         </div>
         {candidatesError && <p role="status" className="mt-3 text-xs text-amber-800">暂时无法获取候选，请刷新后重试。</p>}
+        {(batchBusy || batchFeedback) && (
+          <div role="status" className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-700">
+            <p>{batchFeedback?.text ?? (candidateBatchId ? "后台正在核验并加入预案…" : "正在提交候选…")}</p>
+            {batchFeedback?.errors && Object.keys(batchFeedback.errors).length > 0 && (
+              <ul className="mt-1 space-y-1 text-amber-800">
+                {Object.entries(batchFeedback.errors).map(([code, error]) => (
+                  <li key={code}><span className="font-num">{code}</span> {error}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+        {!!candidates?.items.length && (
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={!availableCodes.length}
+              onClick={() => setSelectedCandidates(allSelected ? [] : availableCodes)}
+              className="btn-tactile rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              {allSelected ? "取消全选" : "全选未加入"}
+            </button>
+            <button
+              type="button"
+              disabled={batchBusy || !selectedCodes.length}
+              onClick={() => void handleAddCandidates(selectedCodes)}
+              className="btn-tactile rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              批量加入{selectedCodes.length ? `（${selectedCodes.length}）` : ""}
+            </button>
+          </div>
+        )}
         {candidates?.items.length ? (
           <ul className="mt-3 max-h-72 divide-y divide-slate-100 overflow-y-auto">
             {candidates.items.map((item) => {
-              const inWatchlist = item.in_watchlist || data?.items.some((plan) => plan.stock_code === item.stock_code);
+              const inWatchlist = item.in_watchlist || watchlistCodes.has(item.stock_code);
+              const isPending = pendingCodes.has(item.stock_code);
               return (
                 <li key={item.stock_code} className="flex items-center justify-between gap-3 py-2.5">
-                  <div className="min-w-0">
+                  <input
+                    type="checkbox"
+                    aria-label={`选择 ${item.stock_name} ${item.stock_code}`}
+                    checked={!inWatchlist && selectedCandidates.includes(item.stock_code)}
+                    disabled={inWatchlist || isPending}
+                    onChange={(event) => {
+                      const checked = event.currentTarget.checked;
+                      setSelectedCandidates((previous) => checked
+                        ? [...previous, item.stock_code]
+                        : previous.filter((code) => code !== item.stock_code));
+                    }}
+                    className="h-4 w-4 shrink-0 accent-slate-900"
+                  />
+                  <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-baseline gap-x-2">
                       <span className="text-sm font-semibold text-slate-900">{item.stock_name}</span>
                       <span className="font-num text-xs text-slate-500">{item.stock_code}</span>
@@ -366,11 +505,11 @@ export default function WatchlistPage() {
                   </div>
                   <button
                     type="button"
-                    disabled={inWatchlist || addingCandidate !== null}
-                    onClick={() => void handleAddCandidate(item.stock_code)}
+                    disabled={inWatchlist || batchBusy}
+                    onClick={() => void handleAddCandidates([item.stock_code])}
                     className="btn-tactile shrink-0 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
                   >
-                    {inWatchlist ? "已加入" : addingCandidate === item.stock_code ? "加入中…" : "加入今日预案"}
+                    {inWatchlist ? "已加入" : isPending ? "处理中…" : "加入今日预案"}
                   </button>
                 </li>
               );

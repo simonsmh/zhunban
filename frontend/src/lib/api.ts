@@ -8,6 +8,7 @@ import type {
   PushSubItem,
   TradeAnalytics,
   TradeLogItem,
+  WatchlistCandidateBatch,
   WatchlistCandidatesResponse,
   WatchlistResponse,
 } from "./types";
@@ -104,11 +105,13 @@ export const api = {
 
   getWatchlist: () => request<WatchlistResponse>("/api/watchlist"),
   getWatchlistCandidates: () => request<WatchlistCandidatesResponse>("/api/watchlist/candidates"),
-  addWatchlistCandidate: (stockCode: string) =>
-    request<{ id: number; stock_code: string; stock_name: string; already_added: boolean }>(
-      "/api/watchlist/from-candidate",
-      { method: "POST", body: JSON.stringify({ stock_code: stockCode }) },
-    ),
+  startWatchlistCandidateBatch: (stockCodes: string[]) =>
+    request<WatchlistCandidateBatch>("/api/watchlist/candidate-batches", {
+      method: "POST",
+      body: JSON.stringify({ stock_codes: stockCodes }),
+    }),
+  getWatchlistCandidateBatch: (id: string) =>
+    request<WatchlistCandidateBatch>(`/api/watchlist/candidate-batches/${encodeURIComponent(id)}`),
   syncWatchlistAuction: () =>
     request<{
       total: number;

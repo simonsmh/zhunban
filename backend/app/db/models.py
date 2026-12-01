@@ -12,6 +12,16 @@ class Base(DeclarativeBase):
     pass
 
 
+class WatchlistCandidateBatch(Base):
+    __tablename__ = "watchlist_candidate_batches"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    trade_date: Mapped[date] = mapped_column(Date, nullable=False)
+    stock_codes_json: Mapped[str] = mapped_column(Text, nullable=False)
+    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    results_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+
 class WatchlistPlan(Base):
     """每日盘前精选预案池与 09:25 竞价核对记录"""
 
