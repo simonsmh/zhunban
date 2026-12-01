@@ -4,7 +4,7 @@ import asyncio
 import base64
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 import httpx
@@ -17,6 +17,7 @@ from app.config import get_settings
 from app.db.models import AlertHistory, PushSubscription
 from app.db.session import AsyncSessionLocal
 from app.engine.rules import RuleSignal
+from app.services.market_data import MARKET_TIMEZONE, poll_mode_for
 from app.services.ws_manager import ws_manager
 
 logger = logging.getLogger(__name__)
@@ -88,15 +89,20 @@ class PushService:
     def _is_in_dnd(self, sub: PushSubscription, level: str) -> bool:
         if level == "P0" or not sub.dnd_enabled:
             return False
-        now_hm = datetime.now().strftime("%H:%M")
+        now_hm = datetime.now(MARKET_TIMEZONE).strftime("%H:%M")
         start = sub.dnd_start or "15:05"
         end = sub.dnd_end or "09:15"
         if start > end:
             return now_hm >= start or now_hm <= end
         return start <= now_hm <= end
 
-    async def dispatch_signal(self, signal: RuleSignal, ignore_dnd: bool = False) -> dict[str, Any]:
-        # 1. Always push immediately to foreground WebSocket clients
+    async def dispatch_signal(self, signal: RuleSignal) -> dict[str, Any]:
+        now = datetime.now(MARKET_TIMEZONE)
+        is_test = signal.signal_type == "TEST_PUSH"
+        if not is_test and poll_mode_for(now) != "fast":
+            return {"alert_id": None, "channels": [], "errors": [], "status": "OFF_HOURS"}
+
+        started_at = now.astimezone(timezone.utc)
         ws_payload = {
             "level": signal.level,
             "stock_code": signal.stock_code,
@@ -105,7 +111,7 @@ class PushService:
             "body": signal.body,
             "source_footer": signal.source_footer,
             "target_url": signal.target_url,
-            "timestamp": datetime.now().isoformat(),
+            "timestamp": started_at.isoformat(),
         }
         await ws_manager.broadcast("alert", ws_payload)
 
@@ -126,13 +132,13 @@ class PushService:
 
                 if not levels.get(signal.level, True):
                     continue
-                if not ignore_dnd and self._is_in_dnd(sub, signal.level):
+                if not is_test and self._is_in_dnd(sub, signal.level):
                     continue
 
                 ok, err, gone = await self._deliver_with_retry(sub, signal)
                 if ok:
                     channels_sent.append(f"{sub.channel_type}({sub.device_label})")
-                else:
+                elif err is not None:
                     errors.append(f"{sub.device_label}: {err}")
                     if gone:
                         sub.is_active = False
@@ -150,6 +156,8 @@ class PushService:
                 channel_summary=", ".join(channels_sent),
                 delivery_status=status,
                 error_detail="; ".join(errors) if errors else None,
+                # The existing timestamp column stores UTC without a timezone offset.
+                created_at=started_at.replace(tzinfo=None),
             )
             session.add(record)
             await session.commit()
@@ -168,6 +176,8 @@ class PushService:
         """Exponential backoff retry up to 3 attempts."""
         last_err: Optional[str] = None
         for attempt in range(3):
+            if signal.signal_type != "TEST_PUSH" and poll_mode_for(datetime.now(MARKET_TIMEZONE)) != "fast":
+                return False, last_err, False
             ok, err, gone = await self._deliver_once(sub, signal)
             if ok or gone:
                 return ok, err, gone

@@ -44,6 +44,23 @@ export function fmtTimeShort(iso: string | null | undefined): string {
   }
 }
 
+const alertTimeFormat = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+export function fmtAlertTime(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  // Legacy alert responses omitted the UTC offset from database timestamps.
+  const date = new Date(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(iso) ? iso : `${iso}Z`);
+  return Number.isNaN(date.getTime()) ? "—" : alertTimeFormat.format(date);
+}
+
 export function pctColorClass(val: number | null | undefined): string {
   if (isMissing(val)) return "text-slate-400";
   if (val > 0) return "text-red-600";

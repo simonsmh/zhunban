@@ -273,7 +273,6 @@ export default function WatchlistPage() {
   const estOrderValue = orderTarget ? orderTarget.live.current_price * (Number(orderShares) || 0) : 0;
   const estOrderPct = capital > 0 ? (estOrderValue / capital) * 100 : 0;
   const allowedCap = data?.effective_single_cap ?? 0;
-  const activePlansFull = (data?.items.filter((item) => item.is_active).length ?? 0) >= 5;
 
   return (
     <div className="space-y-5">
@@ -287,7 +286,7 @@ export default function WatchlistPage() {
             <code className="font-num bg-white border border-slate-200 px-1.5 py-0.5 rounded-md text-slate-700">
               round(昨收 × 1.10, 2)
             </code>{" "}
-            驱动 · 每日精选 ≤ 5 只 · 当前有效单票仓位上限{" "}
+            驱动 · 当前有效单票仓位上限{" "}
             <span className="font-num font-bold text-red-600">≤ {allowedCap}%</span>
           </p>
         </div>
@@ -367,11 +366,11 @@ export default function WatchlistPage() {
                   </div>
                   <button
                     type="button"
-                    disabled={inWatchlist || activePlansFull || addingCandidate !== null}
+                    disabled={inWatchlist || addingCandidate !== null}
                     onClick={() => void handleAddCandidate(item.stock_code)}
                     className="btn-tactile shrink-0 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
                   >
-                    {inWatchlist ? "已加入" : addingCandidate === item.stock_code ? "加入中…" : activePlansFull ? "预案已满" : "加入今日预案"}
+                    {inWatchlist ? "已加入" : addingCandidate === item.stock_code ? "加入中…" : "加入今日预案"}
                   </button>
                 </li>
               );
@@ -797,7 +796,7 @@ export default function WatchlistPage() {
             className="card-surface rounded-b-none sm:rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto overscroll-contain p-5 shadow-2xl space-y-3.5 animate-enter"
           >
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-slate-900">添加盘前精选预案（上限 5 只）</h2>
+              <h2 className="text-base font-bold text-slate-900">添加盘前精选预案</h2>
               <button
                 type="button"
                 onClick={() => setShowAddModal(false)}

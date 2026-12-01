@@ -45,19 +45,26 @@ async def _scheduled_market_tick() -> None:
                 return
     try:
         snap = await market_service.refresh_market_snapshot()
-        risk = rule_engine.evaluate_market_p0(
-            broken_rate=snap.broken_rate,
-            limit_down_count=snap.limit_down_count,
-            yesterday_lu_big_loss_ratio=snap.yesterday_lu_big_loss_ratio,
-            emotion_temp=snap.emotion_temp,
-        )
-        p0_sig = rule_engine.check_p0_transition_signal(
-            risk=risk,
-            source_label=snap.data_source_label,
-            now_str=snap.updated_at,
-        )
-        if p0_sig:
-            await push_service.enqueue(p0_sig)
+        now = datetime.now(MARKET_TIMEZONE)
+        if (
+            market_service.scenario == "live_feed"
+            and snap.scenario == "live_feed"
+            and poll_mode_for(now) == "fast"
+            and snap.trade_date == now.date().isoformat()
+        ):
+            risk = rule_engine.evaluate_market_p0(
+                broken_rate=snap.broken_rate,
+                limit_down_count=snap.limit_down_count,
+                yesterday_lu_big_loss_ratio=snap.yesterday_lu_big_loss_ratio,
+                emotion_temp=snap.emotion_temp,
+            )
+            p0_sig = rule_engine.check_p0_transition_signal(
+                risk=risk,
+                source_label=snap.data_source_label,
+                now_str=snap.updated_at,
+            )
+            if p0_sig:
+                await push_service.enqueue(p0_sig)
 
         if ws_manager.active_count > 0:
             await ws_manager.broadcast("market_overview", asdict(snap))
@@ -94,6 +101,9 @@ async def _scheduled_orderbook_tick() -> None:
             return
 
         await market_service.refresh_live_orderbooks(codes)
+        now = datetime.now(MARKET_TIMEZONE)
+        if market_service.scenario != "live_feed" or poll_mode_for(now) != "fast":
+            return
 
         snap = market_service.latest_snapshot
         risk = rule_engine.evaluate_market_p0(
@@ -129,7 +139,7 @@ async def _scheduled_orderbook_tick() -> None:
                 await push_service.enqueue(res["signal"])
 
         # Evaluate P1 next-day exit on open positions
-        now_t = datetime.now().time()
+        now_t = now.time()
         for pos in positions:
             live = market_service.get_position_live_price(
                 pos.stock_code, pos.prev_close, pos.was_sealed_yesterday

@@ -13,7 +13,7 @@ class Base(DeclarativeBase):
 
 
 class WatchlistPlan(Base):
-    """每日盘前精选预案池（≤ 5 只）与 09:25 竞价核对记录"""
+    """每日盘前精选预案池与 09:25 竞价核对记录"""
 
     __tablename__ = "watchlist_plans"
 

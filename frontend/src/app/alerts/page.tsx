@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { detectIosNonStandalone, subscribeBrowserWebPush } from "@/lib/push";
-import { fmtTimeShort } from "@/lib/format";
+import { fmtAlertTime } from "@/lib/format";
 import type { AlertHistoryItem, PushSubItem } from "@/lib/types";
 
 const LEVEL_LABELS: Array<{ key: string; label: string }> = [
@@ -240,7 +240,7 @@ export default function AlertsPage() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-bold text-slate-900">已绑定终端与分级订阅开关</h2>
           <span className="text-[11px] text-slate-400">
-            默认仅交易时段 09:15–15:05 活跃（P0 熔断不受免打扰限制）
+            实盘告警时段为交易日 09:15–15:05（北京时间）。P0 可跳过免打扰，测试通知可随时手动发送。
           </span>
         </div>
 
@@ -305,12 +305,12 @@ export default function AlertsPage() {
           <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
             <Bell className="w-4 h-4 text-red-600" /> 告警推送回执与历史审计
           </h2>
-          <span className="text-[11px] text-slate-400">指数退避重试 3 次 · 410 失效订阅自动清理</span>
+          <span className="text-[11px] text-slate-400">北京时间</span>
         </div>
 
         {history.length === 0 ? (
           <div className="py-8 text-center text-xs text-slate-400">
-            暂无告警推送记录，可点击右上角「一键发送测试通知」或切换上方「高潮分歧（P0熔断）」场景触发实测
+            暂无告警推送记录。点击「一键发送测试通知」验证推送通道。
           </div>
         ) : (
           <div className="divide-y divide-slate-100">
@@ -341,7 +341,7 @@ export default function AlertsPage() {
                     >
                       {h.delivery_status === "DELIVERED" ? "已送达" : h.delivery_status}
                     </span>
-                    <span className="font-num text-slate-400">{fmtTimeShort(h.created_at)}</span>
+                    <span className="font-num text-slate-400">{fmtAlertTime(h.created_at)}</span>
                   </div>
                 </div>
                 <p className="text-xs text-slate-600 leading-relaxed">{h.body}</p>

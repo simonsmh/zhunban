@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -40,10 +40,27 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { overview, wsConnected, switchScenario, refreshOverview, toasts, dismissToast } = useMarket();
   const [switching, setSwitching] = useState(false);
+  const shellRef = useRef<HTMLDivElement>(null);
+  const headerStackRef = useRef<HTMLDivElement>(null);
 
   const risk = overview?.risk;
   const isP0Veto = risk?.risk_p0_veto === true;
   const isDataAnomaly = risk?.risk_data_anomaly === true;
+
+  useLayoutEffect(() => {
+    const shell = shellRef.current;
+    const headerStack = headerStackRef.current;
+    if (!shell || !headerStack) return;
+
+    const measureHeader = () => {
+      const height = headerStack.getBoundingClientRect().height;
+      shell.style.setProperty("--app-header-height", `${height}px`);
+    };
+    measureHeader();
+    const observer = new ResizeObserver(measureHeader);
+    observer.observe(headerStack);
+    return () => observer.disconnect();
+  }, []);
 
   const handleScenarioChange = async (next: string) => {
     setSwitching(true);
@@ -58,9 +75,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const totalCap = overview?.risk.total_pos_cap ?? 0;
 
   return (
-    <div className="min-h-screen flex flex-col text-slate-900 pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-0">
-      {/* Unified Sticky Top Stack: P0 Banner + Terminal Header (no z-index collision) */}
-      <div className="sticky top-0 z-40">
+    <div ref={shellRef} className="min-h-screen flex flex-col text-slate-900 pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-0">
+      <div ref={headerStackRef} className="sticky top-0 z-40">
         {isP0Veto && (
           <div
             id="p0-global-veto-banner"
@@ -209,7 +225,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Main Content Layout with Refined Sidebar */}
       <div className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 flex gap-6">
         <aside className="hidden md:flex flex-col w-52 shrink-0">
-          <nav aria-label="主导航" className="sticky top-20 space-y-4">
+          <nav
+            aria-label="主导航"
+            className="sticky top-[calc(var(--app-header-height,3.5rem)+1.5rem)] max-h-[calc(100dvh-var(--app-header-height,3.5rem)-3rem)] space-y-4 overflow-y-auto"
+          >
             <div className="space-y-1">
               {NAV_ITEMS.map((item) => {
                 const Icon = item.icon;

@@ -706,7 +706,7 @@ class MarketDataService:
     ) -> dict[str, LiveOrderbookSnapshot]:
         """
         High-frequency (1–3s) 5-level orderbook batch refresh strictly scoped to
-        active watchlist (≤ 5) + open positions.
+        active watchlist and open positions.
         Fallback chain: EastMoney L5 (circuit-breaker protected) -> Tencent L5 batch -> Sina L5 batch.
         """
         norm_codes = list({normalize_stock_code(c) for c in codes if c})
@@ -730,7 +730,7 @@ class MarketDataService:
         async with self._get_lock('ob'):
             fetched: dict[str, LiveOrderbookSnapshot] = {}
             async with httpx.AsyncClient(follow_redirects=True) as client:
-                if self.em_breaker.allow_request() and len(norm_codes) <= 6:
+                if len(norm_codes) <= 6 and self.em_breaker.allow_request():
                     em_results = await asyncio.gather(
                         *(fetch_eastmoney_orderbook_single(client, c) for c in norm_codes)
                     )
@@ -743,15 +743,13 @@ class MarketDataService:
                     else:
                         self.em_breaker.record_failure()
 
-                missing_codes = [c for c in norm_codes if c not in fetched]
-                if missing_codes:
-                    qq_res = await fetch_tencent_orderbooks_batch(client, missing_codes)
-                    fetched.update({code: book for code, book in qq_res.items() if accepts_quote(book)})
-
-                still_missing = [c for c in norm_codes if c not in fetched]
-                if still_missing:
-                    sina_res = await fetch_sina_orderbooks_batch(client, still_missing)
-                    fetched.update({code: book for code, book in sina_res.items() if accepts_quote(book)})
+                # Bound the upstream request size without limiting the number of plans.
+                batch_size = 60
+                for fetch_batch in (fetch_tencent_orderbooks_batch, fetch_sina_orderbooks_batch):
+                    missing_codes = [code for code in norm_codes if code not in fetched]
+                    for offset in range(0, len(missing_codes), batch_size):
+                        result = await fetch_batch(client, missing_codes[offset:offset + batch_size])
+                        fetched.update({code: book for code, book in result.items() if accepts_quote(book)})
 
             for code, ob in fetched.items():
                 self.live_orderbooks[code] = ob

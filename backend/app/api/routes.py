@@ -4,7 +4,7 @@ import json
 import math
 import re
 from dataclasses import asdict, replace
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timezone
 from decimal import Decimal
 from typing import Any, Optional
 
@@ -349,14 +349,9 @@ def _watchlist_by_code(plans: list[WatchlistPlan]) -> dict[str, WatchlistPlan]:
     return by_code
 
 
-def _check_watchlist_capacity(plans: list[WatchlistPlan]) -> None:
-    if sum(plan.is_active for plan in plans) >= 5:
-        raise HTTPException(status_code=400, detail="盘前预案池每日精选上限为 5 只，请先剔除弱势标的")
-
-
 async def _save_watchlist_plan(db: AsyncSession, new_plan: WatchlistPlan) -> tuple[WatchlistPlan, bool]:
     async with db.begin():
-        # Serialize duplicate and capacity checks across concurrent plan inserts.
+        # Serialize duplicate checks across concurrent plan inserts.
         database = db.get_bind().dialect.name
         if database == "postgresql":
             await db.execute(text("SELECT pg_advisory_xact_lock(674089162)"))
@@ -369,8 +364,6 @@ async def _save_watchlist_plan(db: AsyncSession, new_plan: WatchlistPlan) -> tup
         existing = _watchlist_by_code(plans).get(new_plan.stock_code)
         if existing is not None:
             return existing, True
-        _check_watchlist_capacity(plans)
-
         db.add(new_plan)
     return new_plan, False
 
@@ -439,7 +432,6 @@ async def add_watchlist_candidate(
     existing = _watchlist_by_code(plans).get(code)
     if existing is not None:
         return {"id": existing.id, "stock_code": code, "stock_name": existing.stock_name, "already_added": True}
-    _check_watchlist_capacity(plans)
     await db.rollback()
 
     source_date, candidates = _watchlist_candidates(today)
@@ -983,7 +975,10 @@ async def list_alert_history(db: AsyncSession = Depends(get_db)) -> dict[str, An
                 "channel_summary": r.channel_summary,
                 "delivery_status": r.delivery_status,
                 "error_detail": r.error_detail,
-                "created_at": r.created_at.isoformat() if r.created_at else None,
+                "created_at": (
+                    (r.created_at if r.created_at.tzinfo else r.created_at.replace(tzinfo=timezone.utc)).isoformat()
+                    if r.created_at else None
+                ),
             }
             for r in rows
         ]
@@ -1090,7 +1085,7 @@ async def delete_subscription(sub_id: int, db: AsyncSession = Depends(get_db)) -
 
 @router.post("/api/push/test")
 async def send_test_push() -> dict[str, Any]:
-    now_str = datetime.now().strftime("%H:%M:%S")
+    now_str = datetime.now(MARKET_TIMEZONE).strftime("%H:%M:%S")
     snap = market_service.latest_snapshot
     test_signal = RuleSignal(
         level="P2",
@@ -1102,7 +1097,7 @@ async def send_test_push() -> dict[str, Any]:
         target_url="/watchlist?code=000603",
         signal_type="TEST_PUSH",
     )
-    return await push_service.dispatch_signal(test_signal, ignore_dnd=True)
+    return await push_service.dispatch_signal(test_signal)
 
 
 @router.post("/api/sim/scenario")
@@ -1124,14 +1119,6 @@ async def switch_scenario(
             await market_service.refresh_live_orderbooks(codes)
 
     risk = _current_risk_eval()
-    p0_signal = rule_engine.check_p0_transition_signal(
-        risk=risk,
-        source_label=snap.data_source_label,
-        now_str=snap.updated_at,
-    )
-    if p0_signal:
-        await push_service.enqueue(p0_signal)
-
     await ws_manager.broadcast("market_overview", asdict(snap))
     return {"scenario": snap.scenario, "risk": asdict(risk), "data_source": snap.data_source}
 

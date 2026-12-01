@@ -193,21 +193,21 @@ async def test_same_day_candidate_requires_reported_previous_close(candidate_api
 
 
 @pytest.mark.asyncio
-async def test_candidate_respects_active_watchlist_capacity(candidate_api, monkeypatch):
+async def test_manual_and_candidate_accept_more_than_five_daily_plans(candidate_api, monkeypatch):
     client, sessions, _ = candidate_api
     mock_quoted_close(monkeypatch)
-    async with sessions.begin() as session:
-        for code in ("600100", "600101", "600102", "600103", "600104"):
-            session.add(WatchlistPlan(
-                trade_date=PLAN_DATE,
-                stock_code=code,
-                stock_name="测试标的",
-                prev_close=Decimal("10.00"),
-                limit_up_price=Decimal("11.00"),
-                is_active=True,
-            ))
-    response = await client.post("/api/watchlist/from-candidate", json={"stock_code": "600519"})
-    assert response.status_code in (400, 409)
-    assert "5" in response.json()["detail"]
+    for code in ("600100", "600101", "600102", "600103", "600104", "600105"):
+        manual = await client.post("/api/watchlist", json={
+            "stock_code": code, "stock_name": "测试标的", "prev_close": 10,
+        })
+        assert manual.status_code == 200, manual.text
+
+    candidate = await client.post("/api/watchlist/from-candidate", json={"stock_code": "600519"})
+    assert candidate.status_code == 200, candidate.text
+    assert candidate.json()["already_added"] is False
+    retry = await client.post("/api/watchlist/from-candidate", json={"stock_code": "600519"})
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["already_added"] is True
+    assert retry.json()["id"] == candidate.json()["id"]
     async with sessions() as session:
-        assert len((await session.scalars(select(WatchlistPlan))).all()) == 5
+        assert len((await session.scalars(select(WatchlistPlan))).all()) == 7
