@@ -1,28 +1,40 @@
 from __future__ import annotations
 
 import csv
+import hmac
 import io
 import re
-from dataclasses import dataclass
+import secrets
+from bisect import bisect_left, bisect_right
+from collections import OrderedDict, defaultdict
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from datetime import date, time
 from decimal import Decimal, InvalidOperation
-from itertools import product
+from functools import cache
+from itertools import accumulate, product
+from operator import itemgetter, or_
+from threading import Lock
+from time import monotonic
 from typing import Any
 
 from pydantic import BaseModel, Field, model_validator
 
 from app.engine.calculator import calc_limit_up_price, calc_trade_fees
-from app.engine.position_tracking import ExitTrackingParameters, minutes_from_open, decide_exit
+from app.engine.position_tracking import ExitTrackingParameters, minutes_from_open
 
 
 CSV_COLUMNS = (
     "sample_id", "stock_code", "entry_date", "session_date", "buy_price", "shares", "was_sealed",
     "prev_close", "open_price", "time", "price", "vwap",
 )
+STOCK_CODE = re.compile(r"(?:00[0-3]|60[0135])[0-9]{3}")
+PRICE = re.compile(r"[0-9]+(?:\.[0-9]{1,4})?")
 
 
 class ExitBacktestRequest(BaseModel):
-    csv_text: str = Field(..., min_length=1, max_length=2_000_000)
+    csv_text: str | None = Field(default=None, min_length=1, max_length=2_000_000)
+    replay_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     experiment: ExitTrackingParameters
     start_date: date | None = None
     end_date: date | None = None
@@ -30,13 +42,15 @@ class ExitBacktestRequest(BaseModel):
     optimize: bool = False
 
     @model_validator(mode="after")
-    def validate_dates(self) -> ExitBacktestRequest:
+    def validate_input(self) -> ExitBacktestRequest:
+        if (self.csv_text is None) == (self.replay_id is None):
+            raise ValueError("请提供 CSV 或已有回测编号")
         if self.start_date and self.end_date and self.start_date > self.end_date:
             raise ValueError("开始日期不能晚于结束日期")
         return self
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Entry:
     code: str
     entry_date: date
@@ -48,25 +62,62 @@ class Entry:
     open_price: Decimal
 
 
-@dataclass(frozen=True)
-class Observation:
-    current_pct: float
-    below_vwap: bool
-    at_limit: bool
-    net_cents: int
-
-
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Sample:
-    session_date: date
+    entry: Entry
     open_pct: float
-    was_sealed: bool
     entry_cost: Decimal
-    observations: list[Observation]
+    prices: tuple[Decimal, ...]
+    below_vwap_mask: int
+    strong_minute: int
+    negative_mask: int
+    pct_levels: tuple[float, ...]
+    pct_masks: tuple[int, ...]
+    _net_cents: dict[Decimal, int] = field(default_factory=dict, init=False, repr=False, compare=False)
+
+    @property
+    def session_date(self) -> date:
+        return self.entry.session_date
+
+    def below_target_mask(self, target: float) -> int:
+        return self.pct_masks[bisect_left(self.pct_levels, target)]
+
+    def net_cents_at(self, minute: int) -> int:
+        price = self.prices[minute]
+        net = self._net_cents.get(price)
+        if net is None:
+            net = int(calc_trade_fees(self.entry.buy_price, price, self.entry.shares).net_pnl * 100)
+            self._net_cents[price] = net
+        return net
+
+
+@dataclass(slots=True)
+class SampleRows:
+    fields: tuple[str, ...]
+    entry: Entry
+    points: dict[int, tuple[Decimal, Decimal]] = field(default_factory=dict)
+
+
+class ReplayExpired(ValueError):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class BacktestReplay:
+    samples: tuple[Sample, ...]
+    excluded: int
+    expires_at: float
+
+
+REPLAY_TTL_SECONDS = 300
+MAX_REPLAYS = 2
+_replay_secret = secrets.token_bytes(32)
+_replay_lock = Lock()
+_replays: OrderedDict[tuple[str, date | None, date | None, int], BacktestReplay] = OrderedDict()
 
 
 def _price(raw: str) -> Decimal:
-    if len(raw) > 20 or not re.fullmatch(r"[0-9]+(?:\.[0-9]{1,4})?", raw):
+    if len(raw) > 20 or not PRICE.fullmatch(raw):
         raise ValueError("价格须为最多四位小数的正数")
     value = Decimal(raw)
     if not 0 < value <= 1_000_000:
@@ -74,82 +125,148 @@ def _price(raw: str) -> Decimal:
     return value
 
 
-def _load_samples(request: ExitBacktestRequest) -> tuple[list[Sample], int]:
-    reader = csv.DictReader(io.StringIO(request.csv_text.removeprefix("\ufeff")))
-    if not reader.fieldnames or not set(CSV_COLUMNS).issubset(reader.fieldnames):
-        raise ValueError("CSV 缺少必要列，请使用分时回测模板")
+def _minute(raw: str) -> int:
+    at = time.fromisoformat(raw)
+    if at.second or at.microsecond or at.tzinfo is not None:
+        raise ValueError("time 须为北京时间整分钟 HH:MM")
+    return minutes_from_open(at)
 
-    groups: dict[str, tuple[Entry, dict[int, tuple[Decimal, Decimal]]]] = {}
+
+def _load_samples(request: ExitBacktestRequest) -> tuple[tuple[Sample, ...], int, str]:
+    window = (request.start_date, request.end_date, request.horizon_minutes)
+    csv_text = request.csv_text
+    replay_id = request.replay_id
+    if replay_id is None:
+        # Content identity is scoped to this process and window, with no raw CSV retained in the cache.
+        assert csv_text is not None
+        digest = hmac.new(_replay_secret, f"{window}\n".encode(), "sha256")
+        digest.update(csv_text.encode())
+        replay_id = digest.hexdigest()
+    key = (replay_id, *window)
+    with _replay_lock:
+        now = monotonic()
+        for expired in [key for key, value in _replays.items() if value.expires_at <= now]:
+            del _replays[expired]
+        cached = _replays.get(key)
+        if cached is not None:
+            _replays.move_to_end(key)
+            return cached.samples, cached.excluded, replay_id
+    if csv_text is None:
+        raise ReplayExpired("回测样本已过期，请重新提交 CSV")
+
+    samples, excluded = _parse_samples(csv_text, *window)
+    if samples:
+        # CSV parsing runs outside the lock so other replays can continue while it completes.
+        with _replay_lock:
+            _replays[key] = BacktestReplay(samples, excluded, monotonic() + REPLAY_TTL_SECONDS)
+            _replays.move_to_end(key)
+            if len(_replays) > MAX_REPLAYS:
+                _replays.popitem(last=False)
+    return samples, excluded, replay_id
+
+
+def _parse_samples(
+    csv_text: str, start_date: date | None, end_date: date | None, horizon_minutes: int,
+) -> tuple[tuple[Sample, ...], int]:
+    reader = csv.reader(io.StringIO(csv_text.removeprefix("\ufeff")))
+    columns = {name: index for index, name in enumerate(next(reader, []))}
+    if not set(CSV_COLUMNS).issubset(columns):
+        raise ValueError("CSV 缺少必要列，请使用分时回测模板")
+    read_fields = itemgetter(*(columns[name] for name in CSV_COLUMNS))
+    width = max(columns[name] for name in CSV_COLUMNS) + 1
+    parse_date = cache(date.fromisoformat)
+    parse_minute = cache(_minute)
+    parse_price = cache(_price)
+    groups: dict[str, SampleRows] = {}
     for raw in reader:
+        if not raw:
+            continue
         try:
-            row = {key: (raw[key] or "").strip() for key in CSV_COLUMNS}
-            session_date = date.fromisoformat(row["session_date"])
-            if (request.start_date and session_date < request.start_date) or (
-                request.end_date and session_date > request.end_date
+            if len(raw) < width:
+                raw.extend([""] * (width - len(raw)))
+            sample_id, code, entry_day, day, buy, qty, sealed, prev, opened, at, price, vwap = map(
+                str.strip, read_fields(raw)
+            )
+            session_date = parse_date(day)
+            if (start_date and session_date < start_date) or (
+                end_date and session_date > end_date
             ):
                 continue
-            sample_id = row["sample_id"]
-            if not sample_id or not re.fullmatch(r"(?:00[0-3]|60[0135])[0-9]{3}", row["stock_code"]):
-                raise ValueError("缺少样本编号，或股票代码不属于沪深主板")
-            entry_date = date.fromisoformat(row["entry_date"])
-            if entry_date >= session_date or session_date.weekday() >= 5:
-                raise ValueError("离场数据须属于买入之后的交易日")
-            if row["was_sealed"] not in {"0", "1"}:
-                raise ValueError("was_sealed 须为 0 或 1")
-            shares = int(row["shares"])
-            if not 0 < shares <= 10_000_000:
-                raise ValueError("股数超出有效范围")
-            at = time.fromisoformat(row["time"])
-            if at.second or at.microsecond or at.tzinfo is not None:
-                raise ValueError("time 须为北京时间整分钟 HH:MM")
-            entry = Entry(
-                row["stock_code"], entry_date, session_date, _price(row["buy_price"]), shares,
-                row["was_sealed"] == "1", _price(row["prev_close"]), _price(row["open_price"]),
-            )
-            previous, points = groups.setdefault(sample_id, (entry, {}))
-            if previous != entry:
-                raise ValueError("同一样本的交易字段不一致")
-            minute = minutes_from_open(at)
-            if 0 <= minute <= request.horizon_minutes:
-                if minute in points:
+            fields = (code, entry_day, day, buy, qty, sealed, prev, opened)
+            group = groups.get(sample_id)
+            if group is None or group.fields != fields:
+                if not sample_id or not STOCK_CODE.fullmatch(code):
+                    raise ValueError("缺少样本编号，或股票代码不属于沪深主板")
+                entry_date = parse_date(entry_day)
+                if entry_date >= session_date or session_date.weekday() >= 5:
+                    raise ValueError("离场数据须属于买入之后的交易日")
+                if sealed not in {"0", "1"}:
+                    raise ValueError("was_sealed 须为 0 或 1")
+                shares = int(qty)
+                if not 0 < shares <= 10_000_000:
+                    raise ValueError("股数超出有效范围")
+                minute = parse_minute(at)
+                entry = Entry(
+                    code, entry_date, session_date, parse_price(buy), shares, sealed == "1",
+                    parse_price(prev), parse_price(opened),
+                )
+                if group is None:
+                    group = groups[sample_id] = SampleRows(fields, entry)
+                elif group.entry != entry:
+                    raise ValueError("同一样本的交易字段不一致")
+            else:
+                minute = parse_minute(at)
+            if 0 <= minute <= horizon_minutes:
+                if minute in group.points:
                     raise ValueError("同一样本的分钟重复")
-                points[minute] = (_price(row["price"]), _price(row["vwap"]))
+                group.points[minute] = (parse_price(price), parse_price(vwap))
         except (ValueError, InvalidOperation) as exc:
             raise ValueError(f"CSV 第 {reader.line_num} 行：{exc}") from exc
 
     samples = []
-    for entry, points in groups.values():
-        if len(points) != request.horizon_minutes + 1:
+    for group in groups.values():
+        entry, points = group.entry, group.points
+        if len(points) != horizon_minutes + 1:
             continue
         cap = calc_limit_up_price(entry.prev_close)
-        observations = [
-            Observation(
-                float((price - entry.prev_close) / entry.prev_close * 100),
-                price < vwap, price >= cap,
-                int(calc_trade_fees(entry.buy_price, price, entry.shares).net_pnl * 100),
-            )
-            for _, (price, vwap) in sorted(points.items())
-        ]
+        prices = []
+        below_vwap = strong = 0
+        masks_by_pct: dict[float, int] = {}
+        for minute in range(horizon_minutes + 1):
+            price, vwap = points[minute]
+            prices.append(price)
+            bit = 1 << minute
+            if price < vwap:
+                below_vwap |= bit
+                if price < cap:
+                    strong |= bit
+            pct = float((price - entry.prev_close) / entry.prev_close * 100)
+            masks_by_pct[pct] = masks_by_pct.get(pct, 0) | bit
+        # Each prefix mask contains minutes strictly below the next observed return.
+        pct_levels = tuple(sorted(masks_by_pct))
+        pct_masks = tuple(accumulate((masks_by_pct[pct] for pct in pct_levels), or_, initial=0))
         samples.append(Sample(
-            entry.session_date, float((entry.open_price - entry.prev_close) / entry.prev_close * 100),
-            entry.was_sealed, entry.buy_price * entry.shares, observations,
+            entry, float((entry.open_price - entry.prev_close) / entry.prev_close * 100),
+            entry.buy_price * entry.shares, tuple(prices), below_vwap, _first_minute(strong),
+            pct_masks[bisect_left(pct_levels, 0)], pct_levels, pct_masks,
         ))
     samples.sort(key=lambda sample: sample.session_date)
-    return samples, len(groups) - len(samples)
+    return tuple(samples), len(groups) - len(samples)
 
 
 def _exit_outcome(sample: Sample, parameters: ExitTrackingParameters) -> tuple[int, bool]:
-    for minute, point in enumerate(sample.observations):
-        _, action = decide_exit(
-            sample.open_pct, point.current_pct, point.below_vwap, point.at_limit,
-            sample.was_sealed, minute, parameters,
-        )
-        if action not in {"HOLD", "LOCK_LIMIT_UP"}:
-            return point.net_cents, True
-    return sample.observations[-1].net_cents, False
+    # These minute masks implement the comparisons in position_tracking.decide_exit.
+    if not sample.entry.was_sealed or sample.open_pct <= parameters.weak_open_pct:
+        minute = _first_minute(sample.below_vwap_mask & (-1 << parameters.weak_wait_minutes))
+    elif sample.open_pct >= parameters.strong_open_pct:
+        minute = sample.strong_minute
+    else:
+        after_wait = sample.below_target_mask(parameters.flat_target_pct) & (-1 << parameters.flat_wait_minutes)
+        minute = _first_minute(sample.negative_mask | after_wait)
+    return sample.net_cents_at(minute), minute >= 0
 
 
-def _measure(samples: list[Sample], parameters: ExitTrackingParameters) -> dict[str, Any]:
+def _measure(samples: Sequence[Sample], parameters: ExitTrackingParameters) -> dict[str, Any]:
     outcomes = [_exit_outcome(sample, parameters) for sample in samples]
     pnl = Decimal(sum(net for net, _ in outcomes)) / 100
     triggered = sum(signal for _, signal in outcomes)
@@ -180,7 +297,68 @@ def _parameter_grid(seed: ExitTrackingParameters):
         )
 
 
-def _window(samples: list[Sample]) -> dict[str, Any]:
+def _first_minute(mask: int) -> int:
+    # With no trigger, minute -1 values the position at the end of the window.
+    return (mask & -mask).bit_length() - 1
+
+
+def _find_best_parameters(samples: Sequence[Sample], grid: list[ExitTrackingParameters]) -> ExitTrackingParameters:
+    weak_opens = sorted({p.weak_open_pct for p in grid})
+    strong_opens = sorted({p.strong_open_pct for p in grid})
+    weak_wait_masks = {p.weak_wait_minutes: -1 << p.weak_wait_minutes for p in grid}
+    flat_wait_masks = {p.flat_wait_minutes: -1 << p.flat_wait_minutes for p in grid}
+    flat_targets = sorted({p.flat_target_pct for p in grid})
+    groups: dict[tuple[int, int], list[Sample]] = defaultdict(list)
+    for sample in samples:
+        if sample.entry.was_sealed:
+            weak_start = bisect_left(weak_opens, sample.open_pct)
+            strong_end = bisect_right(strong_opens, sample.open_pct)
+        else:
+            weak_start, strong_end = 0, 0
+        groups[weak_start, strong_end].append(sample)
+
+    totals = []
+    for (weak_start, strong_end), group in groups.items():
+        # All samples in a group enter the same branch for any given pair of open thresholds.
+        weak_pnl: dict[int, int] = defaultdict(int)
+        flat_pnl: dict[tuple[int, float], int] = defaultdict(int)
+        strong_pnl = 0
+        for sample in group:
+            if weak_start < len(weak_opens):
+                for wait, wait_mask in weak_wait_masks.items():
+                    minute = _first_minute(sample.below_vwap_mask & wait_mask)
+                    weak_pnl[wait] += sample.net_cents_at(minute)
+            if weak_start == 0:
+                continue
+            if strong_end:
+                strong_pnl += sample.net_cents_at(sample.strong_minute)
+            if strong_end < len(strong_opens):
+                # Any negative minute triggers regardless of wait. Earlier target checks may also trigger.
+                for target in flat_targets:
+                    below_target = sample.below_target_mask(target)
+                    for wait, wait_mask in flat_wait_masks.items():
+                        minute = _first_minute(sample.negative_mask | (below_target & wait_mask))
+                        flat_pnl[wait, target] += sample.net_cents_at(minute)
+        totals.append((
+            frozenset(weak_opens[weak_start:]), frozenset(strong_opens[:strong_end]),
+            weak_pnl, strong_pnl, flat_pnl,
+        ))
+
+    def score(parameters: ExitTrackingParameters) -> int:
+        net = 0
+        for weak_thresholds, strong_thresholds, weak_pnl, strong_pnl, flat_pnl in totals:
+            if parameters.weak_open_pct in weak_thresholds:
+                net += weak_pnl[parameters.weak_wait_minutes]
+            elif parameters.strong_open_pct in strong_thresholds:
+                net += strong_pnl
+            else:
+                net += flat_pnl[parameters.flat_wait_minutes, parameters.flat_target_pct]
+        return net
+
+    return max(grid, key=score)
+
+
+def _window(samples: Sequence[Sample]) -> dict[str, Any]:
     return {
         "start_date": samples[0].session_date.isoformat(),
         "end_date": samples[-1].session_date.isoformat(),
@@ -190,7 +368,7 @@ def _window(samples: list[Sample]) -> dict[str, Any]:
 
 
 def run_exit_backtest(request: ExitBacktestRequest, baseline: ExitTrackingParameters) -> dict[str, Any]:
-    samples, excluded = _load_samples(request)
+    samples, excluded, replay_id = _load_samples(request)
     if not samples:
         raise ValueError("没有覆盖完整观察窗口的样本，请提供 09:30 起每分钟的数据")
     training = None
@@ -208,10 +386,11 @@ def run_exit_backtest(request: ExitBacktestRequest, baseline: ExitTrackingParame
         omitted_sessions = len(sessions) % 2
         grid = list(_parameter_grid(request.experiment))
         trials = len(grid)
-        best = max(grid, key=lambda params: sum(_exit_outcome(sample, params)[0] for sample in training))
+        best = _find_best_parameters(training, grid)
         optimized = _measure(comparison, best)
 
     return {
+        "replay_id": replay_id,
         "observation_minutes": request.horizon_minutes,
         "excluded_samples": excluded,
         "omitted_sessions": omitted_sessions,

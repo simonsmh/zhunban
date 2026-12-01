@@ -334,14 +334,19 @@ export interface ExitTrackingProfile {
   csv_columns: string[];
 }
 
-export interface ExitBacktestInput {
+export type ExitBacktestInput = ({
   csv_text: string;
+  replay_id?: never;
+} | {
+  replay_id: string;
+  csv_text?: never;
+}) & {
   experiment: ExitTrackingParameters;
   start_date: string | null;
   end_date: string | null;
   horizon_minutes: number;
   optimize: boolean;
-}
+};
 
 interface ExitBacktestWindow {
   start_date: string;
@@ -360,6 +365,7 @@ export interface ExitBacktestMetrics {
 }
 
 export interface ExitBacktestResult {
+  replay_id: string;
   observation_minutes: number;
   excluded_samples: number;
   omitted_sessions: number;

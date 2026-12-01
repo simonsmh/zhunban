@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import random
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from io import StringIO
@@ -13,9 +14,18 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.api.routes import router
 from app.db.models import Base
 from app.db.session import get_db
+from app.engine import exit_backtest
 from app.engine.calculator import calc_trade_fees
-from app.engine.exit_backtest import CSV_COLUMNS, ExitBacktestRequest, run_exit_backtest
-from app.engine.position_tracking import DEFAULT_EXIT_TRACKING, ExitTrackingParameters, exit_tracking_blocker
+from app.engine.exit_backtest import (
+    CSV_COLUMNS,
+    ExitBacktestRequest,
+    _exit_outcome,
+    _find_best_parameters,
+    _load_samples,
+    _parameter_grid,
+    run_exit_backtest,
+)
+from app.engine.position_tracking import DEFAULT_EXIT_TRACKING, ExitTrackingParameters, decide_exit, exit_tracking_blocker
 from app.engine.rules import PositionExitTick, RuleEngine
 
 
@@ -64,6 +74,89 @@ def test_optimizer_does_not_choose_parameters_from_validation_samples():
     assert first["optimized"]["parameters"] == second["optimized"]["parameters"]
     assert first["optimized"]["parameters"]["weak_wait_minutes"] == 2
     assert first["optimized"]["net_pnl"] != second["optimized"]["net_pnl"]
+
+
+@pytest.mark.parametrize(("horizon", "seed"), [
+    (30, DEFAULT_EXIT_TRACKING),
+    (11, ExitTrackingParameters(weak_open_pct=0, strong_open_pct=0.1, weak_wait_minutes=0, flat_wait_minutes=30)),
+    (5, ExitTrackingParameters(weak_open_pct=-10, strong_open_pct=10, weak_wait_minutes=30, flat_target_pct=10)),
+])
+def test_aggregated_optimizer_matches_minute_by_minute_replay(horizon, seed):
+    rng = random.Random(horizon)
+    output = StringIO()
+    writer = csv.writer(output)
+    writer.writerow(CSV_COLUMNS)
+    opening_prices = (90, 91, 96, 97, 98, 99, 100, 100.1, 102, 103, 104, 107, 109, 110)
+    histories = []
+    for index, opened in enumerate(opening_prices * 4):
+        minutes = list(range(horizon + 1))
+        rng.shuffle(minutes)
+        points = []
+        for minute in minutes:
+            # Deliberately include exact zero, target, and limit-up prices.
+            price = Decimal(str(rng.choice([opened, 99, 100, 101, 104, 105, 106, 109, 110])))
+            vwap = price + rng.choice([Decimal("-0.1"), Decimal("0"), Decimal("0.1")])
+            points.append((minute, price, vwap))
+            hour, clock_minute = divmod(570 + minute, 60)
+            writer.writerow((
+                index, "600519", "2026-11-25", "2026-11-26", "100.1234", 100 + index,
+                int(index % 5 != 0), 100, opened, f"{hour:02}:{clock_minute:02}", price, vwap,
+            ))
+        histories.append(sorted(points))
+    samples, excluded, _ = _load_samples(ExitBacktestRequest(
+        csv_text=output.getvalue(), experiment=seed, horizon_minutes=horizon,
+    ))
+    assert len(samples) == len(opening_prices) * 4
+    assert excluded == 0
+    grid = list(_parameter_grid(seed))
+    best = _find_best_parameters(samples, grid)
+    expected_totals = []
+    for candidate in grid:
+        total = 0
+        for index, (sample, points) in enumerate(zip(samples, histories)):
+            opened = Decimal(str(opening_prices[index % len(opening_prices)]))
+            for minute, price, vwap in points:
+                _, action = decide_exit(
+                    float(opened - 100), float(price - 100), price < vwap, price >= 110,
+                    index % 5 != 0, minute, candidate,
+                )
+                triggered = action not in {"HOLD", "LOCK_LIMIT_UP"}
+                if triggered:
+                    break
+            pnl = int(calc_trade_fees("100.1234", price, 100 + index).net_pnl * 100)
+            assert _exit_outcome(sample, candidate) == (pnl, triggered)
+            total += pnl
+        expected_totals.append(total)
+    assert best == grid[expected_totals.index(max(expected_totals))]
+
+
+def test_repeated_tuning_reuses_only_the_same_input_and_window(monkeypatch):
+    data = make_csv([(date(2026, 11, 26), [Decimal("9.50")] * 6)])
+    request = ExitBacktestRequest(csv_text=data, experiment=DEFAULT_EXIT_TRACKING, horizon_minutes=5)
+    clock = exit_backtest.monotonic()
+    monkeypatch.setattr(exit_backtest, "monotonic", lambda: clock)
+    prepared, _, replay_id = _load_samples(request)
+    changed_profile = ExitBacktestRequest(
+        replay_id=replay_id, horizon_minutes=5, experiment=ExitTrackingParameters(weak_wait_minutes=7),
+    )
+    assert _load_samples(changed_profile)[0] is prepared
+    for update in ({"horizon_minutes": 6}, {"start_date": date(2026, 11, 26)}):
+        with pytest.raises(exit_backtest.ReplayExpired):
+            _load_samples(changed_profile.model_copy(update=update))
+    clock += exit_backtest.REPLAY_TTL_SECONDS + 1
+    with pytest.raises(exit_backtest.ReplayExpired):
+        _load_samples(changed_profile)
+    assert _load_samples(request)[0] is not prepared
+    assert _load_samples(changed_profile)[2] == replay_id
+
+
+def test_optimizer_preserves_seed_when_every_candidate_ties():
+    data = make_csv([(date(2026, 11, 26), [Decimal("9.50")] * 6)])
+    samples, _, _ = _load_samples(ExitBacktestRequest(
+        csv_text=data, experiment=DEFAULT_EXIT_TRACKING, horizon_minutes=5,
+    ))
+    grid = list(_parameter_grid(DEFAULT_EXIT_TRACKING))
+    assert _find_best_parameters(samples, grid) == DEFAULT_EXIT_TRACKING
 
 
 def test_live_tracking_requires_t_plus_one_opening_window_and_today_quote():
@@ -117,6 +210,15 @@ async def test_profile_persists_and_is_the_backtest_baseline(tmp_path):
             assert response.json()["baseline"]["parameters"] == saved.model_dump()
             assert response.json()["baseline"]["valued_at_end"] == 1
             assert response.json()["experiment"]["triggered"] == 1
+            replay = {**payload, "replay_id": response.json()["replay_id"]}
+            del replay["csv_text"]
+            repeated = await client.post("/api/portfolio/exit-backtest", json=replay)
+            assert repeated.status_code == 200, repeated.text
+            assert repeated.json() == response.json()
+            expired = await client.post("/api/portfolio/exit-backtest", json={**replay, "replay_id": "0" * 64})
+            assert expired.status_code == 410
+            mixed = await client.post("/api/portfolio/exit-backtest", json={**replay, "csv_text": payload["csv_text"]})
+            assert mixed.status_code == 422
             assert (await client.get(url)).json()["parameters"] == saved.model_dump()
     finally:
         await engine.dispose()

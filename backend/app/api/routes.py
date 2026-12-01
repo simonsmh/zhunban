@@ -46,7 +46,7 @@ from app.engine.calculator import (
     to_decimal,
 )
 from app.engine.rules import MarketRiskEvaluation, PositionExitTick, RuleEngine, RuleSignal
-from app.engine.exit_backtest import CSV_COLUMNS, ExitBacktestRequest, run_exit_backtest
+from app.engine.exit_backtest import CSV_COLUMNS, ExitBacktestRequest, ReplayExpired, run_exit_backtest
 from app.engine.position_tracking import DEFAULT_EXIT_TRACKING, ExitTrackingParameters, exit_tracking_blocker, is_exit_tracking_time
 from app.services.adapters import LiveOrderbookSnapshot, normalize_stock_code, search_a_share_symbols
 from app.services.market_data import MARKET_TIMEZONE, MarketDataService, is_current_position_quote
@@ -808,6 +808,8 @@ async def exit_backtest(request: ExitBacktestRequest, db: AsyncSession = Depends
     await db.rollback()
     try:
         return await run_in_threadpool(run_exit_backtest, request, baseline)
+    except ReplayExpired as exc:
+        raise HTTPException(status_code=410, detail=str(exc)) from exc
     except (ValueError, csv.Error) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

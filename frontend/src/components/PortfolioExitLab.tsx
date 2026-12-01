@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { fmtCurrency, fmtNumber, fmtSignedPct, pctColorClass } from "@/lib/format";
 import type { ExitBacktestResult, ExitTrackingParameters, ExitTrackingProfile } from "@/lib/types";
@@ -68,6 +68,7 @@ export function PortfolioExitLab({ onSaved }: { onSaved: () => void }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ExitBacktestResult | null>(null);
+  const replay = useRef<{ windowKey: string; id: string } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -103,6 +104,7 @@ export function PortfolioExitLab({ onSaved }: { onSaved: () => void }) {
   }
 
   async function loadCsv(file: File | undefined) {
+    replay.current = null;
     setCsv(null);
     setError(null);
     setResult(null);
@@ -133,15 +135,24 @@ export function PortfolioExitLab({ onSaved }: { onSaved: () => void }) {
     setError(null);
     setNotice(null);
     setResult(null);
+    const options = {
+      experiment: parameters,
+      horizon_minutes: Number(horizon),
+      start_date: start || null,
+      end_date: end || null,
+      optimize,
+    };
+    const windowKey = JSON.stringify([options.start_date, options.end_date, options.horizon_minutes]);
+    const replayId = replay.current?.windowKey === windowKey ? replay.current.id : null;
     try {
-      setResult(await api.runExitBacktest({
-        csv_text: csv.text,
-        experiment: parameters,
-        horizon_minutes: Number(horizon),
-        start_date: start || null,
-        end_date: end || null,
-        optimize,
-      }));
+      const refreshed = await (replayId
+        ? api.runExitBacktest({ ...options, replay_id: replayId }).catch((failure: unknown) => {
+            if ((failure as { status?: number } | null)?.status !== 410) throw failure;
+            return api.runExitBacktest({ ...options, csv_text: csv.text });
+          })
+        : api.runExitBacktest({ ...options, csv_text: csv.text }));
+      replay.current = { windowKey, id: refreshed.replay_id };
+      setResult(refreshed);
     } catch (failure) {
       setError(errorMessage(failure, "回测失败，请检查 CSV 格式与分钟覆盖范围。"));
     } finally {
