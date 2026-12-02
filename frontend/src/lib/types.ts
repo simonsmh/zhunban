@@ -24,6 +24,7 @@ export interface MarketOverview {
   freshness_tag: string;
   data_source: string;
   data_source_label: string;
+  pools_source?: string | null;
   is_snapshot_delayed: boolean;
   scenario: string;
   indices: IndexQuote[];

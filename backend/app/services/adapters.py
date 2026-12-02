@@ -786,9 +786,37 @@ async def fetch_live_pools_bundle(client: httpx.AsyncClient) -> Optional[dict[st
 
     zb_data, dt_data, prev_zt_data = await asyncio.gather(zb_task, dt_task, prev_zt_task)
 
-    zt_pool = [x for x in (zt_data.get("pool") or []) if "ST" not in str(x.get("n", "")).upper()]
-    zb_pool = [x for x in ((zb_data or {}).get("pool") or []) if "ST" not in str(x.get("n", "")).upper()]
-    dt_pool = [x for x in ((dt_data or {}).get("pool") or []) if "ST" not in str(x.get("n", "")).upper()]
+    # Yesterday ZT stocks -> batch fetch the active day's pct_change via Tencent.
+    prev_codes = [
+        normalize_stock_code(str(row.get("c", "")))
+        for row in ((prev_zt_data or {}).get("pool") or [])
+        if "ST" not in str(row.get("n", "")).upper()
+    ][:60]
+    prev_quotes = await fetch_tencent_orderbooks_batch(client, prev_codes) if prev_codes else {}
+    changes = [
+        quote.pct_change for quote in prev_quotes.values()
+        if quote.quote_at is not None and quote.quote_at.date() == active_date
+    ]
+    return summarize_limit_pools(
+        active_date, zt_data.get("pool") or [],
+        (zb_data.get("pool") or []) if zb_data is not None else None,
+        (dt_data.get("pool") or []) if dt_data is not None else None,
+        changes, source="eastmoney_pools",
+    )
+
+
+def summarize_limit_pools(
+    active_date: date,
+    zt_rows: list[dict[str, Any]],
+    zb_rows: list[dict[str, Any]] | None,
+    dt_rows: list[dict[str, Any]] | None,
+    yesterday_changes: list[float],
+    *,
+    source: str,
+) -> dict[str, Any]:
+    zt_pool = [row for row in zt_rows if "ST" not in str(row.get("n", "")).upper()]
+    zb_pool = [row for row in zb_rows or [] if "ST" not in str(row.get("n", "")).upper()]
+    dt_pool = [row for row in dt_rows or [] if "ST" not in str(row.get("n", "")).upper()]
 
     # Non-one-word ZT for seal_rate / broken_rate (PRD 3.1 & 10.1)
     non_one_word_zt = [
@@ -799,11 +827,11 @@ async def fetch_live_pools_bundle(client: httpx.AsyncClient) -> Optional[dict[st
     lu_count_total = len(zt_pool)
     lu_for_rate = len(non_one_word_zt)
     zb_count = len(zb_pool)
-    dt_count = len(dt_pool) if dt_data is not None else None
+    dt_count = len(dt_pool) if dt_rows is not None else None
 
     seal_rate: Optional[float] = None
     broken_rate: Optional[float] = None
-    if zb_data is not None and (lu_for_rate + zb_count) > 0:
+    if zb_rows is not None and (lu_for_rate + zb_count) > 0:
         seal_rate = round((lu_for_rate / (lu_for_rate + zb_count)) * 100.0, 1)
         broken_rate = round(100.0 - seal_rate, 1)
 
@@ -818,7 +846,7 @@ async def fetch_live_pools_bundle(client: httpx.AsyncClient) -> Optional[dict[st
         code = normalize_stock_code(str(item.get("c", "")))
         name = str(item.get("n", ""))
         lbc = max(1, _safe_int(item.get("lbc")))
-        hybk = str(item.get("hybk") or "综合")
+        hybk = str(item.get("hybk") or ("综合" if source == "eastmoney_pools" else ""))
         zdp = _safe_float(item.get("zdp")) or 10.0
 
         pool_by_code[code] = item
@@ -827,7 +855,8 @@ async def fetch_live_pools_bundle(client: httpx.AsyncClient) -> Optional[dict[st
         if lbc >= 2:
             streak_2plus += 1
             streak_map.setdefault(lbc, []).append({"code": code, "name": name, "sector": hybk})
-        sector_map.setdefault(hybk, []).append(zdp)
+        if hybk:
+            sector_map.setdefault(hybk, []).append(zdp)
 
     for item in zb_pool:
         code = normalize_stock_code(str(item.get("c", "")))
@@ -857,29 +886,19 @@ async def fetch_live_pools_bundle(client: httpx.AsyncClient) -> Optional[dict[st
     # Intraday big loss from ZB pool (touched limit-up then dropped <= -3%)
     intraday_big_loss = sum(1 for x in zb_pool if (_safe_float(x.get("zdp")) or 0.0) <= -3.0)
 
-    # Yesterday ZT stocks -> batch fetch today's pct_change via Tencent
-    prev_codes = [
-        normalize_stock_code(str(x.get("c", "")))
-        for x in ((prev_zt_data or {}).get("pool") or [])
-        if "ST" not in str(x.get("n", "")).upper()
-    ][:60]
-
-    yesterday_lu_avg_pct: Optional[float] = None
-    yesterday_lu_big_loss_ratio: Optional[float] = None
+    yesterday_lu_avg_pct = None
+    yesterday_lu_big_loss_ratio = None
     yesterday_big_loss_count = 0
-
-    if prev_codes:
-        prev_quotes = await fetch_tencent_orderbooks_batch(client, prev_codes)
-        if prev_quotes:
-            pcts = [q.pct_change for q in prev_quotes.values()]
-            yesterday_lu_avg_pct = round(sum(pcts) / len(pcts), 2)
-            yesterday_big_loss_count = sum(1 for p in pcts if p <= -5.0)
-            yesterday_lu_big_loss_ratio = round((yesterday_big_loss_count / len(pcts)) * 100.0, 1)
+    if yesterday_changes:
+        yesterday_lu_avg_pct = round(sum(yesterday_changes) / len(yesterday_changes), 2)
+        yesterday_big_loss_count = sum(pct <= -5.0 for pct in yesterday_changes)
+        yesterday_lu_big_loss_ratio = round(yesterday_big_loss_count / len(yesterday_changes) * 100, 1)
 
     return {
         "trade_date": active_date.isoformat(),
+        "source": source,
         "limit_up_count": lu_count_total,
-        "broken_board_count": zb_count if zb_data is not None else None,
+        "broken_board_count": zb_count if zb_rows is not None else None,
         "limit_down_count": dt_count,
         "seal_rate": seal_rate,
         "broken_rate": broken_rate,

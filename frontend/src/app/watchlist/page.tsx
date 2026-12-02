@@ -104,7 +104,7 @@ export default function WatchlistPage() {
   useEffect(() => {
     const start = setTimeout(loadCandidates, 0);
     return () => clearTimeout(start);
-  }, [loadCandidates, data?.trade_date, overview?.trade_date, overview?.scenario, overview?.data_source]);
+  }, [loadCandidates, data?.trade_date, overview?.trade_date, overview?.scenario, overview?.data_source, overview?.pools_source]);
 
   useEffect(() => {
     const resume = setTimeout(() => setCandidateBatchId(readCandidateBatchId()), 0);

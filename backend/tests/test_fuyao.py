@@ -13,6 +13,159 @@ from app.services import fuyao, market_data
 
 
 @pytest.mark.asyncio
+async def test_market_pools_fetch_all_pages_and_keep_the_risk_filters(monkeypatch):
+    monkeypatch.setattr(fuyao, "get_settings", lambda: Settings(hithink_finance_api_key="test-key"))
+    now = datetime(2026, 12, 2, 10, tzinfo=fuyao.SHANGHAI)
+    market = fuyao.FuyaoMarketData()
+    up_calls = []
+
+    def stock(code, name, **fields):
+        return {"thscode": code, "name": name, **fields}
+
+    one_word = stock("000001.SZ", "一字板", limit_up_time="09:25", open_times=0, continue_day_cnt=1)
+    sealed = stock(
+        "600519.SH", "正常封板", limit_up_time="09:31", open_times=0, continue_day_cnt=3,
+        seal_money=100000, price_change_ratio_pct=10.03,
+    )
+    st_rows = [
+        stock(f"{601000 + i}.SH", "*ST 测试", is_st=True)
+        for i in range(199)
+    ]
+
+    def page(stamp, page_number, rows, total=None):
+        return {
+            "timestamp": int(stamp.timestamp() * 1000),
+            "pagination": {"total": len(rows) if total is None else total, "page": page_number, "size": 200},
+            "item": rows,
+        }
+
+    def handler(request):
+        assert request.headers["X-api-key"] == "test-key"
+        params = request.url.params
+        path = request.url.path
+        if path.endswith("/trading-days"):
+            data = {"item": [{"date": day} for day in ("20261130", "20261201", "20261202")]}
+        elif path.endswith("/limit-up-pool"):
+            day = datetime.fromtimestamp(int(params["date_ms"]) / 1000, fuyao.SHANGHAI).date().isoformat()
+            assert params["sort_field"] == "limit_up_time"
+            page_number = int(params["page"])
+            up_calls.append((day, page_number))
+            if day == "2026-12-01":
+                data = page(now.replace(day=1), 1, [sealed])
+            else:
+                rows = [one_word, *st_rows] if page_number == 1 else [sealed]
+                data = page(now, page_number, rows, total=201)
+        elif path.endswith("/limit-break-pool"):
+            data = page(now, 1, [stock(
+                "600016.SH", "炸板", first_seal_time="09:40", open_times=2, price_change_ratio_pct=-3.5,
+            )])
+        elif path.endswith("/limit-down-pool"):
+            data = page(now, 1, [stock("600030.SH", "*ST 跌停")])
+        elif path.endswith("/ths-index-list-by-stock"):
+            assert params["type"] == "industry"
+            data = {"item": [{"thscode": "600519.SH", "index_list": [{"type": "industry", "name": "白酒"}]}]}
+        else:
+            assert path == "/api/a-share/prices/snapshot"
+            assert params["thscodes"] == "600519.SH"
+            data = {
+                "timestamp": int(now.timestamp() * 1000),
+                "item": [{"thscode": "600519.SH", "price_change_ratio_pct": -5.3}],
+            }
+        return httpx.Response(200, json={"code": 0, "data": data})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        bundle = await market.limit_pools(client, now)
+    assert bundle["source"] == "fuyao_pools"
+    assert bundle["trade_date"] == "2026-12-02"
+    assert bundle["limit_up_count"] == 2
+    assert bundle["limit_down_count"] == 0
+    assert bundle["broken_board_count"] == 1
+    assert bundle["broken_rate"] == 50.0
+    assert bundle["yesterday_lu_big_loss_ratio"] == 100.0
+    assert bundle["big_loss_count"] == 2
+    assert bundle["ladder"] == [{"streak": 3, "stocks": [{"code": "600519", "name": "正常封板", "sector": "白酒"}]}]
+    assert sorted(up_calls) == [("2026-12-01", 1), ("2026-12-02", 1), ("2026-12-02", 2)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", ["stale", "truncated", "zero"])
+async def test_fresh_zero_pool_is_distinct_from_stale_or_incomplete_responses(monkeypatch, invalid):
+    monkeypatch.setattr(fuyao, "get_settings", lambda: Settings(hithink_finance_api_key="test-key"))
+    now = datetime(2026, 12, 2, 9, 26, tzinfo=fuyao.SHANGHAI)
+    stamp = now.replace(day=1) if invalid == "stale" else now
+
+    def handler(request):
+        return httpx.Response(200, json={"code": 0, "data": {
+            "timestamp": int(stamp.timestamp() * 1000),
+            "pagination": {"total": int(invalid == "truncated"), "page": 1, "size": 200},
+            "item": [],
+        }})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await fuyao.FuyaoMarketData()._limit_pool(client, "down", now.date(), now)
+    assert result == ([] if invalid == "zero" else None)
+
+
+@pytest.mark.asyncio
+async def test_fuyao_index_uses_both_exchanges_for_turnover(monkeypatch):
+    monkeypatch.setattr(fuyao, "get_settings", lambda: Settings(hithink_finance_api_key="test-key"))
+
+    def handler(request):
+        assert request.url.path == "/api/a-share-index/prices/snapshot"
+        amounts = {"000001.SH": 1.5e12, "399001.SZ": 1.2e12, "399006.SZ": 0.8e12}
+        return httpx.Response(200, json={"code": 0, "data": {"item": [
+            {"thscode": code, "last_price": 1000, "turnover": value} for code, value in amounts.items()
+        ]}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await fuyao.FuyaoMarketData().index_snapshot(client)
+    assert result["turnover_trillion"] == 2.7
+    assert result["source"] == "fuyao_index"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fallback_date", [None, "2026-12-02", "2026-12-01"])
+async def test_market_prefers_fuyao_and_rejects_previous_day_for_live_risk(monkeypatch, fallback_date):
+    now = datetime(2026, 12, 2, 9, 26, tzinfo=fuyao.SHANGHAI)
+
+    class MarketClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    monkeypatch.setattr(fuyao, "get_settings", lambda: Settings(hithink_finance_api_key="test-key"))
+    monkeypatch.setattr(market_data, "datetime", MarketClock)
+    market = market_data.MarketDataService(RuleEngine())
+    base = {
+        "source": "fuyao_pools", "trade_date": "2026-12-02",
+        "limit_up_count": 10, "limit_down_count": 1, "seal_rate": 90.0, "broken_rate": 10.0,
+    }
+    fallback = AsyncMock(return_value={**base, "trade_date": fallback_date, "source": "eastmoney_pools"})
+    preferred = AsyncMock(return_value=base if fallback_date is None else None)
+    index = AsyncMock(return_value={"indices": [], "source": "fuyao_index"})
+    monkeypatch.setattr(market._fuyao, "limit_pools", preferred)
+    monkeypatch.setattr(market._fuyao, "index_snapshot", index)
+    monkeypatch.setattr(market_data, "fetch_live_pools_bundle", fallback)
+    monkeypatch.setattr(market_data, "fetch_eastmoney_indices_and_breadth", AsyncMock())
+    monkeypatch.setattr(market_data, "fetch_market_breadth_xuangubao", AsyncMock(return_value={"up_count": 90, "down_count": 10}))
+    monkeypatch.setattr(market_data, "fetch_intraday_minute_bars", AsyncMock(return_value=None))
+
+    snap = await market.refresh_market_snapshot()
+    assert snap.data_source == "fuyao_index"
+    if fallback_date is None:
+        assert snap.pools_source == "fuyao_pools"
+        assert snap.data_source_label == "实盘·扶摇指数+扶摇涨跌停池"
+        await market.refresh_market_snapshot()
+        preferred.assert_awaited_once()
+        fallback.assert_not_awaited()
+    else:
+        assert snap.pools_source == "eastmoney_pools"
+        fallback.assert_awaited_once()
+    assert snap.risk["risk_data_anomaly"] is (fallback_date == "2026-12-01")
+    assert snap.freshness_tag == ("非今日快照" if fallback_date == "2026-12-01" else "盘中实时")
+
+
+@pytest.mark.asyncio
 async def test_trading_calendar_uses_the_existing_fuyao_key(monkeypatch):
     monkeypatch.setattr(fuyao, "get_settings", lambda: Settings(hithink_finance_api_key="test-key"))
 

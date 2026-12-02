@@ -21,7 +21,9 @@ from app.engine.rules import PositionExitTick
 from app.engine.position_tracking import exit_tracking_blocker, is_exit_tracking_time
 from app.services.adapters import normalize_stock_code
 from app.services.chart_cache import SharedChartCache
-from app.services.market_data import MARKET_TIMEZONE, OFFHOURS_REFRESH_SECONDS, is_current_position_quote, poll_mode_for
+from app.services.market_data import (
+    MARKET_TIMEZONE, OFFHOURS_REFRESH_SECONDS, evaluate_snapshot_risk, is_current_position_quote, poll_mode_for,
+)
 from app.services.news_service import sync_live_news_and_announcements
 from app.services.push_service import push_service
 from app.services.seed_data import seed_demo_data_if_empty
@@ -55,12 +57,7 @@ async def _scheduled_market_tick() -> None:
             and poll_mode_for(now) == "fast"
             and snap.trade_date == now.date().isoformat()
         ):
-            risk = rule_engine.evaluate_market_p0(
-                broken_rate=snap.broken_rate,
-                limit_down_count=snap.limit_down_count,
-                yesterday_lu_big_loss_ratio=snap.yesterday_lu_big_loss_ratio,
-                emotion_temp=snap.emotion_temp,
-            )
+            risk = evaluate_snapshot_risk(rule_engine, snap, now)
             p0_sig = rule_engine.check_p0_transition_signal(
                 risk=risk,
                 source_label=snap.data_source_label,
@@ -117,12 +114,7 @@ async def _scheduled_orderbook_tick() -> None:
             return
 
         snap = market_service.latest_snapshot
-        risk = rule_engine.evaluate_market_p0(
-            broken_rate=snap.broken_rate,
-            limit_down_count=snap.limit_down_count,
-            yesterday_lu_big_loss_ratio=snap.yesterday_lu_big_loss_ratio,
-            emotion_temp=snap.emotion_temp,
-        )
+        risk = evaluate_snapshot_risk(rule_engine, snap, now)
 
         # Evaluate P2 / P3 on active watchlist
         for idx, p in enumerate(plans):

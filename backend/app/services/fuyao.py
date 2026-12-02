@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 import logging
 import math
+import re
+from time import monotonic
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -12,11 +15,15 @@ from cachetools import TTLCache
 import httpx
 
 from app.config import get_settings
-from app.services.adapters import _enrich_kline_indicators
+from app.services.adapters import _enrich_kline_indicators, summarize_limit_pools
 
 logger = logging.getLogger(__name__)
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 FUYAO_URL = "https://fuyao.aicubes.cn"
+LIMIT_POOLS = "/api/a-share/special-data"
+AUCTION_END = time(9, 25)
+POOL_PAGE_SIZE = 200
+STOCK_SYMBOL = re.compile(r"([0-9]{6})\.(?:SH|SZ|BJ)")
 MARKET_INDICES = {
     "000001.SH": ("000001", "上证指数"),
     "399001.SZ": ("399001", "深证成指"),
@@ -56,11 +63,62 @@ def _items(data: dict[str, Any]) -> list[dict[str, Any]]:
     return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
 
+def _pool_stock(row: dict[str, Any]) -> tuple[str, str] | None:
+    symbol, name = row.get("thscode"), row.get("name")
+    if not isinstance(symbol, str) or not STOCK_SYMBOL.fullmatch(symbol):
+        return None
+    return (symbol, name) if isinstance(name, str) and name.strip() else None
+
+
+def _pool_clock(value: Any) -> int | None:
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{2}:[0-9]{2}", value):
+        return None
+    try:
+        clock = time.fromisoformat(value)
+    except ValueError:
+        return None
+    return clock.hour * 10000 + clock.minute * 100
+
+
+def _pool_rows(rows: list[dict[str, Any]], kind: str) -> list[dict[str, Any]] | None:
+    result = []
+    for row in rows:
+        stock = _pool_stock(row)
+        if stock is None:
+            return None
+        symbol, name = stock
+        if row.get("is_st") is True or "ST" in name.upper():
+            continue
+        normalized = {"c": symbol[:6], "n": name, "symbol": symbol, "zdp": _number(row.get("price_change_ratio_pct"))}
+        if kind == "up":
+            at = _pool_clock(row.get("limit_up_time"))
+            opens = row.get("open_times")
+            boards = row.get("continue_day_cnt")
+            if (
+                at is None or at < 92500 or type(boards) is not int or boards < 0
+                or (opens is not None and (type(opens) is not int or opens < 0))
+                or (at == 92500 and opens is None)
+            ):
+                return None
+            normalized.update(lbc=boards, zbc=opens, fund=_number(row.get("seal_money")))
+            # With no reopening, the reported seal minute is both the first and the last.
+            if type(opens) is int and opens == 0:
+                normalized.update(fbt=at, lbt=at)
+        elif kind == "break":
+            normalized.update(zbc=row.get("open_times"), fbt=_pool_clock(row.get("first_seal_time")))
+        result.append(normalized)
+    return result
+
+
 class FuyaoMarketData:
     def __init__(self) -> None:
         self._symbols: TTLCache[tuple[str, bool], tuple[str, str]] = TTLCache(
             maxsize=512, ttl=24 * 60 * 60
         )
+        self._sessions: TTLCache[date, list[date]] = TTLCache(maxsize=2, ttl=3600)
+        self._closing_pools: TTLCache[date, list[dict[str, Any]]] = TTLCache(maxsize=3, ttl=3600)
+        self._industries: TTLCache[str, str] = TTLCache(maxsize=1024, ttl=86400)
+        self._retry_after = 0.0
 
     @property
     def enabled(self) -> bool:
@@ -70,7 +128,7 @@ class FuyaoMarketData:
         self, client: httpx.AsyncClient, path: str, params: dict[str, Any]
     ) -> dict[str, Any]:
         key = get_settings().hithink_finance_api_key.get_secret_value().strip()
-        if not key:
+        if not key or monotonic() < self._retry_after:
             return {}
         try:
             response = await client.get(
@@ -80,6 +138,9 @@ class FuyaoMarketData:
                 follow_redirects=False,
                 timeout=3.0,
             )
+            if response.status_code == 429:
+                self._retry_after = monotonic() + 30
+                return {}
             envelope = response.json()
         except (httpx.HTTPError, ValueError) as exc:
             logger.debug("Fuyao %s failed: %s", path, type(exc).__name__)
@@ -87,6 +148,8 @@ class FuyaoMarketData:
         if isinstance(envelope, dict):
             code = envelope.get("code")
             data = envelope.get("data")
+            if code == 4001:
+                self._retry_after = monotonic() + 30
             if response.status_code == 200 and code == 0 and isinstance(data, dict):
                 return data
             logger.debug(
@@ -193,9 +256,136 @@ class FuyaoMarketData:
                 "change": _number(row.get("price_change")),
                 "pct_change": _number(row.get("price_change_ratio_pct")),
             })
-        if not any(index["price"] is not None for index in indices):
+        if not all(index["price"] is not None and index["price"] > 0 for index in indices):
             return None
-        return {"indices": indices, "source": "fuyao_index"}
+        amounts = [_number(by_symbol.get(code, {}).get("turnover")) for code in ("000001.SH", "399001.SZ")]
+        turnover = None
+        if all(amount is not None and amount >= 0 for amount in amounts):
+            turnover = round(sum(amounts) / 1e12, 2)
+        return {"indices": indices, "turnover_trillion": turnover, "source": "fuyao_index"}
+
+    async def _limit_pool(
+        self, client: httpx.AsyncClient, kind: str, day: date, now: datetime,
+    ) -> list[dict[str, Any]] | None:
+        params = {"date_ms": int(datetime.combine(day, time.min, SHANGHAI).timestamp() * 1000), "size": POOL_PAGE_SIZE}
+        if kind == "up":
+            params.update(sort_field="limit_up_time", sort_dir="asc")
+        entries = []
+        identifiers = set()
+        page, total = 1, None
+        while True:
+            data = await self._get(client, f"{LIMIT_POOLS}/limit-{kind}-pool", {**params, "page": page})
+            stamp = _shanghai_datetime(data.get("timestamp"))
+            # Historical responses may be produced today. An intraday request must have today's upstream data.
+            if stamp is None or not day <= stamp.date() <= now.date() or stamp > now + timedelta(seconds=5):
+                return None
+            if day == now.date() and stamp.time() < AUCTION_END:
+                return None
+            if data.get("trade_date") not in (None, day.isoformat()):
+                return None
+            paging = data.get("pagination")
+            if not isinstance(paging, dict) or paging.get("page") != page:
+                return None
+            count = paging.get("total")
+            size = paging.get("size")
+            if type(count) is not int or not 0 <= count <= 10000 or type(size) is not int or not 1 <= size <= POOL_PAGE_SIZE:
+                return None
+            if total is not None and count != total:
+                return None
+            total = count
+            raw = data.get("item")
+            if not isinstance(raw, list) or len(raw) != min(size, total - len(entries)):
+                return None
+            for row in raw:
+                stock = _pool_stock(row) if isinstance(row, dict) else None
+                if stock is None or stock[0] in identifiers:
+                    return None
+                identifiers.add(stock[0])
+                entries.append(row)
+            if len(entries) == total:
+                return _pool_rows(entries, kind)
+            page += 1
+
+    async def _previous_limit_up(
+        self, client: httpx.AsyncClient, day: date, now: datetime,
+    ) -> list[dict[str, Any]]:
+        rows = self._closing_pools.get(day)
+        if rows is None:
+            rows = await self._limit_pool(client, "up", day, now)
+            if rows is not None:
+                self._closing_pools[day] = rows
+        return rows or []
+
+    async def _prior_winner_changes(
+        self, client: httpx.AsyncClient, symbols: list[str], day: date, now: datetime,
+    ) -> list[float]:
+        if not symbols or day != now.date():
+            return []
+        data = await self._get(client, "/api/a-share/prices/snapshot", {"thscodes": ",".join(symbols)})
+        stamp = _shanghai_datetime(data.get("timestamp"))
+        if stamp is None or stamp.date() != day or not AUCTION_END <= stamp.time() <= now.time():
+            return []
+        requested = set(symbols)
+        changes = {
+            row["thscode"]: pct for row in _items(data)
+            if row.get("thscode") in requested and (pct := _number(row.get("price_change_ratio_pct"))) is not None
+        }
+        return list(changes.values()) if changes.keys() == requested else []
+
+    async def _update_industries(self, client: httpx.AsyncClient, rows: list[dict[str, Any]]) -> None:
+        missing = [row["symbol"] for row in rows if row["symbol"] not in self._industries]
+        for offset in range(0, len(missing), 100):
+            batch = missing[offset:offset + 100]
+            data = await self._get(client, "/api/a-share-index/constituents/ths-index-list-by-stock", {
+                "thscode": ",".join(batch), "type": "industry",
+            })
+            for item in _items(data):
+                symbol, industries = item.get("thscode"), item.get("index_list")
+                if symbol not in batch or not isinstance(industries, list):
+                    continue
+                names = {
+                    group["name"] for group in industries
+                    if isinstance(group, dict) and group.get("type") == "industry"
+                    and isinstance(group.get("name"), str) and group["name"]
+                }
+                self._industries[symbol] = names.pop() if len(names) == 1 else ""
+        for row in rows:
+            row["hybk"] = self._industries.get(row["symbol"], "")
+
+    async def limit_pools(self, client: httpx.AsyncClient, now: datetime) -> dict[str, Any] | None:
+        if not self.enabled:
+            return None
+        today = now.date()
+        days = self._sessions.get(today)
+        if days is None:
+            days = sorted(await self.trading_days(client, today - timedelta(days=14), today))
+            if days:
+                self._sessions[today] = days
+        eligible = [day for day in days if day < today or now.time() >= AUCTION_END]
+        if not eligible:
+            return None
+        day = eligible[-1]
+        zt, zb, dt = await asyncio.gather(
+            self._limit_pool(client, "up", day, now),
+            self._limit_pool(client, "break", day, now),
+            self._limit_pool(client, "down", day, now),
+        )
+        if zt is None:
+            return None
+        if zb is not None and {row["symbol"] for row in zt}.intersection(row["symbol"] for row in zb):
+            # A stock can change pools while the two snapshots are being fetched.
+            zb = None
+        if zb is None or dt is None:
+            return summarize_limit_pools(day, zt, zb, dt, [], source="fuyao_pools")
+
+        async def prior_changes() -> list[float]:
+            if len(eligible) < 2 or day != today:
+                return []
+            prior = await self._previous_limit_up(client, eligible[-2], now)
+            return await self._prior_winner_changes(client, [row["symbol"] for row in prior[:60]], day, now)
+
+        changes, _ = await asyncio.gather(prior_changes(), self._update_industries(client, zt))
+        return summarize_limit_pools(day, zt, zb, dt, changes, source="fuyao_pools")
 
     async def auction_quotes(
         self, client: httpx.AsyncClient, codes: list[str]

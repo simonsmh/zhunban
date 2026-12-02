@@ -51,7 +51,7 @@ from app.engine.exit_backtest import (
 from app.engine.position_tracking import DEFAULT_EXIT_TRACKING, ExitTrackingParameters, exit_tracking_blocker, is_exit_tracking_time
 from app.engine.rules import MarketRiskEvaluation, PositionExitTick, RuleEngine, RuleSignal
 from app.services.adapters import LiveOrderbookSnapshot, normalize_stock_code, search_a_share_symbols
-from app.services.market_data import MARKET_TIMEZONE, MarketDataService, is_current_position_quote
+from app.services.market_data import MARKET_TIMEZONE, MarketDataService, evaluate_snapshot_risk, is_current_position_quote
 from app.services.news_service import sync_live_news_and_announcements
 from app.services.portfolio_backtest import PositionMarketUnavailable, prepare_position_backtest
 from app.services.push_service import push_service
@@ -99,13 +99,7 @@ async def _get_used_position_pct(db: AsyncSession) -> float:
 
 
 def _current_risk_eval() -> MarketRiskEvaluation:
-    snap = market_service.latest_snapshot
-    return rule_engine.evaluate_market_p0(
-        broken_rate=snap.broken_rate,
-        limit_down_count=snap.limit_down_count,
-        yesterday_lu_big_loss_ratio=snap.yesterday_lu_big_loss_ratio,
-        emotion_temp=snap.emotion_temp,
-    )
+    return evaluate_snapshot_risk(rule_engine, market_service.latest_snapshot, datetime.now(MARKET_TIMEZONE))
 
 
 @router.get("/api/health")
@@ -163,7 +157,6 @@ async def get_market_overview(response: Response, db: AsyncSession = Depends(get
 
 _QUOTE_CODE = re.compile(r"(?:SH|SZ|BJ|[01]\.)?([0-9]{6})(?:\.(?:SH|SZ|BJ))?", re.IGNORECASE)
 _MAIN_BOARD_CODE = re.compile(r"(?:00[0-3]|60[0135])[0-9]{3}")
-_CANDIDATE_SOURCE = "东方财富涨停池"
 
 
 def _parse_quote_code(code: str) -> str:
@@ -397,16 +390,16 @@ async def _save_watchlist_plan(db: AsyncSession, new_plan: WatchlistPlan) -> tup
     return stored[0]
 
 
-def _watchlist_candidates(today: date) -> tuple[date | None, dict[str, dict[str, Any]]]:
+def _watchlist_candidates(today: date) -> tuple[date | None, dict[str, dict[str, Any]], str]:
     snap = market_service.latest_snapshot
     if market_service.scenario != "live_feed" or snap.scenario != "live_feed" or not snap.ladder:
-        return None, {}
+        return None, {}, ""
     try:
         source_date = date.fromisoformat(snap.trade_date)
     except ValueError:
-        return None, {}
+        return None, {}, ""
     if source_date > today:
-        return None, {}
+        return None, {}, ""
 
     candidates = {}
     for tier in snap.ladder:
@@ -421,20 +414,21 @@ def _watchlist_candidates(today: date) -> tuple[date | None, dict[str, dict[str,
                     "sector": stock.get("sector") or "行业未分类",
                     "streak": tier["streak"],
                 })
-    return source_date, candidates
+    source = "扶摇涨停池" if snap.pools_source == "fuyao_pools" else "东方财富涨停池"
+    return source_date, candidates, source
 
 
 @router.get("/api/watchlist/candidates")
 async def list_watchlist_candidates(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     today = datetime.now(MARKET_TIMEZONE).date()
-    source_date, candidates = _watchlist_candidates(today)
+    source_date, candidates, source = _watchlist_candidates(today)
     updated_at = market_service.latest_snapshot.updated_at if source_date else ""
     plans = _watchlist_by_code(await _day_watchlist(db, today)) if candidates else {}
     return {
         "items": [dict(item, in_watchlist=code in plans) for code, item in candidates.items()],
         "trade_date": source_date.isoformat() if source_date else "",
         "updated_at": updated_at,
-        "source": _CANDIDATE_SOURCE if source_date else "",
+        "source": source,
     }
 
 
@@ -461,7 +455,7 @@ async def _prepare_candidate_plans(
     results = {code: _candidate_result(code, existing[code], True) for code in codes if code in existing}
     await db.rollback()
 
-    source_date, candidates = _watchlist_candidates(today)
+    source_date, candidates, source = _watchlist_candidates(today)
     pending = []
     for code in codes:
         if code in results:
@@ -505,7 +499,7 @@ async def _prepare_candidate_plans(
             float_cap_yi=round(book.reported_float_cap_yi, 2),
             trigger_mode="MODE_B_SEAL",
             reason_tag=f"{candidate['streak']} 连板 · 行情日期 {source_date.isoformat()}",
-            reason_source=_CANDIDATE_SOURCE,
+            reason_source=source,
             auction_status="PENDING",
             auction_note="由实盘连板候选加入，等待当日竞价核对",
             is_active=True,

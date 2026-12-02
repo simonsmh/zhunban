@@ -21,7 +21,7 @@ from app.engine.calculator import (
     calc_limit_up_price,
     to_decimal,
 )
-from app.engine.rules import RuleEngine, StockOrderbookTick
+from app.engine.rules import MarketRiskEvaluation, RuleEngine, StockOrderbookTick
 from app.engine.position_tracking import EXIT_START
 from app.services.adapters import (
     LiveOrderbookSnapshot,
@@ -41,7 +41,7 @@ from app.services.adapters import (
     normalize_stock_code,
 )
 from app.services.chart_cache import SharedChartCache
-from app.services.fuyao import AuctionQuote, FuyaoMarketData
+from app.services.fuyao import AUCTION_END, AuctionQuote, FuyaoMarketData
 
 logger = logging.getLogger(__name__)
 MARKET_TIMEZONE = ZoneInfo("Asia/Shanghai")
@@ -111,6 +111,7 @@ class MarketOverviewSnapshot:
     data_source_label: str
     is_snapshot_delayed: bool
     scenario: str
+    pools_source: str | None = None
 
     # 1. 顶部指数区
     indices: list[IndexQuote] = field(default_factory=list)
@@ -148,6 +149,27 @@ class MarketOverviewSnapshot:
     intraday_prev_close: float | None = None
 
 
+def evaluate_snapshot_risk(
+    rule_engine: RuleEngine, snapshot: MarketOverviewSnapshot, now: datetime,
+) -> MarketRiskEvaluation:
+    if snapshot.scenario == "live_feed" and snapshot.trade_date != now.date().isoformat():
+        return rule_engine.evaluate_market_p0(None, None, None, None)
+    return rule_engine.evaluate_market_p0(
+        snapshot.broken_rate, snapshot.limit_down_count,
+        snapshot.yesterday_lu_big_loss_ratio, snapshot.emotion_temp,
+    )
+
+
+def _can_cache_pools(pools: dict[str, Any] | None, now: datetime) -> bool:
+    if pools is None or not _is_complete_pools_bundle(pools):
+        return False
+    trade_date = pools.get("trade_date")
+    today = now.date().isoformat()
+    return isinstance(trade_date, str) and (
+        trade_date < today if now.time() < AUCTION_END else trade_date == today
+    )
+
+
 class MarketDataService:
     """
     单飞行情与真实五档盘口采集服务（Tech Design 4.2）：
@@ -183,6 +205,7 @@ class MarketDataService:
         # 收盘后涨停池不再变化：进程内缓存当日收盘池子，不再每 5 秒重拉 4 次
         self._pools_cache: dict[str, Any] | None = None
         self._pools_cache_date: date | None = None
+        self._fuyao_pools_cache: TTLCache[tuple[date, bool], dict[str, Any]] = TTLCache(maxsize=2, ttl=30)
         self.last_snapshot_at: datetime | None = None
         self._kline_cache: TTLCache[str, dict[str, Any]] = TTLCache(maxsize=128, ttl=120)
         self._intraday_cache: TTLCache[str, dict[str, Any]] = TTLCache(maxsize=128, ttl=20)
@@ -193,8 +216,8 @@ class MarketDataService:
         self.latest_snapshot.data_source_label = "正在获取首份实盘行情"
 
     def _get_freshness_tag(self, snap_date_str: Optional[str] = None) -> str:
-        now = datetime.now()
-        today_str = date.today().isoformat()
+        now = datetime.now(MARKET_TIMEZONE)
+        today_str = now.date().isoformat()
         if snap_date_str and snap_date_str != today_str:
             return "非今日快照"
         if now.weekday() >= 5:
@@ -237,8 +260,9 @@ class MarketDataService:
         return points
 
     def _build_scenario_snapshot(self, scenario: str) -> MarketOverviewSnapshot:
-        now_str = datetime.now(MARKET_TIMEZONE).strftime("%H:%M:%S")
-        today_str = date.today().isoformat()
+        now = datetime.now(MARKET_TIMEZONE)
+        now_str = now.strftime("%H:%M:%S")
+        today_str = now.date().isoformat()
         jitter = (self._tick_counter % 5 - 2) * 0.04
 
         if scenario == "data_missing":
@@ -467,13 +491,13 @@ class MarketDataService:
     async def _fetch_indices_and_breadth(
         self, client: httpx.AsyncClient, shared: SharedChartCache | None
     ) -> tuple[dict[str, Any] | None, dict[str, int] | None]:
-        # 1. Indices & turnover (EastMoney -> Tencent -> Fuyao index quotes).
-        # 多实例共享：先读 Redis（5 秒 TTL），命中则不打源站。
+        cache_key = f"{INDICES_CACHE_KEY}:fuyao" if self._fuyao.enabled else INDICES_CACHE_KEY
         idx_payload: Optional[dict[str, Any]] = None
         if shared is not None:
-            idx_payload = await shared.get_json(INDICES_CACHE_KEY)
+            idx_payload = await shared.get_json(cache_key)
         if idx_payload is None:
-            if self.em_breaker.allow_request():
+            idx_payload = await self._fuyao.index_snapshot(client)
+            if idx_payload is None and self.em_breaker.allow_request():
                 idx_payload = await fetch_eastmoney_indices_and_breadth(client)
                 if idx_payload:
                     self.em_breaker.record_success()
@@ -483,16 +507,37 @@ class MarketDataService:
             if idx_payload is None:
                 idx_payload = await fetch_tencent_indices_and_turnover(client)
 
-            if idx_payload is None:
-                idx_payload = await self._fuyao.index_snapshot(client)
-
             if idx_payload is not None and shared is not None:
-                await shared.set_json(INDICES_CACHE_KEY, idx_payload, 5)
+                await shared.set_json(cache_key, idx_payload, 5)
 
         breadth = None
         if idx_payload is None or idx_payload.get("up_count") is None or idx_payload.get("down_count") is None:
             breadth = await fetch_market_breadth_xuangubao(client)
+            if breadth is None and (idx_payload or {}).get("source") == "fuyao_index" and self.em_breaker.allow_request():
+                breadth = await fetch_eastmoney_indices_and_breadth(client)
+                if breadth:
+                    self.em_breaker.record_success()
+                else:
+                    self.em_breaker.record_failure()
         return idx_payload, breadth
+
+    async def _fetch_preferred_pools(self, client: httpx.AsyncClient, now: datetime) -> dict[str, Any] | None:
+        if not self._fuyao.enabled:
+            return await fetch_live_pools_bundle(client)
+        key = (now.date(), now.time() >= AUCTION_END)
+        preferred = self._fuyao_pools_cache.get(key)
+        if preferred is not None:
+            return preferred
+        preferred = await self._fuyao.limit_pools(client, now)
+        if _is_complete_pools_bundle(preferred):
+            self._fuyao_pools_cache[key] = preferred
+            return preferred
+        fallback = await fetch_live_pools_bundle(client)
+        return max(
+            (bundle for bundle in (preferred, fallback) if bundle is not None),
+            key=lambda bundle: (bundle["trade_date"], _is_complete_pools_bundle(bundle)),
+            default=None,
+        )
 
     async def refresh_market_snapshot(self) -> MarketOverviewSnapshot:
         """
@@ -508,6 +553,7 @@ class MarketDataService:
 
             now_dt = datetime.now(MARKET_TIMEZONE)
             shared = self.shared_chart_cache
+            pools_key = f"{POOLS_CACHE_KEY}:fuyao" if self._fuyao.enabled else POOLS_CACHE_KEY
             async with httpx.AsyncClient(follow_redirects=True) as client:
                 # 2. ZT/ZB/DT pools：收盘后池子冻结，先用进程内缓存，再用 Redis
                 # 共享缓存（盘中 30 秒 / 收盘后 1 小时），都 miss 才打东财。
@@ -518,16 +564,18 @@ class MarketDataService:
                     self._pools_cache is not None
                     and self._pools_cache_date == now_dt.date()
                     and now_dt.time() >= MARKET_CLOSE
+                    and _can_cache_pools(self._pools_cache, now_dt)
+                    and (not self._fuyao.enabled or self._pools_cache.get("source") == "fuyao_pools")
                 ):
                     pools = self._pools_cache
                 elif shared is not None:
-                    cached_pools = await shared.get_json(POOLS_CACHE_KEY)
-                    if _is_complete_pools_bundle(cached_pools):
+                    cached_pools = await shared.get_json(pools_key)
+                    if _can_cache_pools(cached_pools, now_dt):
                         pools = cached_pools
                         pools_from_redis = True
 
                 # 3. Concurrently fetch pools (if not cached), breadth fallback, and intraday series
-                pools_task = asyncio.sleep(0, result=pools) if pools is not None else fetch_live_pools_bundle(client)
+                pools_task = asyncio.sleep(0, result=pools) if pools is not None else self._fetch_preferred_pools(client, now_dt)
                 (idx_payload, breadth_fallback), pools, chart = await asyncio.gather(
                     self._fetch_indices_and_breadth(client, shared),
                     pools_task,
@@ -541,14 +589,16 @@ class MarketDataService:
                     pools is not None
                     and not pools_from_redis
                     and shared is not None
-                    and _is_complete_pools_bundle(pools)
+                    and _can_cache_pools(pools, now_dt)
                 ):
-                    ttl = 3600 if now_dt.time() >= MARKET_CLOSE else 30
-                    await shared.set_json(POOLS_CACHE_KEY, pools, ttl)
+                    can_freeze = not self._fuyao.enabled or pools.get("source") == "fuyao_pools"
+                    ttl = 3600 if now_dt.time() >= MARKET_CLOSE and can_freeze else 30
+                    await shared.set_json(pools_key, pools, ttl)
                 if (
                     pools is not None
                     and now_dt.time() >= MARKET_CLOSE
-                    and _is_complete_pools_bundle(pools)
+                    and _can_cache_pools(pools, now_dt)
+                    and (not self._fuyao.enabled or pools.get("source") == "fuyao_pools")
                 ):
                     self._pools_cache = pools
                     self._pools_cache_date = now_dt.date()
@@ -560,13 +610,14 @@ class MarketDataService:
                 snap = self._build_scenario_snapshot("data_missing")
                 snap.scenario = "live_feed"
                 self.latest_snapshot = snap
+                self._pool_by_code = {}
                 self.last_snapshot_at = datetime.now(MARKET_TIMEZONE)
                 return snap
 
             now_str = datetime.now(MARKET_TIMEZONE).strftime("%H:%M:%S")
-            trade_date_str = (pools or {}).get("trade_date") or date.today().isoformat()
-            if pools:
-                self._pool_by_code = pools.get("pool_by_code") or {}
+            trade_date_str = (pools or {}).get("trade_date") or now_dt.date().isoformat()
+            is_today = trade_date_str == now_dt.date().isoformat()
+            self._pool_by_code = ((pools or {}).get("pool_by_code") or {}) if is_today else {}
 
             indices = [
                 IndexQuote(
@@ -592,6 +643,9 @@ class MarketDataService:
             if (up_count is None or down_count is None) and isinstance(breadth_fallback, dict):
                 up_count = breadth_fallback.get("up_count")
                 down_count = breadth_fallback.get("down_count")
+                flat_count = breadth_fallback.get("flat_count")
+            if not is_today:
+                up_count = down_count = flat_count = None
 
             # 宽度兜底：取到了就写 Redis（盘中 5 分钟 TTL，收盘后 12 小时——
             # 收盘值是当日定稿，整晚复用都有效）；取不到且当日有缓存就用缓存值。
@@ -637,22 +691,13 @@ class MarketDataService:
                 big_loss_count=big_loss_count,
             )
 
-            risk_eval = self.rule_engine.evaluate_market_p0(
-                broken_rate=broken_rate,
-                limit_down_count=limit_down_count,
-                yesterday_lu_big_loss_ratio=ylu_big_loss_ratio,
-                emotion_temp=emotion_temp,
-            )
-
-            src_code = (idx_payload or {}).get("source", "eastmoney_live")
-            if src_code == "eastmoney_live":
-                src_label = "实盘·东方财富主源"
-            elif src_code == "fuyao_index":
-                src_label = "实盘·扶摇指数"
-                if pools:
-                    src_label += "+东财涨跌停池"
-            else:
-                src_label = "实盘·腾讯行情+东财涨跌停池"
+            pool_source = (pools or {}).get("source", "eastmoney_pools") if pools is not None else None
+            index_source = (idx_payload or {}).get("source")
+            labels = []
+            if index_source:
+                labels.append({"fuyao_index": "扶摇指数", "eastmoney_live": "东财指数", "tencent_fallback": "腾讯指数"}[index_source])
+            if pool_source:
+                labels.append("扶摇涨跌停池" if pool_source == "fuyao_pools" else "东财涨跌停池")
 
             series = []
             if chart:
@@ -675,10 +720,11 @@ class MarketDataService:
                 trade_date=trade_date_str,
                 updated_at=now_str,
                 freshness_tag=self._get_freshness_tag(trade_date_str),
-                data_source=src_code,
-                data_source_label=src_label,
-                is_snapshot_delayed=True,
+                data_source=index_source or pool_source or "missing",
+                data_source_label="实盘·" + "+".join(labels),
+                is_snapshot_delayed=not is_today or pools is None,
                 scenario="live_feed",
+                pools_source=pool_source,
                 indices=indices,
                 turnover_trillion=(idx_payload or {}).get("turnover_trillion"),
                 emotion_temp=emotion_temp,
@@ -696,15 +742,15 @@ class MarketDataService:
                 streak_2plus_count=streak_2plus,
                 top_sector=(pools or {}).get("top_sector"),
                 top_sector_count=(pools or {}).get("top_sector_count"),
-                top_sector_source="口径：东方财富行业/概念",
+                top_sector_source="口径：扶摇行业" if pool_source == "fuyao_pools" else "口径：东方财富行业/概念",
                 big_loss_count=big_loss_count,
-                risk=asdict(risk_eval),
                 ladder=(pools or {}).get("ladder", []),
                 sectors=(pools or {}).get("sectors", []),
                 intraday_series=series,
                 intraday_source=chart["source"] if series else None,
                 intraday_prev_close=chart["prev_close"] if series else None,
             )
+            self.latest_snapshot.risk = asdict(evaluate_snapshot_risk(self.rule_engine, self.latest_snapshot, now_dt))
             self.last_snapshot_at = datetime.now(MARKET_TIMEZONE)
             return self.latest_snapshot
 
