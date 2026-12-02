@@ -331,15 +331,20 @@ export interface ExitTrackingParameters {
 export interface ExitTrackingProfile {
   parameters: ExitTrackingParameters;
   defaults: ExitTrackingParameters;
-  csv_columns: string[];
 }
 
 export type ExitBacktestInput = ({
   csv_text: string;
   replay_id?: never;
+  source?: never;
 } | {
   replay_id: string;
   csv_text?: never;
+  source?: never;
+} | {
+  source: "positions";
+  csv_text?: never;
+  replay_id?: never;
 }) & {
   experiment: ExitTrackingParameters;
   start_date: string | null;
@@ -364,8 +369,23 @@ export interface ExitBacktestMetrics {
   valued_at_end: number;
 }
 
+export interface ExitBacktestCoverage {
+  available_sessions: string[];
+  included_samples: number;
+  included_sessions: number;
+  excluded: Array<{
+    position_id: number;
+    stock_code: string;
+    stock_name: string;
+    buy_date: string;
+    session_date: string;
+    reason: "demo" | "invalid_entry" | "unavailable_session" | "missing_market" | "incomplete_window";
+  }>;
+}
+
 export interface ExitBacktestResult {
   replay_id: string;
+  coverage?: ExitBacktestCoverage;
   observation_minutes: number;
   excluded_samples: number;
   omitted_sessions: number;

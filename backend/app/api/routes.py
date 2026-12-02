@@ -45,12 +45,15 @@ from app.engine.calculator import (
     evaluate_auction_snapshot,
     to_decimal,
 )
-from app.engine.rules import MarketRiskEvaluation, PositionExitTick, RuleEngine, RuleSignal
-from app.engine.exit_backtest import CSV_COLUMNS, ExitBacktestRequest, ReplayExpired, run_exit_backtest
+from app.engine.exit_backtest import (
+    CSV_COLUMNS, ExitBacktestRequest, InsufficientPositionSamples, ReplayExpired, run_exit_backtest, run_position_backtest,
+)
 from app.engine.position_tracking import DEFAULT_EXIT_TRACKING, ExitTrackingParameters, exit_tracking_blocker, is_exit_tracking_time
+from app.engine.rules import MarketRiskEvaluation, PositionExitTick, RuleEngine, RuleSignal
 from app.services.adapters import LiveOrderbookSnapshot, normalize_stock_code, search_a_share_symbols
 from app.services.market_data import MARKET_TIMEZONE, MarketDataService, is_current_position_quote
 from app.services.news_service import sync_live_news_and_announcements
+from app.services.portfolio_backtest import PositionMarketUnavailable, prepare_position_backtest
 from app.services.push_service import push_service
 from app.services.ws_manager import ws_manager
 
@@ -807,7 +810,18 @@ async def exit_backtest(request: ExitBacktestRequest, db: AsyncSession = Depends
     baseline = await get_exit_tracking_parameters(db)
     await db.rollback()
     try:
+        if request.source == "positions":
+            histories, coverage = await prepare_position_backtest(db, request, datetime.now(MARKET_TIMEZONE))
+            return await run_in_threadpool(run_position_backtest, request, baseline, histories, coverage)
         return await run_in_threadpool(run_exit_backtest, request, baseline)
+    except PositionMarketUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except InsufficientPositionSamples as exc:
+        raise HTTPException(status_code=422, detail={
+            "message": str(exc),
+            "coverage": exc.coverage.model_dump(mode="json"),
+            "replay_id": exc.replay_id,
+        }) from exc
     except ReplayExpired as exc:
         raise HTTPException(status_code=410, detail=str(exc)) from exc
     except (ValueError, csv.Error) as exc:

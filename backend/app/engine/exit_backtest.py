@@ -16,7 +16,7 @@ from itertools import accumulate, product
 from operator import itemgetter, or_
 from threading import Lock
 from time import monotonic
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -35,6 +35,7 @@ PRICE = re.compile(r"[0-9]+(?:\.[0-9]{1,4})?")
 class ExitBacktestRequest(BaseModel):
     csv_text: str | None = Field(default=None, min_length=1, max_length=2_000_000)
     replay_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    source: Literal["positions"] | None = None
     experiment: ExitTrackingParameters
     start_date: date | None = None
     end_date: date | None = None
@@ -43,8 +44,8 @@ class ExitBacktestRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_input(self) -> ExitBacktestRequest:
-        if (self.csv_text is None) == (self.replay_id is None):
-            raise ValueError("请提供 CSV 或已有回测编号")
+        if sum(value is not None for value in (self.csv_text, self.replay_id, self.source)) != 1:
+            raise ValueError("请选择持仓数据、CSV 或已有回测编号")
         if self.start_date and self.end_date and self.start_date > self.end_date:
             raise ValueError("开始日期不能晚于结束日期")
         return self
@@ -102,11 +103,38 @@ class ReplayExpired(ValueError):
     pass
 
 
+PositionExclusionReason = Literal["demo", "invalid_entry", "unavailable_session", "missing_market", "incomplete_window"]
+
+
+class ExcludedPosition(BaseModel):
+    position_id: int
+    stock_code: str
+    stock_name: str
+    buy_date: date
+    session_date: date
+    reason: PositionExclusionReason
+
+
+class PositionBacktestCoverage(BaseModel):
+    available_sessions: list[date]
+    included_samples: int
+    included_sessions: int
+    excluded: list[ExcludedPosition]
+
+
+class InsufficientPositionSamples(ValueError):
+    def __init__(self, message: str, coverage: PositionBacktestCoverage, replay_id: str | None):
+        super().__init__(message)
+        self.coverage = coverage
+        self.replay_id = replay_id
+
+
 @dataclass(frozen=True, slots=True)
 class BacktestReplay:
     samples: tuple[Sample, ...]
     excluded: int
     expires_at: float
+    coverage: PositionBacktestCoverage | None = None
 
 
 REPLAY_TTL_SECONDS = 300
@@ -132,17 +160,29 @@ def _minute(raw: str) -> int:
     return minutes_from_open(at)
 
 
-def _load_samples(request: ExitBacktestRequest) -> tuple[tuple[Sample, ...], int, str]:
-    window = (request.start_date, request.end_date, request.horizon_minutes)
+def _replay_key(request: ExitBacktestRequest, replay_id: str) -> tuple[str, date | None, date | None, int]:
+    return replay_id, request.start_date, request.end_date, request.horizon_minutes
+
+
+def _store_replay(request: ExitBacktestRequest, replay_id: str, replay: BacktestReplay) -> None:
+    key = _replay_key(request, replay_id)
+    with _replay_lock:
+        _replays[key] = replay
+        _replays.move_to_end(key)
+        if len(_replays) > MAX_REPLAYS:
+            _replays.popitem(last=False)
+
+
+def _load_replay(request: ExitBacktestRequest) -> tuple[BacktestReplay, str]:
     csv_text = request.csv_text
     replay_id = request.replay_id
     if replay_id is None:
         # Content identity is scoped to this process and window, with no raw CSV retained in the cache.
         assert csv_text is not None
-        digest = hmac.new(_replay_secret, f"{window}\n".encode(), "sha256")
+        digest = hmac.new(_replay_secret, f"{_replay_key(request, '')}\n".encode(), "sha256")
         digest.update(csv_text.encode())
         replay_id = digest.hexdigest()
-    key = (replay_id, *window)
+    key = _replay_key(request, replay_id)
     with _replay_lock:
         now = monotonic()
         for expired in [key for key, value in _replays.items() if value.expires_at <= now]:
@@ -150,19 +190,15 @@ def _load_samples(request: ExitBacktestRequest) -> tuple[tuple[Sample, ...], int
         cached = _replays.get(key)
         if cached is not None:
             _replays.move_to_end(key)
-            return cached.samples, cached.excluded, replay_id
+            return cached, replay_id
     if csv_text is None:
-        raise ReplayExpired("回测样本已过期，请重新提交 CSV")
+        raise ReplayExpired("回测样本已过期，请重新获取")
 
-    samples, excluded = _parse_samples(csv_text, *window)
+    samples, excluded = _parse_samples(csv_text, request.start_date, request.end_date, request.horizon_minutes)
+    replay = BacktestReplay(samples, excluded, monotonic() + REPLAY_TTL_SECONDS)
     if samples:
-        # CSV parsing runs outside the lock so other replays can continue while it completes.
-        with _replay_lock:
-            _replays[key] = BacktestReplay(samples, excluded, monotonic() + REPLAY_TTL_SECONDS)
-            _replays.move_to_end(key)
-            if len(_replays) > MAX_REPLAYS:
-                _replays.popitem(last=False)
-    return samples, excluded, replay_id
+        _store_replay(request, replay_id, replay)
+    return replay, replay_id
 
 
 def _parse_samples(
@@ -223,35 +259,37 @@ def _parse_samples(
         except (ValueError, InvalidOperation) as exc:
             raise ValueError(f"CSV 第 {reader.line_num} 行：{exc}") from exc
 
-    samples = []
-    for group in groups.values():
-        entry, points = group.entry, group.points
-        if len(points) != horizon_minutes + 1:
-            continue
-        cap = calc_limit_up_price(entry.prev_close)
-        prices = []
-        below_vwap = strong = 0
-        masks_by_pct: dict[float, int] = {}
-        for minute in range(horizon_minutes + 1):
-            price, vwap = points[minute]
-            prices.append(price)
-            bit = 1 << minute
-            if price < vwap:
-                below_vwap |= bit
-                if price < cap:
-                    strong |= bit
-            pct = float((price - entry.prev_close) / entry.prev_close * 100)
-            masks_by_pct[pct] = masks_by_pct.get(pct, 0) | bit
-        # Each prefix mask contains minutes strictly below the next observed return.
-        pct_levels = tuple(sorted(masks_by_pct))
-        pct_masks = tuple(accumulate((masks_by_pct[pct] for pct in pct_levels), or_, initial=0))
-        samples.append(Sample(
-            entry, float((entry.open_price - entry.prev_close) / entry.prev_close * 100),
-            entry.buy_price * entry.shares, tuple(prices), below_vwap, _first_minute(strong),
-            pct_masks[bisect_left(pct_levels, 0)], pct_levels, pct_masks,
-        ))
+    samples = [
+        _compile_sample(group.entry, [group.points[i] for i in range(horizon_minutes + 1)])
+        for group in groups.values()
+        if len(group.points) == horizon_minutes + 1
+    ]
     samples.sort(key=lambda sample: sample.session_date)
     return tuple(samples), len(groups) - len(samples)
+
+
+def _compile_sample(entry: Entry, points: Sequence[tuple[Decimal, Decimal]]) -> Sample:
+    cap = calc_limit_up_price(entry.prev_close)
+    prices = []
+    below_vwap = strong = 0
+    masks_by_pct: dict[float, int] = {}
+    for minute, (price, vwap) in enumerate(points):
+        prices.append(price)
+        bit = 1 << minute
+        if price < vwap:
+            below_vwap |= bit
+            if price < cap:
+                strong |= bit
+        pct = float((price - entry.prev_close) / entry.prev_close * 100)
+        masks_by_pct[pct] = masks_by_pct.get(pct, 0) | bit
+    # Each prefix mask contains minutes strictly below the next observed return.
+    pct_levels = tuple(sorted(masks_by_pct))
+    pct_masks = tuple(accumulate((masks_by_pct[pct] for pct in pct_levels), or_, initial=0))
+    return Sample(
+        entry, float((entry.open_price - entry.prev_close) / entry.prev_close * 100),
+        entry.buy_price * entry.shares, tuple(prices), below_vwap, _first_minute(strong),
+        pct_masks[bisect_left(pct_levels, 0)], pct_levels, pct_masks,
+    )
 
 
 def _exit_outcome(sample: Sample, parameters: ExitTrackingParameters) -> tuple[int, bool]:
@@ -368,8 +406,33 @@ def _window(samples: Sequence[Sample]) -> dict[str, Any]:
 
 
 def run_exit_backtest(request: ExitBacktestRequest, baseline: ExitTrackingParameters) -> dict[str, Any]:
-    samples, excluded, replay_id = _load_samples(request)
+    replay, replay_id = _load_replay(request)
+    return _run_replay(request, baseline, replay, replay_id)
+
+
+def run_position_backtest(
+    request: ExitBacktestRequest,
+    baseline: ExitTrackingParameters,
+    histories: Sequence[tuple[Entry, Sequence[tuple[Decimal, Decimal]]]],
+    coverage: PositionBacktestCoverage,
+) -> dict[str, Any]:
+    samples = tuple(_compile_sample(entry, points) for entry, points in sorted(
+        histories, key=lambda history: history[0].session_date,
+    ))
+    replay_id = secrets.token_hex(32)
+    replay = BacktestReplay(samples, len(coverage.excluded), monotonic() + REPLAY_TTL_SECONDS, coverage)
+    if samples:
+        _store_replay(request, replay_id, replay)
+    return _run_replay(request, baseline, replay, replay_id)
+
+
+def _run_replay(
+    request: ExitBacktestRequest, baseline: ExitTrackingParameters, replay: BacktestReplay, replay_id: str,
+) -> dict[str, Any]:
+    samples = replay.samples
     if not samples:
+        if replay.coverage is not None:
+            raise InsufficientPositionSamples("所选日期没有可回测的完整持仓样本", replay.coverage, None)
         raise ValueError("没有覆盖完整观察窗口的样本，请提供 09:30 起每分钟的数据")
     training = None
     omitted_sessions = 0
@@ -380,7 +443,10 @@ def run_exit_backtest(request: ExitBacktestRequest, baseline: ExitTrackingParame
         sessions = sorted({sample.session_date for sample in samples})
         half = len(sessions) // 2
         if not half:
-            raise ValueError("寻优至少需要两个不同交易日的完整样本，分别用于训练和验证")
+            message = "寻优至少需要两个不同交易日的完整样本，分别用于训练和验证"
+            if replay.coverage is not None:
+                raise InsufficientPositionSamples(message, replay.coverage, replay_id)
+            raise ValueError(message)
         training = [sample for sample in samples if sample.session_date <= sessions[half - 1]]
         comparison = [sample for sample in samples if sample.session_date >= sessions[-half]]
         omitted_sessions = len(sessions) % 2
@@ -389,10 +455,10 @@ def run_exit_backtest(request: ExitBacktestRequest, baseline: ExitTrackingParame
         best = _find_best_parameters(training, grid)
         optimized = _measure(comparison, best)
 
-    return {
+    result = {
         "replay_id": replay_id,
         "observation_minutes": request.horizon_minutes,
-        "excluded_samples": excluded,
+        "excluded_samples": replay.excluded,
         "omitted_sessions": omitted_sessions,
         "comparison": _window(comparison),
         "training": _window(training) if training else None,
@@ -401,3 +467,6 @@ def run_exit_backtest(request: ExitBacktestRequest, baseline: ExitTrackingParame
         "experiment": _measure(comparison, request.experiment),
         "optimized": optimized,
     }
+    if replay.coverage is not None:
+        result["coverage"] = replay.coverage
+    return result

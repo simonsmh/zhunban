@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -10,6 +10,25 @@ from app.api import routes
 from app.config import Settings
 from app.engine.rules import RuleEngine
 from app.services import fuyao, market_data
+
+
+@pytest.mark.asyncio
+async def test_trading_calendar_uses_the_existing_fuyao_key(monkeypatch):
+    monkeypatch.setattr(fuyao, "get_settings", lambda: Settings(hithink_finance_api_key="test-key"))
+
+    def handler(request):
+        assert request.url.path == "/api/a-share/calendar/trading-days"
+        assert request.headers["X-api-key"] == "test-key"
+        assert request.url.params["start_date"] == "20261127"
+        assert request.url.params["end_date"] == "20261201"
+        return httpx.Response(200, json={"code": 0, "data": {"item": [
+            {"date": "20261127"}, {"date": "20261130"}, {"date": "20261201"},
+            {"date": "20261202"}, {"date": "not a date"},
+        ]}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        days = await fuyao.FuyaoMarketData().trading_days(client, date(2026, 11, 27), date(2026, 12, 1))
+    assert days == {date(2026, 11, 27), date(2026, 11, 30), date(2026, 12, 1)}
 
 
 @pytest.mark.asyncio

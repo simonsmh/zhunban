@@ -7,13 +7,14 @@ import uuid
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
-from decimal import Decimal
+from decimal import Decimal, DecimalException, InvalidOperation
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
 import httpx
 
 from app.engine.calculator import calc_limit_up_price, to_decimal
+from app.engine.position_tracking import minutes_from_open
 
 logger = logging.getLogger(__name__)
 
@@ -1111,6 +1112,107 @@ async def fetch_intraday_minute_bars(
         logger.debug("Tencent intraday failed for %s: %s", c_norm, exc)
 
     return None
+
+
+@dataclass(frozen=True, slots=True)
+class TencentMinuteSession:
+    prev_close: Decimal | None
+    points: dict[int, tuple[Decimal, Decimal]]
+
+
+async def fetch_tencent_recent_trading_days(client: httpx.AsyncClient, count: int = 35) -> set[date]:
+    symbol = "sh000001"
+    try:
+        response = await client.get(
+            "https://web.ifzq.gtimg.cn/appstock/app/kline/kline",
+            params={"param": f"{symbol},day,,,{count}"},
+            headers={"User-Agent": DEFAULT_HEADERS["User-Agent"]}, timeout=3,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if payload["code"] != 0:
+            return set()
+        rows = payload["data"][symbol]["day"]
+    except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
+        logger.debug("Tencent index daily calendar failed: %s", type(exc).__name__)
+        return set()
+    if not isinstance(rows, list):
+        return set()
+    days = set()
+    for row in rows:
+        if not isinstance(row, list) or not row:
+            continue
+        try:
+            days.add(date.fromisoformat(row[0]))
+        except (TypeError, ValueError):
+            continue
+    return days
+
+
+async def fetch_tencent_recent_sessions(
+    client: httpx.AsyncClient, symbol: str,
+) -> dict[date, TencentMinuteSession]:
+    """Recent opening minutes using each session's own prev close and cumulative turnover."""
+    try:
+        response = await client.get(
+            "https://web.ifzq.gtimg.cn/appstock/app/day/query",
+            params={"code": symbol}, headers={"User-Agent": DEFAULT_HEADERS["User-Agent"]}, timeout=3,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if payload["code"] != 0:
+            return {}
+        raw_days = payload["data"][symbol]["data"]
+    except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
+        logger.debug("Tencent recent sessions failed for %s: %s", symbol, type(exc).__name__)
+        return {}
+    if not isinstance(raw_days, list):
+        return {}
+
+    sessions = {}
+    for raw in raw_days:
+        if not isinstance(raw, dict) or not isinstance(raw.get("data"), list):
+            continue
+        try:
+            session_date = date.fromisoformat(raw["date"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        try:
+            prev_close = Decimal(str(raw.get("prec")))
+            if not prev_close.is_finite() or not 0 < prev_close <= 1_000_000:
+                prev_close = None
+        except InvalidOperation:
+            prev_close = None
+
+        points = {}
+        duplicate_minutes = set()
+        for row in raw["data"]:
+            if not isinstance(row, str):
+                continue
+            parts = row.split()
+            if len(parts) < 4 or not (len(parts[0]) == 4 and parts[0].isascii() and parts[0].isdigit()):
+                continue
+            try:
+                clock = time(int(parts[0][:2]), int(parts[0][2:]))
+                minute = minutes_from_open(clock)
+                if not 0 <= minute <= 30:
+                    continue
+                price, volume, amount = map(Decimal, parts[1:4])
+                if not all(value.is_finite() and value > 0 for value in (price, volume, amount)):
+                    continue
+                # Stock volume is in lots of 100 shares; turnover is in yuan.
+                vwap = amount / (volume * 100)
+                if price > 1_000_000 or not 0 < vwap <= 1_000_000:
+                    continue
+            except (ValueError, DecimalException):
+                continue
+            if minute in points:
+                duplicate_minutes.add(minute)
+            points[minute] = (price, vwap)
+        for minute in duplicate_minutes:
+            del points[minute]
+        sessions[session_date] = TencentMinuteSession(prev_close, points)
+    return sessions
 
 
 async def fetch_eastmoney_stock_announcements(

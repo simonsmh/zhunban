@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 import logging
 import math
@@ -164,6 +164,21 @@ class FuyaoMarketData:
             return None
         latest = [bars[day] for day in sorted(bars)[-count:]]
         return {"name": name, "bars": _enrich_kline_indicators(latest), "source": "fuyao_kline"}
+
+    async def trading_days(self, client: httpx.AsyncClient, start: date, end: date) -> set[date]:
+        data = await self._get(client, "/api/a-share/calendar/trading-days", {
+            "start_date": start.strftime("%Y%m%d"),
+            "end_date": end.strftime("%Y%m%d"),
+        })
+        days = set()
+        for row in _items(data):
+            try:
+                day = date.fromisoformat(row["date"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if start <= day <= end:
+                days.add(day)
+        return days
 
     async def index_snapshot(self, client: httpx.AsyncClient) -> dict[str, Any] | None:
         data = await self._get(

@@ -21,7 +21,7 @@ from app.engine.exit_backtest import (
     ExitBacktestRequest,
     _exit_outcome,
     _find_best_parameters,
-    _load_samples,
+    _load_replay,
     _parameter_grid,
     run_exit_backtest,
 )
@@ -103,11 +103,12 @@ def test_aggregated_optimizer_matches_minute_by_minute_replay(horizon, seed):
                 int(index % 5 != 0), 100, opened, f"{hour:02}:{clock_minute:02}", price, vwap,
             ))
         histories.append(sorted(points))
-    samples, excluded, _ = _load_samples(ExitBacktestRequest(
+    replay, _ = _load_replay(ExitBacktestRequest(
         csv_text=output.getvalue(), experiment=seed, horizon_minutes=horizon,
     ))
+    samples = replay.samples
     assert len(samples) == len(opening_prices) * 4
-    assert excluded == 0
+    assert replay.excluded == 0
     grid = list(_parameter_grid(seed))
     best = _find_best_parameters(samples, grid)
     expected_totals = []
@@ -135,28 +136,28 @@ def test_repeated_tuning_reuses_only_the_same_input_and_window(monkeypatch):
     request = ExitBacktestRequest(csv_text=data, experiment=DEFAULT_EXIT_TRACKING, horizon_minutes=5)
     clock = exit_backtest.monotonic()
     monkeypatch.setattr(exit_backtest, "monotonic", lambda: clock)
-    prepared, _, replay_id = _load_samples(request)
+    prepared, replay_id = _load_replay(request)
     changed_profile = ExitBacktestRequest(
         replay_id=replay_id, horizon_minutes=5, experiment=ExitTrackingParameters(weak_wait_minutes=7),
     )
-    assert _load_samples(changed_profile)[0] is prepared
+    assert _load_replay(changed_profile)[0] is prepared
     for update in ({"horizon_minutes": 6}, {"start_date": date(2026, 11, 26)}):
         with pytest.raises(exit_backtest.ReplayExpired):
-            _load_samples(changed_profile.model_copy(update=update))
+            _load_replay(changed_profile.model_copy(update=update))
     clock += exit_backtest.REPLAY_TTL_SECONDS + 1
     with pytest.raises(exit_backtest.ReplayExpired):
-        _load_samples(changed_profile)
-    assert _load_samples(request)[0] is not prepared
-    assert _load_samples(changed_profile)[2] == replay_id
+        _load_replay(changed_profile)
+    assert _load_replay(request)[0] is not prepared
+    assert _load_replay(changed_profile)[1] == replay_id
 
 
 def test_optimizer_preserves_seed_when_every_candidate_ties():
     data = make_csv([(date(2026, 11, 26), [Decimal("9.50")] * 6)])
-    samples, _, _ = _load_samples(ExitBacktestRequest(
+    replay, _ = _load_replay(ExitBacktestRequest(
         csv_text=data, experiment=DEFAULT_EXIT_TRACKING, horizon_minutes=5,
     ))
     grid = list(_parameter_grid(DEFAULT_EXIT_TRACKING))
-    assert _find_best_parameters(samples, grid) == DEFAULT_EXIT_TRACKING
+    assert _find_best_parameters(replay.samples, grid) == DEFAULT_EXIT_TRACKING
 
 
 def test_live_tracking_requires_t_plus_one_opening_window_and_today_quote():

@@ -1,0 +1,139 @@
+from __future__ import annotations
+
+import asyncio
+import re
+from bisect import bisect_right
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+
+import httpx
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.models import Position
+from app.engine.exit_backtest import (
+    STOCK_CODE, Entry, ExcludedPosition, ExitBacktestRequest, PositionBacktestCoverage, PositionExclusionReason,
+)
+from app.engine.position_tracking import EXIT_START
+from app.services.adapters import (
+    TencentMinuteSession, fetch_tencent_recent_sessions, fetch_tencent_recent_trading_days, to_tencent_symbol,
+)
+from app.services.fuyao import FuyaoMarketData, SHANGHAI
+from app.services.seed_data import is_demo_position
+
+
+SHANGHAI_INDEX = "sh000001"
+_position_code = re.compile(r"(?:SH|SZ|[01]\.)?([0-9]{6})(?:\.(?:SH|SZ))?", re.IGNORECASE)
+_fuyao = FuyaoMarketData()
+
+
+class PositionMarketUnavailable(ValueError):
+    pass
+
+
+async def _trading_days(client: httpx.AsyncClient, today: date) -> set[date]:
+    days = await _fuyao.trading_days(client, today - timedelta(days=45), today)
+    if len(days) >= 2:
+        return days
+    # The benchmark index trades on the same sessions as the A-share market.
+    fallback = await fetch_tencent_recent_trading_days(client)
+    return days | {day for day in fallback if day <= today}
+
+
+async def prepare_position_backtest(
+    db: AsyncSession, request: ExitBacktestRequest, now: datetime,
+) -> tuple[list[tuple[Entry, list[tuple[Decimal, Decimal]]]], PositionBacktestCoverage]:
+    today = now.astimezone(SHANGHAI).date()
+    until = datetime.combine(today, EXIT_START, SHANGHAI) + timedelta(minutes=request.horizon_minutes)
+    async with httpx.AsyncClient() as client:
+        calendar, index = await asyncio.gather(
+            _trading_days(client, today),
+            fetch_tencent_recent_sessions(client, SHANGHAI_INDEX),
+        )
+        if len(calendar) < 2 or not index:
+            raise PositionMarketUnavailable("近期交易日历或分时行情暂不可用，请稍后重试")
+
+        completed = {
+            day for day, tape in index.items()
+            if request.horizon_minutes in tape.points and (day < today or day == today and now >= until)
+        }
+        # The daily index can lag during the active session. A completed intraday window confirms this date.
+        days = sorted(calendar | completed)
+        available = sorted(completed.intersection(days[1:]))
+        coverage = PositionBacktestCoverage(
+            available_sessions=available, included_samples=0, included_sessions=0, excluded=[],
+        )
+        if not available:
+            return [], coverage
+
+        start = request.start_date or available[0]
+        end = request.end_date or available[-1]
+        targets = {day for day in days[1:] if start <= day <= end}
+        if not targets:
+            return [], coverage
+        first_buy_date = days[days.index(min(targets)) - 1]
+        positions = (await db.scalars(
+            select(Position)
+            .where(Position.buy_date >= first_buy_date, Position.buy_date < max(targets),
+                   Position.status.in_(("OPEN", "CLOSED")))
+            .order_by(Position.buy_date, Position.id)
+        )).all()
+        for position in positions:
+            db.expunge(position)
+        await db.rollback()
+
+        available_set = set(available)
+        candidates = []
+        for position in positions:
+            next_day = bisect_right(days, position.buy_date)
+            session_date = days[next_day]
+            if session_date not in targets:
+                continue
+            code = _position_code.fullmatch(position.stock_code.strip())
+            if is_demo_position(position):
+                coverage.excluded.append(_excluded(position, session_date, "demo"))
+            elif (
+                position.buy_date != days[next_day - 1] or not code or not STOCK_CODE.fullmatch(code[1])
+                or not position.buy_price.is_finite() or position.buy_price <= 0
+                or position.shares <= 0 or position.was_sealed_yesterday is None
+            ):
+                coverage.excluded.append(_excluded(position, session_date, "invalid_entry"))
+            elif session_date not in available_set:
+                coverage.excluded.append(_excluded(position, session_date, "unavailable_session"))
+            else:
+                candidates.append((position, code[1], session_date))
+
+        slots = asyncio.Semaphore(8)
+
+        async def fetch(symbol: str) -> tuple[str, dict[date, TencentMinuteSession]]:
+            async with slots:
+                return symbol, await fetch_tencent_recent_sessions(client, symbol)
+
+        symbols = list(dict.fromkeys(to_tencent_symbol(code) for _, code, _ in candidates))
+        quotes = dict(await asyncio.gather(*(fetch(symbol) for symbol in symbols)))
+
+    histories = []
+    minutes = range(request.horizon_minutes + 1)
+    for position, code, session_date in candidates:
+        tape = quotes[to_tencent_symbol(code)].get(session_date)
+        if tape is None or tape.prev_close is None:
+            coverage.excluded.append(_excluded(position, session_date, "missing_market"))
+        elif any(minute not in tape.points for minute in minutes):
+            coverage.excluded.append(_excluded(position, session_date, "incomplete_window"))
+        else:
+            entry = Entry(
+                code, position.buy_date, session_date, position.buy_price, position.shares,
+                position.was_sealed_yesterday, tape.prev_close, tape.points[0][0],
+            )
+            histories.append((entry, [tape.points[minute] for minute in minutes]))
+    coverage.included_samples = len(histories)
+    coverage.included_sessions = len({entry.session_date for entry, _ in histories})
+    coverage.excluded.sort(key=lambda item: (item.session_date, item.position_id))
+    return histories, coverage
+
+
+def _excluded(position: Position, session_date: date, reason: PositionExclusionReason) -> ExcludedPosition:
+    return ExcludedPosition(
+        position_id=position.id, stock_code=position.stock_code, stock_name=position.stock_name,
+        buy_date=position.buy_date, session_date=session_date, reason=reason,
+    )

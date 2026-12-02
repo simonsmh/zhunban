@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.services import market_data
 from app.services.adapters import (
     LiveOrderbookSnapshot,
     OrderbookLevel,
@@ -133,7 +134,21 @@ def test_live_quote_lookup_and_live_feed_api():
         client.post("/api/sim/scenario", json={"scenario": "launch_window"})
 
 
-def test_kline_endpoint_day_and_intraday():
+def test_kline_endpoint_day_and_intraday(monkeypatch):
+    fetch_live_minutes = market_data.fetch_intraday_minute_bars
+
+    async def fetch_minutes(client, code, is_index=False):
+        if code != "000603" or is_index:
+            return await fetch_live_minutes(client, code, is_index=is_index)
+        return {
+            "name": "盛达资源", "prev_close": 25.0, "source": "tencent_intraday",
+            "intraday": [
+                {"time": f"09:{minute}", "price": 25.5, "vwap": 25.4, "volume": 1000}
+                for minute in range(30, 42)
+            ],
+        }
+
+    monkeypatch.setattr(market_data, "fetch_intraday_minute_bars", fetch_minutes)
     with TestClient(app) as client:
         # 1. Server snapshot daily K-line & intraday
         r_day = client.get("/api/market/kline?code=000001&period=day&is_index=true&limit=60")
@@ -144,7 +159,7 @@ def test_kline_endpoint_day_and_intraday():
         assert d["bars"][-1]["ma5"] is not None
         assert d["bars"][-1]["ma20"] is not None
 
-        # 2. Live Tencent/EastMoney daily K-line + intraday for 000603
+        # 2. Live chart routing for 000603, with a fixed intraday window.
         client.post("/api/sim/scenario", json={"scenario": "live_feed"})
         r_stock_day = client.get("/api/market/kline?code=000603&period=day&is_index=false&limit=40")
         assert r_stock_day.status_code == 200
