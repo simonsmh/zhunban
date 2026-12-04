@@ -390,12 +390,15 @@ export interface ExitBacktestCoverage {
   included_samples: number;
   included_sessions: number;
   available_entry_dates?: string[];
+  requested_start_date?: string | null;
+  requested_end_date?: string | null;
   entry_days?: Array<{
     buy_date: string;
     session_date: string | null;
     source: "fuyao" | "eastmoney" | null;
     status: "loaded" | "missing_pool" | "unavailable_session";
     matched: number | null;
+    missing_minutes?: "entry" | "exit" | "pending_exit" | null;
   }>;
   excluded: Array<{
     position_id: number | null;

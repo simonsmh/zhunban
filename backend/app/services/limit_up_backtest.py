@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, DecimalException
 from typing import Any, Literal
 
@@ -13,6 +13,7 @@ from app.engine.exit_backtest import (
     STOCK_CODE, Entry, ExcludedPosition, ExitBacktestRequest, LimitUpBacktestCoverage, LimitUpDayCoverage,
     LimitUpSelection, PositionExclusionReason, SimulatedEntry,
 )
+from app.engine.position_tracking import EXIT_START
 from app.services.adapters import TencentMinuteSession, fetch_eastmoney_closing_limit_ups
 from app.services.fuyao import FuyaoMarketData, SHANGHAI
 from app.services.portfolio_backtest import fetch_backtest_quotes, recent_backtest_sessions
@@ -82,31 +83,44 @@ async def prepare_limit_up_backtest(
     now = now.astimezone(SHANGHAI)
     selection = request.limit_up or LimitUpSelection()
     async with httpx.AsyncClient() as client:
-        days, available = await recent_backtest_sessions(client, now, request.horizon_minutes)
+        days, available = await recent_backtest_sessions(client, now, request.horizon_minutes, request.start_date)
         next_sessions = dict(zip(days, days[1:]))
         available_set = set(available)
         available_entries = [day for day in available if next_sessions.get(day) in available_set]
         available_entry_set = set(available_entries)
+        eligible = [day for day in available_entries if (
+            (request.start_date is None or day >= request.start_date)
+            and (request.end_date is None or day <= request.end_date)
+        )]
+        start = request.start_date or (eligible[0] if eligible else None)
+        end = request.end_date or (eligible[-1] if eligible else None)
         coverage = LimitUpBacktestCoverage(
             available_sessions=available, available_entry_dates=available_entries,
             included_samples=0, included_sessions=0, excluded=[], entry_days=[],
+            requested_start_date=start, requested_end_date=end,
         )
-        start = request.start_date or (available_entries[0] if available_entries else None)
-        end = request.end_date or (available_entries[-1] if available_entries else None)
         if start is None or end is None:
             return [], coverage
         selected = [day for day in days if start <= day <= end]
         ready = [day for day in selected if day in available_entry_set]
         pools = await asyncio.gather(*(_closing_pool(client, day, now) for day in ready))
         pools_by_day = dict(zip(ready, pools))
+        today = now.date()
+        observation_end = datetime.combine(today, EXIT_START, SHANGHAI) + timedelta(minutes=request.horizon_minutes)
 
         candidates: list[tuple[ExcludedPosition, Decimal]] = []
         for day in selected:
             session = next_sessions.get(day)
             pool = pools_by_day.get(day)
             if day not in available_entry_set or session is None:
+                if day not in available_set:
+                    missing = "entry"
+                elif session is None or (session == today and now < observation_end):
+                    missing = "pending_exit"
+                else:
+                    missing = "exit"
                 coverage.entry_days.append(LimitUpDayCoverage(
-                    buy_date=day, session_date=session, status="unavailable_session",
+                    buy_date=day, session_date=session, status="unavailable_session", missing_minutes=missing,
                 ))
                 continue
             if pool is None:

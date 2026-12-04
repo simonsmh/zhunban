@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { fmtCurrency, fmtNumber, fmtSignedPct, pctColorClass } from "@/lib/format";
 import type { ExitBacktestCoverage, ExitBacktestResult } from "@/lib/types";
-import { BacktestTimeline } from "./BacktestTimeline";
+import { BacktestTimeline, defaultTimelineView, type BacktestTimelineView } from "./BacktestTimeline";
 import {
   errorMessage, exitFields, ExitParameterFields, inputClass, primaryButton, secondaryButton,
   toDraft, toParameters, useExitParameterDraft,
@@ -21,6 +21,11 @@ const exclusionLabels: Record<ExitBacktestCoverage["excluded"][number]["reason"]
 };
 
 const poolSources = { fuyao: "扶摇", eastmoney: "东方财富" };
+const missingMinutesLabels = {
+  entry: "缺少买入日分钟行情",
+  exit: "缺少下一交易日分钟行情",
+  pending_exit: "等待下一交易日观察窗口结束",
+};
 
 export function LimitUpBacktest() {
   const { profile, draft, setDraft, loadError } = useExitParameterDraft();
@@ -36,9 +41,15 @@ export function LimitUpBacktest() {
   const [result, setResult] = useState<ExitBacktestResult | null>(null);
   const [coverage, setCoverage] = useState<ExitBacktestCoverage | null>(null);
   const [timelineId, setTimelineId] = useState<string | null>(null);
+  const [timelineView, setTimelineView] = useState(defaultTimelineView);
   const replay = useRef<{ inputKey: string; id: string } | null>(null);
 
   const parameters = draft ? toParameters(draft) : null;
+
+  function openTimeline(view: BacktestTimelineView) {
+    setTimelineView(view);
+    window.requestAnimationFrame(() => document.getElementById("backtest-timeline-heading")?.focus());
+  }
 
   async function run(optimize: boolean) {
     const minutes = Number(horizon);
@@ -70,6 +81,7 @@ export function LimitUpBacktest() {
     setResult(null);
     setCoverage(null);
     setTimelineId(null);
+    setTimelineView(defaultTimelineView);
 
     const sampleFilter = {
       start_date: start || null,
@@ -108,17 +120,18 @@ export function LimitUpBacktest() {
   }
 
   const rows = result ? [
-    { label: "已保存实盘基准", metrics: result.baseline },
-    { label: "本次实验配置", metrics: result.experiment },
-    ...(result.optimized ? [{ label: "寻优参数", metrics: result.optimized }] : []),
+    { label: "已保存实盘基准", metrics: result.baseline, scheme: "baseline" as const },
+    { label: "本次实验配置", metrics: result.experiment, scheme: "experiment" as const },
+    ...(result.optimized ? [{ label: "寻优参数", metrics: result.optimized, scheme: "optimized" as const }] : []),
   ] : [];
+  const comparisonPhase = result?.training ? "comparison" : "full";
 
   return (
     <section aria-label="涨停板回测" className="space-y-4">
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="card-surface space-y-3 p-4 sm:p-5">
           <h2 className="text-sm font-bold text-slate-900">涨停样本范围</h2>
-          <p className="text-xs leading-relaxed text-slate-600">用收盘涨停池事后筛选沪深主板非 ST 样本。日期留空时使用近期具备买入日和次日分时覆盖的交易日。</p>
+          <p className="text-xs leading-relaxed text-slate-600">用收盘涨停池事后筛选沪深主板非 ST 样本。每笔需要买入日和下一交易日的分钟行情，日期留空时使用腾讯近期覆盖。</p>
           <fieldset className="grid grid-cols-2 gap-2.5" disabled={running !== null}>
             <legend className="sr-only">样本条件</legend>
             <label className="min-w-0 text-xs font-medium text-slate-700">涨停开始日期
@@ -173,7 +186,9 @@ export function LimitUpBacktest() {
 
       {notice && <p role="status" className="text-xs font-semibold text-emerald-700">{notice}</p>}
       {error && <p role="alert" className="text-xs font-semibold text-red-700">{error}</p>}
-      {timelineId && <BacktestTimeline key={timelineId} timelineId={timelineId} result={result} />}
+      {coverage && <CoverageSummary coverage={coverage} />}
+      {timelineId && <BacktestTimeline key={`${timelineId}:${timelineView.phase}`} timelineId={timelineId}
+        result={result} view={timelineView} onViewChange={openTimeline} />}
       {coverage && <SampleCoverage coverage={coverage} />}
 
       {result && (
@@ -192,9 +207,13 @@ export function LimitUpBacktest() {
                 <tr><th className="py-2">参数组</th><th>净盈亏</th><th>加权净收益</th><th>胜率</th><th>触发退出</th><th>末价估值</th></tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {rows.map(({ label, metrics }) => <tr key={label}>
+                {rows.map(({ label, metrics, scheme }) => <tr key={label}>
                   <th scope="row" className="py-2 pr-2 font-semibold text-slate-800">
                     {label}
+                    {timelineId && (timelineView.phase !== comparisonPhase || timelineView.scheme !== scheme) && (
+                      <button type="button" className="ml-1 rounded px-1.5 py-1 text-xs font-semibold text-slate-600 underline underline-offset-2 hover:text-slate-900"
+                        aria-label={`回放${label}`} onClick={() => openTimeline({ phase: comparisonPhase, scheme })}>回放</button>
+                    )}
                     <details className="mt-0.5 font-normal text-slate-500">
                       <summary className="cursor-pointer">查看参数</summary>
                       <ul className="mt-1 space-y-0.5">
@@ -223,16 +242,45 @@ export function LimitUpBacktest() {
   );
 }
 
-function SampleCoverage({ coverage }: { coverage: ExitBacktestCoverage }) {
-  const entries = coverage.available_entry_dates ?? [];
+function dateRange(start?: string | null, end?: string | null) {
+  if (start && end) return start === end ? start : `${start} 至 ${end}`;
+  return start ? `自 ${start} 起` : end ? `截至 ${end}` : "近期";
+}
+
+function CoverageSummary({ coverage }: { coverage: ExitBacktestCoverage }) {
+  const days = coverage.entry_days ?? [];
+  const loaded = days.filter(({ status }) => status === "loaded");
+  const waiting = days.filter(({ missing_minutes }) => missing_minutes === "pending_exit").length;
+  const missingPool = days.filter(({ status }) => status === "missing_pool").length;
+  const missingQuotes = days.length - loaded.length - waiting - missingPool;
+  const { available_sessions: minutes, requested_start_date: start, requested_end_date: end } = coverage;
+  const partial = loaded.length < days.length;
+  const gaps = [
+    missingQuotes > 0 && `${missingQuotes} 个交易日缺少买入日或次日分钟行情`,
+    waiting > 0 && `${waiting} 个交易日等待次日观察窗口结束`,
+    missingPool > 0 && `${missingPool} 个交易日缺少涨停池`,
+  ].filter(Boolean);
+
   return (
     <div className="card-surface space-y-2 p-4 text-xs text-slate-600 sm:p-5">
+      <h2 className={`text-sm font-bold ${partial ? "text-amber-800" : "text-slate-900"}`}>
+        {days.length === 0 ? "所选日期无可用样本" : partial ? "所选日期仅部分覆盖" : "回测数据覆盖"}
+      </h2>
+      <p>所选涨停日期 {dateRange(start, end)} · 核验到 {days.length} 个交易日</p>
       <p>
-        {entries.length
-          ? `可回放的涨停日期 ${entries[0]} 至 ${entries.at(-1)}（${entries.length} 个交易日）`
-          : "当前没有涨停日期具备完整的次日分时窗口"}
+        {loaded.length ? `实际加载涨停日期 ${dateRange(loaded[0].buy_date, loaded.at(-1)?.buy_date)}（${loaded.length} 个交易日）` : "暂无可加载的涨停日期"}
         {" · "}纳入 {coverage.included_samples} 笔 / {coverage.included_sessions} 个离场日
       </p>
+      {minutes.length > 0 && <p>腾讯分钟行情覆盖 {dateRange(minutes[0], minutes.at(-1))}（{minutes.length} 个交易日）</p>}
+      {gaps.length > 0 && <p className="text-amber-800">{gaps.join(" · ")}</p>}
+    </div>
+  );
+}
+
+function SampleCoverage({ coverage }: { coverage: ExitBacktestCoverage }) {
+  if (!coverage.entry_days?.length && !coverage.excluded.length) return null;
+  return (
+    <div className="card-surface space-y-2 p-4 text-xs text-slate-600 sm:p-5">
       {coverage.entry_days && coverage.entry_days.length > 0 && (
         <details>
           <summary className="cursor-pointer font-semibold">查看每日样本来源与覆盖</summary>
@@ -243,7 +291,8 @@ function SampleCoverage({ coverage }: { coverage: ExitBacktestCoverage }) {
                 {day.session_date && ` · ${day.session_date} 离场`}
                 {" · "}
                 {day.source ? `${poolSources[day.source]} · 匹配 ${day.matched ?? 0} 只`
-                  : day.status === "missing_pool" ? "缺少当日涨停池" : "买入日或次日超出覆盖，或观察尚未结束"}
+                  : day.status === "missing_pool" ? "缺少当日涨停池"
+                  : day.missing_minutes ? missingMinutesLabels[day.missing_minutes] : "缺少买入日或次日分钟行情"}
               </li>
             ))}
           </ul>

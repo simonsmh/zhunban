@@ -31,23 +31,28 @@ class BacktestMarketUnavailable(ValueError):
     pass
 
 
-async def _trading_days(client: httpx.AsyncClient, today: date) -> set[date]:
-    days = await _fuyao.trading_days(client, today - timedelta(days=45), today)
+async def _trading_days(client: httpx.AsyncClient, today: date, start_date: date | None = None) -> set[date]:
+    recent_start = today - timedelta(days=45)
+    start = min(recent_start, start_date or recent_start)
+    days = await _fuyao.trading_days(client, start, today)
     if len(days) >= 2:
         return days
     # The benchmark index trades on the same sessions as the A-share market.
-    fallback = await fetch_tencent_recent_trading_days(client)
+    # Pull daily bars for the requested calendar even when minute data starts much later.
+    count = 35 if start == recent_start else min(800, (today - start).days + 1)
+    fallback = await fetch_tencent_recent_trading_days(client, count=count)
     return days | {day for day in fallback if day <= today}
 
 
 async def recent_backtest_sessions(
     client: httpx.AsyncClient, now: datetime, horizon: int,
+    start_date: date | None = None,
 ) -> tuple[list[date], list[date]]:
     now = now.astimezone(SHANGHAI)
     today = now.date()
     until = datetime.combine(today, EXIT_START, SHANGHAI) + timedelta(minutes=horizon)
     calendar, index = await asyncio.gather(
-        _trading_days(client, today),
+        _trading_days(client, today, start_date),
         fetch_tencent_recent_sessions(client, SHANGHAI_INDEX),
     )
     if len(calendar) < 2 or not index:

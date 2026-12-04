@@ -165,11 +165,14 @@ class LimitUpDayCoverage(BaseModel):
     source: Literal["fuyao", "eastmoney"] | None = None
     status: Literal["loaded", "missing_pool", "unavailable_session"]
     matched: int | None = None
+    missing_minutes: Literal["entry", "exit", "pending_exit"] | None = None
 
 
 class LimitUpBacktestCoverage(PositionBacktestCoverage):
     available_entry_dates: list[date]
     entry_days: list[LimitUpDayCoverage]
+    requested_start_date: date | None = None
+    requested_end_date: date | None = None
 
 
 class InsufficientMarketSamples(ValueError):

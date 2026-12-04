@@ -44,6 +44,7 @@ async def test_eastmoney_full_closing_pool_requests_every_page_and_exact_day():
 
 @pytest.mark.asyncio
 async def test_limit_up_backtest_selects_market_samples_and_rolls_to_the_next_trading_day(monkeypatch, tmp_path):
+    first_requested = date(2026, 10, 8)
     friday = date(2026, 11, 27)
     thursday = date(2026, 11, 26)
     monday = date(2026, 11, 30)
@@ -56,8 +57,10 @@ async def test_limit_up_backtest_selects_market_samples_and_rolls_to_the_next_tr
             return cls(2026, 12, 2, 9, 34, tzinfo=tz)
 
     monkeypatch.setattr(routes, "datetime", MarketClock)
-    calendar = AsyncMock(return_value={thursday, friday, monday, tuesday, wednesday})
-    monkeypatch.setattr(portfolio_backtest, "_trading_days", calendar)
+    calendar = AsyncMock(return_value=set())
+    monkeypatch.setattr(portfolio_backtest._fuyao, "trading_days", calendar)
+    fallback_calendar = AsyncMock(return_value={first_requested, thursday, friday, monday, tuesday, wednesday})
+    monkeypatch.setattr(portfolio_backtest, "fetch_tencent_recent_trading_days", fallback_calendar)
 
     points = {i: (Decimal("11") - Decimal("0.1") * i, Decimal("11")) for i in range(6)}
     first = TencentMinuteSession(
@@ -120,7 +123,7 @@ async def test_limit_up_backtest_selects_market_samples_and_rolls_to_the_next_tr
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             options = {
                 "experiment": DEFAULT_EXIT_TRACKING.model_dump(), "horizon_minutes": 5,
-                "start_date": friday.isoformat(), "end_date": tuesday.isoformat(),
+                "start_date": first_requested.isoformat(), "end_date": tuesday.isoformat(),
                 "limit_up": {"min_streak": 2, "max_streak": 3, "shares": 200},
                 "optimize": True,
                 "include_timeline": True,
@@ -134,13 +137,20 @@ async def test_limit_up_backtest_selects_market_samples_and_rolls_to_the_next_tr
             assert report["baseline"]["net_pnl"] == float(calc_trade_fees("12.10", points[5][0], 200).net_pnl)
 
             coverage = report["coverage"]
+            assert coverage["requested_start_date"] == first_requested.isoformat()
+            assert coverage["requested_end_date"] == tuesday.isoformat()
+            assert calendar.await_args.args[1:] == (first_requested, wednesday)
+            assert fallback_calendar.await_args.kwargs["count"] > 35
             assert coverage["available_entry_dates"] == ["2026-11-27", "2026-11-30"]
             assert coverage["included_samples"] == 2
             assert [(day["buy_date"], day["session_date"], day["source"], day["status"]) for day in coverage["entry_days"]] == [
+                ("2026-10-08", "2026-11-26", None, "unavailable_session"),
+                ("2026-11-26", "2026-11-27", None, "unavailable_session"),
                 ("2026-11-27", "2026-11-30", "fuyao", "loaded"),
                 ("2026-11-30", "2026-12-01", "eastmoney", "loaded"),
                 ("2026-12-01", "2026-12-02", None, "unavailable_session"),
             ]
+            assert [day["missing_minutes"] for day in coverage["entry_days"]] == ["entry", "entry", None, None, "pending_exit"]
             assert {row["reason"] for row in coverage["excluded"]} == {
                 "missing_market", "incomplete_window", "invalid_entry", "unfilled_entry",
             }
