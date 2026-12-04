@@ -21,6 +21,7 @@ from app.engine.rules import PositionExitTick
 from app.engine.position_tracking import exit_tracking_blocker, is_exit_tracking_time
 from app.services.adapters import normalize_stock_code
 from app.services.chart_cache import SharedChartCache
+from app.services.limit_up_archive import archive_recent_limit_ups
 from app.services.market_data import (
     MARKET_TIMEZONE, OFFHOURS_REFRESH_SECONDS, evaluate_snapshot_risk, is_current_position_quote, poll_mode_for,
 )
@@ -193,6 +194,16 @@ async def _scheduled_news_sync() -> None:
         logger.debug("Scheduled news sync error: %s", exc)
 
 
+async def _scheduled_limit_up_archive() -> None:
+    try:
+        async with AsyncSessionLocal() as session:
+            saved = await archive_recent_limit_ups(session, datetime.now(MARKET_TIMEZONE))
+        if saved:
+            logger.info("Archived %d completed stock minute sessions", saved)
+    except Exception as exc:
+        logger.warning("Limit-up minute archive sync failed (will retry): %s", exc)
+
+
 async def _warm_live_market() -> None:
     try:
         snap = await market_service.refresh_market_snapshot()
@@ -249,6 +260,10 @@ async def lifespan(_app: FastAPI):
         id="news_sync",
         max_instances=1,
         coalesce=True,
+    )
+    scheduler.add_job(
+        _scheduled_limit_up_archive, "interval", hours=1, next_run_time=datetime.now(MARKET_TIMEZONE),
+        id="limit_up_archive", max_instances=1, coalesce=True, misfire_grace_time=None,
     )
     logger.info("Zhunban backend started (single-worker async monolith + real L5 orderbook scheduler)")
 

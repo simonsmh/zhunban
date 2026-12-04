@@ -4,7 +4,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import Boolean, Date, DateTime, Float, Integer, Numeric, String, Text, func
+from sqlalchemy import Boolean, Date, DateTime, Float, Integer, LargeBinary, Numeric, String, Text, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -17,6 +17,23 @@ class PositionTrackingProfile(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     parameters_json: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class ArchivedLimitUpPool(Base):
+    __tablename__ = "archived_limit_up_pools"
+
+    trade_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    next_trade_date: Mapped[date | None] = mapped_column(Date)
+    source: Mapped[str] = mapped_column(String(12), nullable=False)
+    rows_json: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class ArchivedStockMinutes(Base):
+    __tablename__ = "archived_stock_minutes"
+
+    trade_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    stock_code: Mapped[str] = mapped_column(String(6), primary_key=True)
+    minute_data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
 
 
 class WatchlistCandidateBatch(Base):

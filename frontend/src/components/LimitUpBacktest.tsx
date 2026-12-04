@@ -18,6 +18,9 @@ const exclusionLabels: Record<ExitBacktestCoverage["excluded"][number]["reason"]
   incomplete_window: "缺少完整的分钟价格或成交均价",
   missing_entry_market: "缺少买入日的可核验分时行情",
   unfilled_entry: "分钟行情未满足模拟买入条件",
+  outside_price_range: "当日涨停价超出实验区间",
+  outside_market_cap_range: "当日总市值超出实验区间",
+  missing_market_cap: "缺少当日总市值",
 };
 
 const poolSources = { fuyao: "扶摇", eastmoney: "东方财富" };
@@ -26,6 +29,13 @@ const missingMinutesLabels = {
   exit: "缺少下一交易日分钟行情",
   pending_exit: "等待下一交易日观察窗口结束",
 };
+const rangeFields = {
+  min_price: "最低涨停价（元）",
+  max_price: "最高涨停价（元）",
+  min_market_cap_yi: "最低总市值（亿元）",
+  max_market_cap_yi: "最高总市值（亿元）",
+} as const;
+type RangeField = keyof typeof rangeFields;
 
 export function LimitUpBacktest() {
   const { profile, draft, setDraft, loadError } = useExitParameterDraft();
@@ -35,6 +45,7 @@ export function LimitUpBacktest() {
   const [maxStreak, setMaxStreak] = useState("");
   const [shares, setShares] = useState("100");
   const [horizon, setHorizon] = useState("30");
+  const [ranges, setRanges] = useState({ min_price: "", max_price: "", min_market_cap_yi: "", max_market_cap_yi: "" });
   const [running, setRunning] = useState<"compare" | "optimize" | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -56,6 +67,12 @@ export function LimitUpBacktest() {
     const minimum = Number(minStreak);
     const maximum = maxStreak ? Number(maxStreak) : null;
     const quantity = Number(shares);
+    const bounds = {
+      min_price: ranges.min_price ? Number(ranges.min_price) : null,
+      max_price: ranges.max_price ? Number(ranges.max_price) : null,
+      min_market_cap_yi: ranges.min_market_cap_yi ? Number(ranges.min_market_cap_yi) : null,
+      max_market_cap_yi: ranges.max_market_cap_yi ? Number(ranges.max_market_cap_yi) : null,
+    };
 
     if (!parameters || !Number.isInteger(minutes) || minutes < 5 || minutes > 30) {
       setError("请填写有效实验参数，并设定 5–30 分钟的观察时长。");
@@ -74,6 +91,12 @@ export function LimitUpBacktest() {
       setError("每笔股数须为 100 的整数倍，最多 1000 万股。");
       return;
     }
+    if (Object.values(bounds).some((value) => value !== null && (!Number.isFinite(value) || value <= 0 || value > 1_000_000))
+      || (bounds.min_price !== null && bounds.max_price !== null && bounds.min_price > bounds.max_price)
+      || (bounds.min_market_cap_yi !== null && bounds.max_market_cap_yi !== null && bounds.min_market_cap_yi > bounds.max_market_cap_yi)) {
+      setError("请填写有效的股价和总市值区间，最低值须小于或等于最高值。");
+      return;
+    }
 
     setRunning(optimize ? "optimize" : "compare");
     setNotice(null);
@@ -87,7 +110,7 @@ export function LimitUpBacktest() {
       start_date: start || null,
       end_date: end || null,
       horizon_minutes: minutes,
-      limit_up: { min_streak: minimum, max_streak: maximum, shares: quantity },
+      limit_up: { min_streak: minimum, max_streak: maximum, shares: quantity, ...bounds },
     };
     const options = { ...sampleFilter, experiment: parameters, optimize, include_timeline: true };
     const inputKey = JSON.stringify(sampleFilter);
@@ -131,7 +154,7 @@ export function LimitUpBacktest() {
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="card-surface space-y-3 p-4 sm:p-5">
           <h2 className="text-sm font-bold text-slate-900">涨停样本范围</h2>
-          <p className="text-xs leading-relaxed text-slate-600">用收盘涨停池事后筛选沪深主板非 ST 样本。每笔需要买入日和下一交易日的分钟行情，日期留空时使用腾讯近期覆盖。</p>
+          <p className="text-xs leading-relaxed text-slate-600">用收盘涨停池事后筛选沪深主板非 ST 样本。优先读取本地分钟归档，日期留空时回测最近 4 个可用涨停日。</p>
           <fieldset className="grid grid-cols-2 gap-2.5" disabled={running !== null}>
             <legend className="sr-only">样本条件</legend>
             <label className="min-w-0 text-xs font-medium text-slate-700">涨停开始日期
@@ -152,6 +175,21 @@ export function LimitUpBacktest() {
             <label className="text-xs font-medium text-slate-700">次日观察（分钟）
               <input type="number" min={5} max={30} step={1} value={horizon} onChange={(event) => setHorizon(event.currentTarget.value)} className={inputClass} />
             </label>
+            <details className="col-span-2 text-xs text-slate-700">
+              <summary className="cursor-pointer font-semibold">筛选股价和总市值{Object.values(ranges).some(Boolean) ? "（已设置）" : "（可选）"}</summary>
+              <p className="mt-2 text-slate-600">使用当日涨停价及对应总市值，留空表示无该边界。</p>
+              <div className="mt-2 grid grid-cols-2 gap-2.5">
+                {(Object.keys(rangeFields) as RangeField[]).map((key) => (
+                  <label key={key} className="text-xs font-medium text-slate-700">{rangeFields[key]}
+                    <input type="number" inputMode="decimal" min="0.01" max="1000000" step="any" value={ranges[key]}
+                      onChange={(event) => {
+                        const value = event.currentTarget.value;
+                        setRanges((current) => ({ ...current, [key]: value }));
+                      }} className={inputClass} />
+                  </label>
+                ))}
+              </div>
+            </details>
           </fieldset>
           <details className="text-xs leading-relaxed text-slate-600">
             <summary className="cursor-pointer font-semibold">模拟口径</summary>
@@ -254,6 +292,7 @@ function CoverageSummary({ coverage }: { coverage: ExitBacktestCoverage }) {
   const missingPool = days.filter(({ status }) => status === "missing_pool").length;
   const missingQuotes = days.length - loaded.length - waiting - missingPool;
   const { available_sessions: minutes, requested_start_date: start, requested_end_date: end } = coverage;
+  const archive = coverage.archived_sessions ?? [];
   const partial = loaded.length < days.length;
   const gaps = [
     missingQuotes > 0 && `${missingQuotes} 个交易日缺少买入日或次日分钟行情`,
@@ -271,7 +310,8 @@ function CoverageSummary({ coverage }: { coverage: ExitBacktestCoverage }) {
         {loaded.length ? `实际加载涨停日期 ${dateRange(loaded[0].buy_date, loaded.at(-1)?.buy_date)}（${loaded.length} 个交易日）` : "暂无可加载的涨停日期"}
         {" · "}纳入 {coverage.included_samples} 笔 / {coverage.included_sessions} 个离场日
       </p>
-      {minutes.length > 0 && <p>腾讯分钟行情覆盖 {dateRange(minutes[0], minutes.at(-1))}（{minutes.length} 个交易日）</p>}
+      {minutes.length > 0 && <p>可用分钟行情 {dateRange(minutes[0], minutes.at(-1))}（{minutes.length} 个交易日）</p>}
+      {archive.length > 0 && <p>本地已归档 {archive.length} 个交易日 · 本次 {coverage.archived_samples ?? 0} 笔完整读取自归档</p>}
       {gaps.length > 0 && <p className="text-amber-800">{gaps.join(" · ")}</p>}
     </div>
   );

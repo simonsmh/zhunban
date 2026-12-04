@@ -1178,6 +1178,7 @@ class TencentMinuteSession:
     close_price: Decimal | None = None
     first_limit_touch: time | None = None
     reopen_trades: tuple[ReopenTrade, ...] = ()
+    minute_rows: tuple[str, ...] = field(default=(), repr=False, compare=False)
 
 
 async def fetch_tencent_recent_trading_days(client: httpx.AsyncClient, count: int = 35) -> set[date]:
@@ -1210,7 +1211,7 @@ async def fetch_tencent_recent_trading_days(client: httpx.AsyncClient, count: in
 
 
 async def fetch_tencent_recent_sessions(
-    client: httpx.AsyncClient, symbol: str,
+    client: httpx.AsyncClient, symbol: str, *, include_minutes: bool = False,
 ) -> dict[date, TencentMinuteSession]:
     """Opening minutes and intraday limit-up evidence for each recent session."""
     try:
@@ -1237,67 +1238,85 @@ async def fetch_tencent_recent_sessions(
             session_date = date.fromisoformat(raw["date"])
         except (KeyError, TypeError, ValueError):
             continue
-        try:
-            prev_close = Decimal(str(raw.get("prec")))
-            if not prev_close.is_finite() or not 0 < prev_close <= 1_000_000:
-                prev_close = None
-        except InvalidOperation:
-            prev_close = None
-
-        points = {}
-        duplicate_minutes = set()
-        close_price = None
-        limit_price = calc_limit_up_price(prev_close) if prev_close is not None else None
-        first_limit_touch = None
-        reopens = []
-        previous_clock = None
-        previous_volume = Decimal(0)
-        largest_reopen = Decimal(0)
-        for row in raw["data"]:
-            if not isinstance(row, str):
-                continue
-            parts = row.split()
-            if len(parts) < 4 or not (len(parts[0]) == 4 and parts[0].isascii() and parts[0].isdigit()):
-                continue
-            try:
-                clock = time(int(parts[0][:2]), int(parts[0][2:]))
-                minute = minutes_from_open(clock)
-                continuous = EXIT_START <= clock <= time(11, 30) or time(13) <= clock < CONTINUOUS_ENTRY_END
-                if not continuous and clock != time(15):
-                    continue
-                price, volume, amount = map(Decimal, parts[1:4])
-                if not all(value.is_finite() and value > 0 for value in (price, volume, amount)):
-                    continue
-                if price > 1_000_000:
-                    continue
-                if clock == time(15):
-                    close_price = price
-                    continue
-                if previous_clock is None or clock > previous_clock:
-                    consecutive = previous_clock is not None and minutes_from_open(previous_clock) + 1 == minute
-                    traded_shares = (volume - previous_volume) * 100
-                    if limit_price is not None and traded_shares > 0:
-                        if first_limit_touch is None and price == limit_price:
-                            first_limit_touch = clock
-                        elif first_limit_touch is not None and price < limit_price and consecutive and traded_shares > largest_reopen:
-                            reopens.append(ReopenTrade(clock, price, traded_shares))
-                            largest_reopen = traded_shares
-                    previous_clock, previous_volume = clock, volume
-                if not 0 <= minute <= 30:
-                    continue
-                # Stock volume is in lots of 100 shares; turnover is in yuan.
-                vwap = amount / (volume * 100)
-                if not 0 < vwap <= 1_000_000:
-                    continue
-            except (ValueError, DecimalException):
-                continue
-            if minute in points:
-                duplicate_minutes.add(minute)
-            points[minute] = (price, vwap)
-        for minute in duplicate_minutes:
-            del points[minute]
-        sessions[session_date] = TencentMinuteSession(prev_close, points, close_price, first_limit_touch, tuple(reopens))
+        sessions[session_date] = parse_tencent_minute_session(raw.get("prec"), raw["data"], include_minutes=include_minutes)
     return sessions
+
+
+def parse_tencent_minute_session(
+    raw_prev_close: Any, rows: list[str], *, include_minutes: bool = False,
+) -> TencentMinuteSession:
+    try:
+        prev_close = Decimal(str(raw_prev_close))
+        if not prev_close.is_finite() or not 0 < prev_close <= 1_000_000:
+            prev_close = None
+    except InvalidOperation:
+        prev_close = None
+
+    points = {}
+    duplicate_minutes = set()
+    minutes: dict[time, str] = {}
+    conflicting_minutes = False
+    close_price = None
+    limit_price = calc_limit_up_price(prev_close) if prev_close is not None else None
+    first_limit_touch = None
+    reopens = []
+    previous_clock = None
+    previous_volume = Decimal(0)
+    largest_reopen = Decimal(0)
+    for row in rows:
+        if not isinstance(row, str):
+            continue
+        parts = row.split()
+        if len(parts) < 4 or not (len(parts[0]) == 4 and parts[0].isascii() and parts[0].isdigit()):
+            continue
+        try:
+            clock = time(int(parts[0][:2]), int(parts[0][2:]))
+            minute = minutes_from_open(clock)
+            continuous = EXIT_START <= clock <= time(11, 30) or time(13) <= clock < CONTINUOUS_ENTRY_END
+            if not continuous and not CONTINUOUS_ENTRY_END <= clock <= time(15):
+                continue
+            price, volume, amount = map(Decimal, parts[1:4])
+            if include_minutes and (
+                price.is_finite() and 0 < price <= 1_000_000
+                and volume.is_finite() and volume >= 0 and amount.is_finite() and amount >= 0
+            ):
+                normalized = " ".join(parts[:4])
+                conflicting_minutes |= minutes.setdefault(clock, normalized) != normalized
+            if not continuous and clock != time(15):
+                continue
+            if not all(value.is_finite() and value > 0 for value in (price, volume, amount)):
+                continue
+            if price > 1_000_000:
+                continue
+            if clock == time(15):
+                close_price = price
+                continue
+            if previous_clock is None or clock > previous_clock:
+                consecutive = previous_clock is not None and minutes_from_open(previous_clock) + 1 == minute
+                traded_shares = (volume - previous_volume) * 100
+                if limit_price is not None and traded_shares > 0:
+                    if first_limit_touch is None and price == limit_price:
+                        first_limit_touch = clock
+                    elif first_limit_touch is not None and price < limit_price and consecutive and traded_shares > largest_reopen:
+                        reopens.append(ReopenTrade(clock, price, traded_shares))
+                        largest_reopen = traded_shares
+                previous_clock, previous_volume = clock, volume
+            if not 0 <= minute <= 30:
+                continue
+            # Stock volume is in lots of 100 shares; turnover is in yuan.
+            vwap = amount / (volume * 100)
+            if not 0 < vwap <= 1_000_000:
+                continue
+        except (ValueError, DecimalException):
+            continue
+        if minute in points:
+            duplicate_minutes.add(minute)
+        points[minute] = (price, vwap)
+    for minute in duplicate_minutes:
+        del points[minute]
+    # Both sessions include their first and last timestamps, including the closing auction.
+    full_rows = tuple(minutes[clock] for clock in sorted(minutes)) if len(minutes) == 242 and not conflicting_minutes else ()
+    return TencentMinuteSession(prev_close, points, close_price, first_limit_touch, tuple(reopens), full_rows)
 
 
 async def fetch_eastmoney_stock_announcements(

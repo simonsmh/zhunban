@@ -44,6 +44,7 @@ async def test_eastmoney_full_closing_pool_requests_every_page_and_exact_day():
 
 @pytest.mark.asyncio
 async def test_limit_up_backtest_selects_market_samples_and_rolls_to_the_next_trading_day(monkeypatch, tmp_path):
+    monkeypatch.setattr(limit_up_backtest, "_closing_pools", {})
     first_requested = date(2026, 10, 8)
     friday = date(2026, 11, 27)
     thursday = date(2026, 11, 26)

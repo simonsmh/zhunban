@@ -338,6 +338,10 @@ interface LimitUpSelection {
   min_streak: number;
   max_streak: number | null;
   shares: number;
+  min_price?: number | null;
+  max_price?: number | null;
+  min_market_cap_yi?: number | null;
+  max_market_cap_yi?: number | null;
 }
 
 export type ExitBacktestInput = ({
@@ -390,6 +394,8 @@ export interface ExitBacktestCoverage {
   included_samples: number;
   included_sessions: number;
   available_entry_dates?: string[];
+  archived_sessions?: string[];
+  archived_samples?: number;
   requested_start_date?: string | null;
   requested_end_date?: string | null;
   entry_days?: Array<{
@@ -407,7 +413,7 @@ export interface ExitBacktestCoverage {
     buy_date: string;
     session_date: string;
     reason: "demo" | "invalid_entry" | "unavailable_session" | "missing_market" | "incomplete_window"
-      | "missing_entry_market" | "unfilled_entry";
+      | "missing_entry_market" | "unfilled_entry" | "outside_price_range" | "outside_market_cap_range" | "missing_market_cap";
   }>;
 }
 

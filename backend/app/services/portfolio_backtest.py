@@ -67,13 +67,16 @@ async def recent_backtest_sessions(
 
 
 async def fetch_backtest_quotes(
-    client: httpx.AsyncClient, codes: list[str],
+    client: httpx.AsyncClient, codes: list[str], *, include_minutes: bool = False,
 ) -> dict[str, dict[date, TencentMinuteSession]]:
     slots = asyncio.Semaphore(12)
 
     async def fetch(code: str) -> tuple[str, dict[date, TencentMinuteSession]]:
         async with slots:
-            return code, await fetch_tencent_recent_sessions(client, to_tencent_symbol(code))
+            symbol = to_tencent_symbol(code)
+            if include_minutes:
+                return code, await fetch_tencent_recent_sessions(client, symbol, include_minutes=True)
+            return code, await fetch_tencent_recent_sessions(client, symbol)
 
     return dict(await asyncio.gather(*(fetch(code) for code in dict.fromkeys(codes))))
 

@@ -808,7 +808,7 @@ async def exit_backtest(request: ExitBacktestRequest, db: AsyncSession = Depends
     await db.rollback()
     try:
         if request.source == "limit_up":
-            histories, coverage = await prepare_limit_up_backtest(request, datetime.now(MARKET_TIMEZONE))
+            histories, coverage = await prepare_limit_up_backtest(db, request, datetime.now(MARKET_TIMEZONE))
             return await run_in_threadpool(run_market_backtest, request, baseline, histories, coverage)
         if request.source == "positions":
             histories, coverage = await prepare_position_backtest(db, request, datetime.now(MARKET_TIMEZONE))

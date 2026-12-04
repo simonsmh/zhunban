@@ -39,11 +39,21 @@ class LimitUpSelection(BaseModel):
     min_streak: int = Field(default=1, ge=1)
     max_streak: int | None = Field(default=None, ge=1)
     shares: int = Field(default=100, ge=100, le=10_000_000, multiple_of=100)
+    min_price: Decimal | None = Field(default=None, gt=0, le=1_000_000)
+    max_price: Decimal | None = Field(default=None, gt=0, le=1_000_000)
+    min_market_cap_yi: Decimal | None = Field(default=None, gt=0, le=1_000_000)
+    max_market_cap_yi: Decimal | None = Field(default=None, gt=0, le=1_000_000)
 
     @model_validator(mode="after")
-    def validate_streak(self) -> LimitUpSelection:
+    def validate_ranges(self) -> LimitUpSelection:
         if self.max_streak is not None and self.min_streak > self.max_streak:
             raise ValueError("最高连板数不能小于最低连板数")
+        for low, high, name in (
+            (self.min_price, self.max_price, "股价"),
+            (self.min_market_cap_yi, self.max_market_cap_yi, "总市值"),
+        ):
+            if low is not None and high is not None and low > high:
+                raise ValueError(f"最高{name}不能小于最低{name}")
         return self
 
 
@@ -137,7 +147,7 @@ class ReplayExpired(ValueError):
 
 PositionExclusionReason = Literal[
     "demo", "invalid_entry", "unavailable_session", "missing_market", "incomplete_window",
-    "missing_entry_market", "unfilled_entry",
+    "missing_entry_market", "unfilled_entry", "outside_price_range", "outside_market_cap_range", "missing_market_cap",
 ]
 
 
@@ -173,6 +183,8 @@ class LimitUpBacktestCoverage(PositionBacktestCoverage):
     entry_days: list[LimitUpDayCoverage]
     requested_start_date: date | None = None
     requested_end_date: date | None = None
+    archived_sessions: list[date] = Field(default_factory=list)
+    archived_samples: int = 0
 
 
 class InsufficientMarketSamples(ValueError):
