@@ -27,7 +27,7 @@ _position_code = re.compile(r"(?:SH|SZ|[01]\.)?([0-9]{6})(?:\.(?:SH|SZ))?", re.I
 _fuyao = FuyaoMarketData()
 
 
-class PositionMarketUnavailable(ValueError):
+class BacktestMarketUnavailable(ValueError):
     pass
 
 
@@ -40,26 +40,44 @@ async def _trading_days(client: httpx.AsyncClient, today: date) -> set[date]:
     return days | {day for day in fallback if day <= today}
 
 
+async def recent_backtest_sessions(
+    client: httpx.AsyncClient, now: datetime, horizon: int,
+) -> tuple[list[date], list[date]]:
+    now = now.astimezone(SHANGHAI)
+    today = now.date()
+    until = datetime.combine(today, EXIT_START, SHANGHAI) + timedelta(minutes=horizon)
+    calendar, index = await asyncio.gather(
+        _trading_days(client, today),
+        fetch_tencent_recent_sessions(client, SHANGHAI_INDEX),
+    )
+    if len(calendar) < 2 or not index:
+        raise BacktestMarketUnavailable("近期交易日历或分时行情暂不可用，请稍后重试")
+    completed = {
+        day for day, tape in index.items()
+        if horizon in tape.points and (day < today or day == today and now >= until)
+    }
+    # The daily index can lag during the active session. The intraday window confirms this date.
+    days = sorted(calendar | completed)
+    return days, sorted(completed.intersection(days[1:]))
+
+
+async def fetch_backtest_quotes(
+    client: httpx.AsyncClient, codes: list[str],
+) -> dict[str, dict[date, TencentMinuteSession]]:
+    slots = asyncio.Semaphore(12)
+
+    async def fetch(code: str) -> tuple[str, dict[date, TencentMinuteSession]]:
+        async with slots:
+            return code, await fetch_tencent_recent_sessions(client, to_tencent_symbol(code))
+
+    return dict(await asyncio.gather(*(fetch(code) for code in dict.fromkeys(codes))))
+
+
 async def prepare_position_backtest(
     db: AsyncSession, request: ExitBacktestRequest, now: datetime,
 ) -> tuple[list[tuple[Entry, list[tuple[Decimal, Decimal]]]], PositionBacktestCoverage]:
-    today = now.astimezone(SHANGHAI).date()
-    until = datetime.combine(today, EXIT_START, SHANGHAI) + timedelta(minutes=request.horizon_minutes)
     async with httpx.AsyncClient() as client:
-        calendar, index = await asyncio.gather(
-            _trading_days(client, today),
-            fetch_tencent_recent_sessions(client, SHANGHAI_INDEX),
-        )
-        if len(calendar) < 2 or not index:
-            raise PositionMarketUnavailable("近期交易日历或分时行情暂不可用，请稍后重试")
-
-        completed = {
-            day for day, tape in index.items()
-            if request.horizon_minutes in tape.points and (day < today or day == today and now >= until)
-        }
-        # The daily index can lag during the active session. A completed intraday window confirms this date.
-        days = sorted(calendar | completed)
-        available = sorted(completed.intersection(days[1:]))
+        days, available = await recent_backtest_sessions(client, now, request.horizon_minutes)
         coverage = PositionBacktestCoverage(
             available_sessions=available, included_samples=0, included_sessions=0, excluded=[],
         )
@@ -103,19 +121,12 @@ async def prepare_position_backtest(
             else:
                 candidates.append((position, code[1], session_date))
 
-        slots = asyncio.Semaphore(8)
-
-        async def fetch(symbol: str) -> tuple[str, dict[date, TencentMinuteSession]]:
-            async with slots:
-                return symbol, await fetch_tencent_recent_sessions(client, symbol)
-
-        symbols = list(dict.fromkeys(to_tencent_symbol(code) for _, code, _ in candidates))
-        quotes = dict(await asyncio.gather(*(fetch(symbol) for symbol in symbols)))
+        quotes = await fetch_backtest_quotes(client, [code for _, code, _ in candidates])
 
     histories = []
     minutes = range(request.horizon_minutes + 1)
     for position, code, session_date in candidates:
-        tape = quotes[to_tencent_symbol(code)].get(session_date)
+        tape = quotes[code].get(session_date)
         if tape is None or tape.prev_close is None:
             coverage.excluded.append(_excluded(position, session_date, "missing_market"))
         elif any(minute not in tape.points for minute in minutes):

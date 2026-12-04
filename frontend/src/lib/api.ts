@@ -94,7 +94,7 @@ export const api = {
   saveExitTracking: (parameters: ExitTrackingParameters) =>
     request<ExitTrackingParameters>("/api/portfolio/exit-tracking", { method: "PUT", body: JSON.stringify(parameters) }),
   runExitBacktest: (input: ExitBacktestInput) =>
-    request<ExitBacktestResult>("/api/portfolio/exit-backtest", { method: "POST", body: JSON.stringify(input) }),
+    request<ExitBacktestResult>("/api/backtests/exit", { method: "POST", body: JSON.stringify(input) }),
   getMarketOverview: () => request<MarketOverview>(MARKET_OVERVIEW_PATH, { cache: "default" }),
   getMarketKline,
   switchScenario: async (scenario: string) => {

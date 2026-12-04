@@ -46,14 +46,15 @@ from app.engine.calculator import (
     to_decimal,
 )
 from app.engine.exit_backtest import (
-    CSV_COLUMNS, ExitBacktestRequest, InsufficientPositionSamples, ReplayExpired, run_exit_backtest, run_position_backtest,
+    CSV_COLUMNS, ExitBacktestRequest, InsufficientMarketSamples, ReplayExpired, run_exit_backtest, run_market_backtest,
 )
 from app.engine.position_tracking import DEFAULT_EXIT_TRACKING, ExitTrackingParameters, exit_tracking_blocker, is_exit_tracking_time
 from app.engine.rules import MarketRiskEvaluation, PositionExitTick, RuleEngine, RuleSignal
 from app.services.adapters import LiveOrderbookSnapshot, normalize_stock_code, search_a_share_symbols
 from app.services.market_data import MARKET_TIMEZONE, MarketDataService, evaluate_snapshot_risk, is_current_position_quote
 from app.services.news_service import sync_live_news_and_announcements
-from app.services.portfolio_backtest import PositionMarketUnavailable, prepare_position_backtest
+from app.services.limit_up_backtest import prepare_limit_up_backtest
+from app.services.portfolio_backtest import BacktestMarketUnavailable, prepare_position_backtest
 from app.services.push_service import push_service
 from app.services.ws_manager import ws_manager
 
@@ -800,17 +801,21 @@ async def update_exit_tracking(
 
 
 @router.post("/api/portfolio/exit-backtest")
+@router.post("/api/backtests/exit")
 async def exit_backtest(request: ExitBacktestRequest, db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     baseline = await get_exit_tracking_parameters(db)
     await db.rollback()
     try:
+        if request.source == "limit_up":
+            histories, coverage = await prepare_limit_up_backtest(request, datetime.now(MARKET_TIMEZONE))
+            return await run_in_threadpool(run_market_backtest, request, baseline, histories, coverage)
         if request.source == "positions":
             histories, coverage = await prepare_position_backtest(db, request, datetime.now(MARKET_TIMEZONE))
-            return await run_in_threadpool(run_position_backtest, request, baseline, histories, coverage)
+            return await run_in_threadpool(run_market_backtest, request, baseline, histories, coverage)
         return await run_in_threadpool(run_exit_backtest, request, baseline)
-    except PositionMarketUnavailable as exc:
+    except BacktestMarketUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except InsufficientPositionSamples as exc:
+    except InsufficientMarketSamples as exc:
         raise HTTPException(status_code=422, detail={
             "message": str(exc),
             "coverage": exc.coverage.model_dump(mode="json"),

@@ -717,7 +717,7 @@ async def fetch_market_breadth_xuangubao(client: httpx.AsyncClient) -> Optional[
 
 
 async def fetch_eastmoney_topic_pool(
-    client: httpx.AsyncClient, endpoint: str, trade_date_str: str, page_size: int = 150
+    client: httpx.AsyncClient, endpoint: str, trade_date_str: str, page_size: int = 150, page: int = 0,
 ) -> Optional[dict[str, Any]]:
     """Fetch EastMoney push2ex pool (getTopicZTPool / getTopicZBPool / getTopicDTPool)."""
     url = f"https://push2ex.eastmoney.com/{endpoint}"
@@ -725,7 +725,7 @@ async def fetch_eastmoney_topic_pool(
     params = {
         "ut": "7eea3edcaed734bea9cbfc24409ed989",
         "dpt": "wz.ztzt",
-        "Pageindex": "0",
+        "Pageindex": str(page),
         "pagesize": str(page_size),
         "sort": sort_by,
         "date": trade_date_str,
@@ -741,6 +741,37 @@ async def fetch_eastmoney_topic_pool(
     except Exception as exc:
         logger.debug("EastMoney %s (%s) fetch failed: %s", endpoint, trade_date_str, exc)
         return None
+
+
+async def fetch_eastmoney_closing_limit_ups(client: httpx.AsyncClient, day: date) -> list[dict[str, Any]] | None:
+    day_str = day.strftime("%Y%m%d")
+    page_size = 500
+    rows: dict[str, dict[str, Any]] = {}
+    received = 0
+    total = None
+    page = 0
+    while True:
+        data = await fetch_eastmoney_topic_pool(client, "getTopicZTPool", day_str, page_size, page)
+        if data is None:
+            return None
+        count, items = data.get("tc"), data.get("pool")
+        if type(count) is not int or not 0 <= count <= 10000 or (total is not None and count != total):
+            return None
+        total = count
+        if not isinstance(items, list) or len(items) != min(page_size, total - received):
+            return None
+        for item in items:
+            code = item.get("c") if isinstance(item, dict) else None
+            if not isinstance(code, str) or not code.isascii() or not code.isdigit() or len(code) != 6:
+                return None
+            existing = rows.setdefault(code, item)
+            if any(existing.get(field) != item.get(field) for field in ("n", "p", "lbc")):
+                # Conflicting entries for the same symbol cannot supply a backtest entry.
+                rows[code] = {**existing, "p": None, "lbc": None}
+        received += len(items)
+        if received == total:
+            return list(rows.values())
+        page += 1
 
 
 async def fetch_live_pools_bundle(client: httpx.AsyncClient) -> Optional[dict[str, Any]]:
@@ -1137,6 +1168,7 @@ async def fetch_intraday_minute_bars(
 class TencentMinuteSession:
     prev_close: Decimal | None
     points: dict[int, tuple[Decimal, Decimal]]
+    close_price: Decimal | None = None
 
 
 async def fetch_tencent_recent_trading_days(client: httpx.AsyncClient, count: int = 35) -> set[date]:
@@ -1205,6 +1237,7 @@ async def fetch_tencent_recent_sessions(
 
         points = {}
         duplicate_minutes = set()
+        close_price = None
         for row in raw["data"]:
             if not isinstance(row, str):
                 continue
@@ -1214,14 +1247,19 @@ async def fetch_tencent_recent_sessions(
             try:
                 clock = time(int(parts[0][:2]), int(parts[0][2:]))
                 minute = minutes_from_open(clock)
-                if not 0 <= minute <= 30:
+                if not (0 <= minute <= 30 or clock == time(15)):
                     continue
                 price, volume, amount = map(Decimal, parts[1:4])
                 if not all(value.is_finite() and value > 0 for value in (price, volume, amount)):
                     continue
+                if price > 1_000_000:
+                    continue
+                if clock == time(15):
+                    close_price = price
+                    continue
                 # Stock volume is in lots of 100 shares; turnover is in yuan.
                 vwap = amount / (volume * 100)
-                if price > 1_000_000 or not 0 < vwap <= 1_000_000:
+                if not 0 < vwap <= 1_000_000:
                     continue
             except (ValueError, DecimalException):
                 continue
@@ -1230,7 +1268,7 @@ async def fetch_tencent_recent_sessions(
             points[minute] = (price, vwap)
         for minute in duplicate_minutes:
             del points[minute]
-        sessions[session_date] = TencentMinuteSession(prev_close, points)
+        sessions[session_date] = TencentMinuteSession(prev_close, points, close_price)
     return sessions
 
 

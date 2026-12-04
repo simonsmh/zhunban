@@ -8,6 +8,7 @@ import {
   AlertOctagon,
   Bell,
   Briefcase,
+  ChartNoAxesCombined,
   ChevronRight,
   Crosshair,
   Newspaper,
@@ -24,6 +25,7 @@ const NAV_ITEMS = [
   { href: "/", label: "情绪总览", shortLabel: "总览", icon: Activity },
   { href: "/watchlist", label: "预案与指令", shortLabel: "打板", icon: Crosshair },
   { href: "/portfolio", label: "持仓与归因", shortLabel: "持仓", icon: Briefcase },
+  { href: "/backtest", label: "回测策略", shortLabel: "回测", icon: ChartNoAxesCombined },
   { href: "/news", label: "公告排雷", shortLabel: "排雷", icon: Newspaper },
   { href: "/alerts", label: "告警订阅", shortLabel: "告警", icon: Bell },
 ];
@@ -237,6 +239,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   <Link
                     key={item.href}
                     href={item.href}
+                    aria-current={active ? "page" : undefined}
                     className={`btn-tactile flex items-center justify-between px-3 py-2.5 rounded-xl text-[13px] font-semibold transition-all ${
                       active
                         ? "bg-slate-900 text-white shadow-sm"
@@ -319,7 +322,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Mobile Bottom PWA Navigation */}
       <nav
         aria-label="移动端底部导航"
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] flex items-center justify-around"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 grid grid-cols-6 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))]"
       >
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
@@ -328,7 +331,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <Link
               key={item.href}
               href={item.href}
-              className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl text-[11px] font-semibold transition-colors ${
+              aria-current={active ? "page" : undefined}
+              aria-label={item.label}
+              className={`flex min-h-11 flex-col items-center justify-center gap-0.5 px-1 py-1 rounded-xl text-[11px] font-semibold transition-colors ${
                 active ? "text-red-600 bg-red-50/70" : "text-slate-500"
               }`}
             >

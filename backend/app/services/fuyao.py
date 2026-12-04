@@ -100,7 +100,10 @@ def _pool_rows(rows: list[dict[str, Any]], kind: str) -> list[dict[str, Any]] | 
                 or (at == 92500 and opens is None)
             ):
                 return None
-            normalized.update(lbc=boards, zbc=opens, fund=_number(row.get("seal_money")))
+            normalized.update(
+                lbc=boards, zbc=opens, fund=_number(row.get("seal_money")),
+                close_price=row.get("last_price"), is_new=row.get("is_new") is True,
+            )
             # With no reopening, the reported seal minute is both the first and the last.
             if type(opens) is int and opens == 0:
                 normalized.update(fbt=at, lbt=at)
@@ -306,15 +309,17 @@ class FuyaoMarketData:
                 return _pool_rows(entries, kind)
             page += 1
 
-    async def _previous_limit_up(
+    async def closing_limit_up_pool(
         self, client: httpx.AsyncClient, day: date, now: datetime,
-    ) -> list[dict[str, Any]]:
+    ) -> list[dict[str, Any]] | None:
+        if not self.enabled or day >= now.date():
+            return None
         rows = self._closing_pools.get(day)
         if rows is None:
             rows = await self._limit_pool(client, "up", day, now)
             if rows is not None:
                 self._closing_pools[day] = rows
-        return rows or []
+        return rows
 
     async def _prior_winner_changes(
         self, client: httpx.AsyncClient, symbols: list[str], day: date, now: datetime,
@@ -381,8 +386,8 @@ class FuyaoMarketData:
         async def prior_changes() -> list[float]:
             if len(eligible) < 2 or day != today:
                 return []
-            prior = await self._previous_limit_up(client, eligible[-2], now)
-            return await self._prior_winner_changes(client, [row["symbol"] for row in prior[:60]], day, now)
+            prior = await self.closing_limit_up_pool(client, eligible[-2], now)
+            return await self._prior_winner_changes(client, [row["symbol"] for row in (prior or [])[:60]], day, now)
 
         changes, _ = await asyncio.gather(prior_changes(), self._update_industries(client, zt))
         return summarize_limit_pools(day, zt, zb, dt, changes, source="fuyao_pools")

@@ -18,7 +18,7 @@ from threading import Lock
 from time import monotonic
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.engine.calculator import calc_limit_up_price, calc_trade_fees
 from app.engine.position_tracking import ExitTrackingParameters, minutes_from_open
@@ -32,10 +32,25 @@ STOCK_CODE = re.compile(r"(?:00[0-3]|60[0135])[0-9]{3}")
 PRICE = re.compile(r"[0-9]+(?:\.[0-9]{1,4})?")
 
 
+class LimitUpSelection(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    min_streak: int = Field(default=1, ge=1)
+    max_streak: int | None = Field(default=None, ge=1)
+    shares: int = Field(default=100, ge=100, le=10_000_000, multiple_of=100)
+
+    @model_validator(mode="after")
+    def validate_streak(self) -> LimitUpSelection:
+        if self.max_streak is not None and self.min_streak > self.max_streak:
+            raise ValueError("最高连板数不能小于最低连板数")
+        return self
+
+
 class ExitBacktestRequest(BaseModel):
     csv_text: str | None = Field(default=None, min_length=1, max_length=2_000_000)
     replay_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
-    source: Literal["positions"] | None = None
+    source: Literal["positions", "limit_up"] | None = None
+    limit_up: LimitUpSelection | None = None
     experiment: ExitTrackingParameters
     start_date: date | None = None
     end_date: date | None = None
@@ -45,7 +60,9 @@ class ExitBacktestRequest(BaseModel):
     @model_validator(mode="after")
     def validate_input(self) -> ExitBacktestRequest:
         if sum(value is not None for value in (self.csv_text, self.replay_id, self.source)) != 1:
-            raise ValueError("请选择持仓数据、CSV 或已有回测编号")
+            raise ValueError("请选择样本来源、CSV 或已有回测编号")
+        if self.limit_up is not None and self.source != "limit_up" and self.replay_id is None:
+            raise ValueError("涨停筛选参数仅适用于涨停池回测")
         if self.start_date and self.end_date and self.start_date > self.end_date:
             raise ValueError("开始日期不能晚于结束日期")
         return self
@@ -107,7 +124,7 @@ PositionExclusionReason = Literal["demo", "invalid_entry", "unavailable_session"
 
 
 class ExcludedPosition(BaseModel):
-    position_id: int
+    position_id: int | None = None
     stock_code: str
     stock_name: str
     buy_date: date
@@ -122,7 +139,20 @@ class PositionBacktestCoverage(BaseModel):
     excluded: list[ExcludedPosition]
 
 
-class InsufficientPositionSamples(ValueError):
+class LimitUpDayCoverage(BaseModel):
+    buy_date: date
+    session_date: date | None
+    source: Literal["fuyao", "eastmoney"] | None = None
+    status: Literal["loaded", "missing_pool", "unavailable_session"]
+    matched: int | None = None
+
+
+class LimitUpBacktestCoverage(PositionBacktestCoverage):
+    available_entry_dates: list[date]
+    entry_days: list[LimitUpDayCoverage]
+
+
+class InsufficientMarketSamples(ValueError):
     def __init__(self, message: str, coverage: PositionBacktestCoverage, replay_id: str | None):
         super().__init__(message)
         self.coverage = coverage
@@ -134,14 +164,15 @@ class BacktestReplay:
     samples: tuple[Sample, ...]
     excluded: int
     expires_at: float
-    coverage: PositionBacktestCoverage | None = None
+    coverage: PositionBacktestCoverage | LimitUpBacktestCoverage | None = None
 
 
 REPLAY_TTL_SECONDS = 300
 MAX_REPLAYS = 2
 _replay_secret = secrets.token_bytes(32)
 _replay_lock = Lock()
-_replays: OrderedDict[tuple[str, date | None, date | None, int], BacktestReplay] = OrderedDict()
+ReplayKey = tuple[str, date | None, date | None, int, LimitUpSelection | None]
+_replays: OrderedDict[ReplayKey, BacktestReplay] = OrderedDict()
 
 
 def _price(raw: str) -> Decimal:
@@ -160,8 +191,8 @@ def _minute(raw: str) -> int:
     return minutes_from_open(at)
 
 
-def _replay_key(request: ExitBacktestRequest, replay_id: str) -> tuple[str, date | None, date | None, int]:
-    return replay_id, request.start_date, request.end_date, request.horizon_minutes
+def _replay_key(request: ExitBacktestRequest, replay_id: str) -> ReplayKey:
+    return replay_id, request.start_date, request.end_date, request.horizon_minutes, request.limit_up
 
 
 def _store_replay(request: ExitBacktestRequest, replay_id: str, replay: BacktestReplay) -> None:
@@ -410,11 +441,11 @@ def run_exit_backtest(request: ExitBacktestRequest, baseline: ExitTrackingParame
     return _run_replay(request, baseline, replay, replay_id)
 
 
-def run_position_backtest(
+def run_market_backtest(
     request: ExitBacktestRequest,
     baseline: ExitTrackingParameters,
     histories: Sequence[tuple[Entry, Sequence[tuple[Decimal, Decimal]]]],
-    coverage: PositionBacktestCoverage,
+    coverage: PositionBacktestCoverage | LimitUpBacktestCoverage,
 ) -> dict[str, Any]:
     samples = tuple(_compile_sample(entry, points) for entry, points in sorted(
         histories, key=lambda history: history[0].session_date,
@@ -432,7 +463,8 @@ def _run_replay(
     samples = replay.samples
     if not samples:
         if replay.coverage is not None:
-            raise InsufficientPositionSamples("所选日期没有可回测的完整持仓样本", replay.coverage, None)
+            label = "涨停板" if isinstance(replay.coverage, LimitUpBacktestCoverage) else "持仓"
+            raise InsufficientMarketSamples(f"所选范围内没有可回测的完整{label}样本", replay.coverage, None)
         raise ValueError("没有覆盖完整观察窗口的样本，请提供 09:30 起每分钟的数据")
     training = None
     omitted_sessions = 0
@@ -445,7 +477,7 @@ def _run_replay(
         if not half:
             message = "寻优至少需要两个不同交易日的完整样本，分别用于训练和验证"
             if replay.coverage is not None:
-                raise InsufficientPositionSamples(message, replay.coverage, replay_id)
+                raise InsufficientMarketSamples(message, replay.coverage, replay_id)
             raise ValueError(message)
         training = [sample for sample in samples if sample.session_date <= sessions[half - 1]]
         comparison = [sample for sample in samples if sample.session_date >= sessions[-half]]

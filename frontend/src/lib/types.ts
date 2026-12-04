@@ -334,18 +334,32 @@ export interface ExitTrackingProfile {
   defaults: ExitTrackingParameters;
 }
 
+interface LimitUpSelection {
+  min_streak: number;
+  max_streak: number | null;
+  shares: number;
+}
+
 export type ExitBacktestInput = ({
   csv_text: string;
   replay_id?: never;
   source?: never;
+  limit_up?: never;
 } | {
   replay_id: string;
   csv_text?: never;
   source?: never;
+  limit_up?: LimitUpSelection;
 } | {
   source: "positions";
   csv_text?: never;
   replay_id?: never;
+  limit_up?: never;
+} | {
+  source: "limit_up";
+  csv_text?: never;
+  replay_id?: never;
+  limit_up: LimitUpSelection;
 }) & {
   experiment: ExitTrackingParameters;
   start_date: string | null;
@@ -374,8 +388,16 @@ export interface ExitBacktestCoverage {
   available_sessions: string[];
   included_samples: number;
   included_sessions: number;
+  available_entry_dates?: string[];
+  entry_days?: Array<{
+    buy_date: string;
+    session_date: string | null;
+    source: "fuyao" | "eastmoney" | null;
+    status: "loaded" | "missing_pool" | "unavailable_session";
+    matched: number | null;
+  }>;
   excluded: Array<{
-    position_id: number;
+    position_id: number | null;
     stock_code: string;
     stock_name: string;
     buy_date: string;
