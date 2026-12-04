@@ -48,6 +48,7 @@ from app.engine.calculator import (
 from app.engine.exit_backtest import (
     CSV_COLUMNS, ExitBacktestRequest, InsufficientMarketSamples, ReplayExpired, run_exit_backtest, run_market_backtest,
 )
+from app.engine.exit_timeline import TimelinePhase, TimelineScheme, build_stock_timeline, build_timeline
 from app.engine.position_tracking import DEFAULT_EXIT_TRACKING, ExitTrackingParameters, exit_tracking_blocker, is_exit_tracking_time
 from app.engine.rules import MarketRiskEvaluation, PositionExitTick, RuleEngine, RuleSignal
 from app.services.adapters import LiveOrderbookSnapshot, normalize_stock_code, search_a_share_symbols
@@ -820,11 +821,29 @@ async def exit_backtest(request: ExitBacktestRequest, db: AsyncSession = Depends
             "message": str(exc),
             "coverage": exc.coverage.model_dump(mode="json"),
             "replay_id": exc.replay_id,
+            "timeline_id": exc.timeline_id,
         }) from exc
     except ReplayExpired as exc:
         raise HTTPException(status_code=410, detail=str(exc)) from exc
     except (ValueError, csv.Error) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/api/backtests/exit/timeline")
+async def read_exit_timeline(
+    timeline_id: str = Query(pattern=r"^[0-9a-f]{32}$"),
+    phase: TimelinePhase = "full",
+    scheme: TimelineScheme = "experiment",
+    sample_id: int | None = Query(default=None, ge=0),
+) -> dict[str, Any]:
+    try:
+        if sample_id is not None:
+            return await run_in_threadpool(build_stock_timeline, timeline_id, phase, scheme, sample_id)
+        return await run_in_threadpool(build_timeline, timeline_id, phase, scheme)
+    except ReplayExpired as exc:
+        raise HTTPException(status_code=410, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.get("/api/positions")

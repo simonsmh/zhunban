@@ -8,7 +8,9 @@ from typing import Optional
 from cachetools import TTLCache
 
 from app.engine.calculator import calc_limit_up_price, map_emotion_cycle, to_decimal
-from app.engine.position_tracking import DEFAULT_EXIT_TRACKING, ExitTrackingParameters, decide_exit, minutes_from_open
+from app.engine.position_tracking import (
+    DEFAULT_EXIT_TRACKING, ExitTrackingParameters, decide_exit, describe_exit, minutes_from_open,
+)
 
 
 @dataclass
@@ -350,18 +352,7 @@ class RuleEngine:
             open_pct, cur_pct, below_vwap, sealed_today, pos.was_sealed_yesterday,
             minutes_from_open(pos.current_time), parameters,
         )
-        if tier == "WEAK_OR_BROKEN":
-            guidance = f"弱势低开或昨日炸板：开盘 {parameters.weak_wait_minutes} 分钟后若仍低于分时均价线则止损。"
-        elif tier == "STRONG_GAP_UP":
-            if action == "LOCK_LIMIT_UP":
-                guidance = "强势高开且已封死涨停，继续锁仓博弈连板"
-            elif action == "TAKE_PROFIT_VWAP_BREAK":
-                guidance = "强势高开但跌破分时均价线，分批止盈离场"
-            else:
-                guidance = "强势高开，持仓观察至 10:00，守住分时均线博弈连板"
-        else:
-            guidance = (f"平开或小幅波动：跌破昨收，或开盘 {parameters.flat_wait_minutes} 分钟后"
-                        f"涨幅仍低于 {parameters.flat_target_pct:g}%，则离场。")
+        guidance = describe_exit(tier, action, parameters)
 
         signal: Optional[RuleSignal] = None
         if action not in ("HOLD", "LOCK_LIMIT_UP"):

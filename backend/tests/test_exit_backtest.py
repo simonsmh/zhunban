@@ -18,13 +18,18 @@ from app.engine import exit_backtest
 from app.engine.calculator import calc_trade_fees
 from app.engine.exit_backtest import (
     CSV_COLUMNS,
+    Entry,
     ExitBacktestRequest,
+    LimitUpBacktestCoverage,
+    SimulatedEntry,
     _exit_outcome,
     _find_best_parameters,
     _load_replay,
     _parameter_grid,
     run_exit_backtest,
+    run_market_backtest,
 )
+from app.engine.exit_timeline import build_stock_timeline, build_timeline
 from app.engine.position_tracking import DEFAULT_EXIT_TRACKING, ExitTrackingParameters, decide_exit, exit_tracking_blocker
 from app.engine.rules import PositionExitTick, RuleEngine
 
@@ -39,6 +44,38 @@ def make_csv(series: list[tuple[date, list[Decimal]]]) -> str:
             writer.writerow((sample_id, "600519", session - timedelta(days=1), session, 10, 100, 1,
                              10, 9.5, f"{hour:02}:{minute_of_hour:02}", price, "9.80"))
     return output.getvalue()
+
+
+def test_timeline_freezes_realized_pnl_but_keeps_showing_quotes_after_exit():
+    bought, session = date(2026, 12, 1), date(2026, 12, 2)
+    fill = SimulatedEntry(time(9, 45), time(10), Decimal("10.95"), Decimal(1000))
+    weak = Entry("600519", bought, session, Decimal(11), 100, True, Decimal(11), Decimal("10.50"), simulated_entry=fill)
+    flat = Entry("000001", bought, session, Decimal(11), 100, True, Decimal(11), Decimal("11.01"), simulated_entry=fill)
+    weak_quotes = [
+        (Decimal(price), Decimal("10.60")) for price in ("10.50", "10.35", "10.55", "10.90", "10.80", "10.70")
+    ]
+    flat_quotes = [(Decimal("11.01"), Decimal("11.01"))] * 6
+    params = ExitTrackingParameters(weak_wait_minutes=1)
+    request = ExitBacktestRequest(source="limit_up", experiment=params, horizon_minutes=5, include_timeline=True)
+    coverage = LimitUpBacktestCoverage(
+        available_sessions=[session], available_entry_dates=[bought], entry_days=[],
+        included_samples=2, included_sessions=1, excluded=[],
+    )
+    report = run_market_backtest(request, DEFAULT_EXIT_TRACKING, [(weak, weak_quotes), (flat, flat_quotes)], coverage)
+    timeline_id = report["timeline_id"]
+    stock = build_stock_timeline(timeline_id, "full", "experiment", 0)["frames"]
+    sell = next(row for row in stock if row["operation"] == "SELL")
+    assert sell["moment"] == "2026-12-02T09:31"
+    assert sell["signal"] == "STOP_LOSS_NOW"
+    assert stock[-1]["price"] == Decimal("10.70")
+    assert stock[-1]["signal"] is None
+    assert stock[-1]["pnl"] == sell["pnl"]
+    final = build_timeline(timeline_id, "full", "experiment")["frames"][-1]
+    assert final["pnl"]["net"] == report["experiment"]["net_pnl"]
+    assert final["pnl"]["realized"] == sell["pnl"]["net"]
+    assert final["pnl"]["valued"] == float(calc_trade_fees(11, "11.01", 100).net_pnl)
+    assert final["pnl"]["floating"] == 0
+    assert final["operations"] == {"END_MARK": 1}
 
 
 def test_equal_window_compares_same_samples_and_applies_fees():

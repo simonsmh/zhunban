@@ -11,7 +11,7 @@ import httpx
 from app.engine.calculator import calc_limit_up_price
 from app.engine.exit_backtest import (
     STOCK_CODE, Entry, ExcludedPosition, ExitBacktestRequest, LimitUpBacktestCoverage, LimitUpDayCoverage,
-    LimitUpSelection, PositionExclusionReason,
+    LimitUpSelection, PositionExclusionReason, SimulatedEntry,
 )
 from app.services.adapters import TencentMinuteSession, fetch_eastmoney_closing_limit_ups
 from app.services.fuyao import FuyaoMarketData, SHANGHAI
@@ -85,7 +85,8 @@ async def prepare_limit_up_backtest(
         days, available = await recent_backtest_sessions(client, now, request.horizon_minutes)
         next_sessions = dict(zip(days, days[1:]))
         available_set = set(available)
-        available_entries = [day for day in days if next_sessions.get(day) in available_set]
+        available_entries = [day for day in available if next_sessions.get(day) in available_set]
+        available_entry_set = set(available_entries)
         coverage = LimitUpBacktestCoverage(
             available_sessions=available, available_entry_dates=available_entries,
             included_samples=0, included_sessions=0, excluded=[], entry_days=[],
@@ -95,7 +96,7 @@ async def prepare_limit_up_backtest(
         if start is None or end is None:
             return [], coverage
         selected = [day for day in days if start <= day <= end]
-        ready = [day for day in selected if next_sessions.get(day) in available_set]
+        ready = [day for day in selected if day in available_entry_set]
         pools = await asyncio.gather(*(_closing_pool(client, day, now) for day in ready))
         pools_by_day = dict(zip(ready, pools))
 
@@ -103,7 +104,7 @@ async def prepare_limit_up_backtest(
         for day in selected:
             session = next_sessions.get(day)
             pool = pools_by_day.get(day)
-            if session is None or session not in available_set:
+            if day not in available_entry_set or session is None:
                 coverage.entry_days.append(LimitUpDayCoverage(
                     buy_date=day, session_date=session, status="unavailable_session",
                 ))
@@ -151,21 +152,26 @@ async def prepare_limit_up_backtest(
         buy_tape = tapes.get(candidate.buy_date)
         tape = tapes.get(candidate.session_date)
         reason: PositionExclusionReason | None = None
-        if buy_tape and (
-            (buy_tape.close_price is not None and buy_tape.close_price != buy_price)
-            or (buy_tape.prev_close is not None and calc_limit_up_price(buy_tape.prev_close) != buy_price)
-        ):
+        if buy_tape is None or buy_tape.close_price is None or buy_tape.prev_close is None:
+            reason = "missing_entry_market"
+        elif buy_tape.close_price != buy_price or calc_limit_up_price(buy_tape.prev_close) != buy_price:
             reason = "invalid_entry"
+        elif buy_tape.first_limit_touch is None or not (fill := next(
+            (trade for trade in buy_tape.reopen_trades if trade.shares >= selection.shares), None,
+        )):
+            candidate.order_at = buy_tape.first_limit_touch
+            candidate.limit_price = buy_price
+            reason = "unfilled_entry"
         elif tape is None or tape.prev_close is None:
             reason = "missing_market"
-        elif buy_tape is None and tape.prev_close != buy_price:
-            reason = "invalid_entry"
         elif any(minute not in tape.points for minute in minutes):
             reason = "incomplete_window"
         else:
             entry = Entry(
                 candidate.stock_code, candidate.buy_date, candidate.session_date, buy_price, selection.shares,
                 True, tape.prev_close, tape.points[0][0],
+                name=candidate.stock_name,
+                simulated_entry=SimulatedEntry(buy_tape.first_limit_touch, fill.at, fill.price, fill.shares),
             )
             histories.append((entry, [tape.points[minute] for minute in minutes]))
         if reason is not None:

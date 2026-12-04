@@ -1,5 +1,6 @@
 import type {
   AlertHistoryItem,
+  BacktestTimeline,
   ExitBacktestInput,
   ExitBacktestResult,
   ExitTrackingParameters,
@@ -10,6 +11,9 @@ import type {
   NewsEventItem,
   OpenPosition,
   PushSubItem,
+  StockTimeline,
+  TimelinePhase,
+  TimelineScheme,
   TradeAnalytics,
   TradeLogItem,
   WatchlistCandidateBatch,
@@ -19,6 +23,7 @@ import type {
 
 const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || "").replace(/\/$/, "");
 const MARKET_OVERVIEW_PATH = "/api/market/overview";
+const BACKTEST_TIMELINE_PATH = "/api/backtests/exit/timeline";
 export const marketOverviewUrl = `${API_BASE}${MARKET_OVERVIEW_PATH}`;
 
 export function getWsUrl(): string {
@@ -95,6 +100,12 @@ export const api = {
     request<ExitTrackingParameters>("/api/portfolio/exit-tracking", { method: "PUT", body: JSON.stringify(parameters) }),
   runExitBacktest: (input: ExitBacktestInput) =>
     request<ExitBacktestResult>("/api/backtests/exit", { method: "POST", body: JSON.stringify(input) }),
+  getBacktestTimeline: (timelineId: string, phase: TimelinePhase, scheme: TimelineScheme, signal: AbortSignal) =>
+    request<BacktestTimeline>(`${BACKTEST_TIMELINE_PATH}?${new URLSearchParams({ timeline_id: timelineId, phase, scheme })}`, { signal }),
+  getBacktestStockTimeline: (timelineId: string, phase: TimelinePhase, scheme: TimelineScheme, sampleId: number, signal: AbortSignal) =>
+    request<StockTimeline>(`${BACKTEST_TIMELINE_PATH}?${new URLSearchParams({
+      timeline_id: timelineId, phase, scheme, sample_id: String(sampleId),
+    })}`, { signal }),
   getMarketOverview: () => request<MarketOverview>(MARKET_OVERVIEW_PATH, { cache: "default" }),
   getMarketKline,
   switchScenario: async (scenario: string) => {

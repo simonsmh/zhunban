@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, time
 from decimal import Decimal
 from unittest.mock import AsyncMock
 
@@ -13,7 +13,7 @@ from app.db.session import get_db
 from app.engine.calculator import calc_trade_fees
 from app.engine.position_tracking import DEFAULT_EXIT_TRACKING
 from app.services import portfolio_backtest
-from app.services.adapters import TencentMinuteSession, fetch_tencent_recent_sessions
+from app.services.adapters import ReopenTrade, TencentMinuteSession, fetch_tencent_recent_sessions
 from app.services.seed_data import _DEMO_POSITIONS
 
 
@@ -38,6 +38,29 @@ async def test_tencent_sessions_keep_unadjusted_prev_close_and_cumulative_vwap()
         1: (Decimal("9.50"), Decimal("9.75")),
     })
     assert sessions[date(2026, 12, 2)].points == {}
+
+
+@pytest.mark.asyncio
+async def test_tencent_entry_evidence_counts_only_trades_after_the_touch_during_continuous_auction():
+    def handle(request):
+        return httpx.Response(200, json={"code": 0, "data": {"sh600519": {"data": [
+            {"date": "20261201", "prec": "10.00", "data": [
+                "0930 11.00 20 22000", "0931 10.95 20 22000", "0932 10.90 21 23090",
+                "0934 10.90 100 109200", "0935 11.00 101 110300",
+                "0936 10.90 104 113570", "1456 11.00 110 120170",
+                "1457 10.90 150 163770", "1500 11.00 200 218770",
+            ]},
+        ]}}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        sessions = await fetch_tencent_recent_sessions(client, "sh600519")
+    entry_day = sessions[date(2026, 12, 1)]
+    assert entry_day.first_limit_touch == time(9, 30)
+    assert entry_day.reopen_trades == (
+        ReopenTrade(time(9, 32), Decimal("10.90"), Decimal(100)),
+        ReopenTrade(time(9, 36), Decimal("10.90"), Decimal(300)),
+    )
+    assert entry_day.close_price == Decimal(11)
 
 
 @pytest.mark.asyncio

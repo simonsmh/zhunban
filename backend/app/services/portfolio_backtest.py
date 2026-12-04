@@ -135,6 +135,7 @@ async def prepare_position_backtest(
             entry = Entry(
                 code, position.buy_date, session_date, position.buy_price, position.shares,
                 position.was_sealed_yesterday, tape.prev_close, tape.points[0][0],
+                name=position.stock_name,
             )
             histories.append((entry, [tape.points[minute] for minute in minutes]))
     coverage.included_samples = len(histories)

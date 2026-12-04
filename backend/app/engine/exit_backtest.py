@@ -18,6 +18,7 @@ from threading import Lock
 from time import monotonic
 from typing import Any, Literal
 
+from cachetools import TTLCache
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.engine.calculator import calc_limit_up_price, calc_trade_fees
@@ -56,6 +57,7 @@ class ExitBacktestRequest(BaseModel):
     end_date: date | None = None
     horizon_minutes: int = Field(default=30, ge=5, le=30)
     optimize: bool = False
+    include_timeline: bool = False
 
     @model_validator(mode="after")
     def validate_input(self) -> ExitBacktestRequest:
@@ -69,6 +71,14 @@ class ExitBacktestRequest(BaseModel):
 
 
 @dataclass(frozen=True, slots=True)
+class SimulatedEntry:
+    order_at: time
+    filled_at: time
+    market_price: Decimal
+    minute_shares: Decimal
+
+
+@dataclass(frozen=True, slots=True)
 class Entry:
     code: str
     entry_date: date
@@ -78,6 +88,8 @@ class Entry:
     was_sealed: bool
     prev_close: Decimal
     open_price: Decimal
+    name: str = ""
+    simulated_entry: SimulatedEntry | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +98,7 @@ class Sample:
     open_pct: float
     entry_cost: Decimal
     prices: tuple[Decimal, ...]
+    vwaps: tuple[Decimal, ...]
     below_vwap_mask: int
     strong_minute: int
     negative_mask: int
@@ -101,7 +114,9 @@ class Sample:
         return self.pct_masks[bisect_left(self.pct_levels, target)]
 
     def net_cents_at(self, minute: int) -> int:
-        price = self.prices[minute]
+        return self.net_cents_at_price(self.prices[minute])
+
+    def net_cents_at_price(self, price: Decimal) -> int:
         net = self._net_cents.get(price)
         if net is None:
             net = int(calc_trade_fees(self.entry.buy_price, price, self.entry.shares).net_pnl * 100)
@@ -120,7 +135,10 @@ class ReplayExpired(ValueError):
     pass
 
 
-PositionExclusionReason = Literal["demo", "invalid_entry", "unavailable_session", "missing_market", "incomplete_window"]
+PositionExclusionReason = Literal[
+    "demo", "invalid_entry", "unavailable_session", "missing_market", "incomplete_window",
+    "missing_entry_market", "unfilled_entry",
+]
 
 
 class ExcludedPosition(BaseModel):
@@ -130,6 +148,8 @@ class ExcludedPosition(BaseModel):
     buy_date: date
     session_date: date
     reason: PositionExclusionReason
+    order_at: time | None = None
+    limit_price: Decimal | None = None
 
 
 class PositionBacktestCoverage(BaseModel):
@@ -153,10 +173,13 @@ class LimitUpBacktestCoverage(PositionBacktestCoverage):
 
 
 class InsufficientMarketSamples(ValueError):
-    def __init__(self, message: str, coverage: PositionBacktestCoverage, replay_id: str | None):
+    def __init__(
+        self, message: str, coverage: PositionBacktestCoverage, replay_id: str | None, timeline_id: str | None = None,
+    ):
         super().__init__(message)
         self.coverage = coverage
         self.replay_id = replay_id
+        self.timeline_id = timeline_id
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,12 +190,40 @@ class BacktestReplay:
     coverage: PositionBacktestCoverage | LimitUpBacktestCoverage | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class TimelineRun:
+    samples: tuple[Sample, ...]
+    training: tuple[Sample, ...]
+    comparison: tuple[Sample, ...]
+    unfilled: tuple[ExcludedPosition, ...]
+    baseline: ExitTrackingParameters
+    experiment: ExitTrackingParameters
+    best: ExitTrackingParameters | None
+    shares: int | None
+
+
 REPLAY_TTL_SECONDS = 300
 MAX_REPLAYS = 2
 _replay_secret = secrets.token_bytes(32)
 _replay_lock = Lock()
 ReplayKey = tuple[str, date | None, date | None, int, LimitUpSelection | None]
 _replays: OrderedDict[ReplayKey, BacktestReplay] = OrderedDict()
+_timeline_runs: TTLCache[str, TimelineRun] = TTLCache(maxsize=8, ttl=1800)
+
+
+def store_timeline_run(run: TimelineRun) -> str:
+    timeline_id = secrets.token_hex(16)
+    with _replay_lock:
+        _timeline_runs[timeline_id] = run
+    return timeline_id
+
+
+def get_timeline_run(timeline_id: str) -> TimelineRun:
+    with _replay_lock:
+        run = _timeline_runs.get(timeline_id)
+    if run is None:
+        raise ReplayExpired("时间轴已过期，请重新运行回测")
+    return run
 
 
 def _price(raw: str) -> Decimal:
@@ -318,7 +369,7 @@ def _compile_sample(entry: Entry, points: Sequence[tuple[Decimal, Decimal]]) -> 
     pct_masks = tuple(accumulate((masks_by_pct[pct] for pct in pct_levels), or_, initial=0))
     return Sample(
         entry, float((entry.open_price - entry.prev_close) / entry.prev_close * 100),
-        entry.buy_price * entry.shares, tuple(prices), below_vwap, _first_minute(strong),
+        entry.buy_price * entry.shares, tuple(prices), tuple(vwap for _, vwap in points), below_vwap, _first_minute(strong),
         pct_masks[bisect_left(pct_levels, 0)], pct_levels, pct_masks,
     )
 
@@ -371,7 +422,9 @@ def _first_minute(mask: int) -> int:
     return (mask & -mask).bit_length() - 1
 
 
-def _find_best_parameters(samples: Sequence[Sample], grid: list[ExitTrackingParameters]) -> ExitTrackingParameters:
+def _find_best_parameters(
+    samples: Sequence[Sample], grid: list[ExitTrackingParameters], milestones: list[dict[str, Any]] | None = None,
+) -> ExitTrackingParameters:
     weak_opens = sorted({p.weak_open_pct for p in grid})
     strong_opens = sorted({p.strong_open_pct for p in grid})
     weak_wait_masks = {p.weak_wait_minutes: -1 << p.weak_wait_minutes for p in grid}
@@ -424,7 +477,20 @@ def _find_best_parameters(samples: Sequence[Sample], grid: list[ExitTrackingPara
                 net += flat_pnl[parameters.flat_wait_minutes, parameters.flat_target_pct]
         return net
 
-    return max(grid, key=score)
+    if milestones is None:
+        return max(grid, key=score)
+    best = grid[0]
+    high_score = None
+    for trial, parameters in enumerate(grid, 1):
+        net_cents = score(parameters)
+        if high_score is None or net_cents > high_score:
+            milestones.append({
+                "trial": trial,
+                "net_pnl": net_cents / 100,
+                "parameters": parameters.model_dump(),
+            })
+            best, high_score = parameters, net_cents
+    return best
 
 
 def _window(samples: Sequence[Sample]) -> dict[str, Any]:
@@ -461,30 +527,46 @@ def _run_replay(
     request: ExitBacktestRequest, baseline: ExitTrackingParameters, replay: BacktestReplay, replay_id: str,
 ) -> dict[str, Any]:
     samples = replay.samples
+    training: tuple[Sample, ...] = ()
+    comparison = samples
+    best = None
+    want_timeline = request.include_timeline and isinstance(replay.coverage, LimitUpBacktestCoverage)
+    milestones = [] if want_timeline and request.optimize else None
+
+    def prepare_timeline() -> str | None:
+        if not want_timeline:
+            return None
+        assert replay.coverage is not None
+        return store_timeline_run(TimelineRun(
+            samples, training, comparison,
+            tuple(row for row in replay.coverage.excluded if row.reason == "unfilled_entry"),
+            baseline, request.experiment, best, (request.limit_up or LimitUpSelection()).shares,
+        ))
+
     if not samples:
         if replay.coverage is not None:
             label = "涨停板" if isinstance(replay.coverage, LimitUpBacktestCoverage) else "持仓"
-            raise InsufficientMarketSamples(f"所选范围内没有可回测的完整{label}样本", replay.coverage, None)
+            raise InsufficientMarketSamples(
+                f"所选范围内没有可回测的完整{label}样本", replay.coverage, None, prepare_timeline(),
+            )
         raise ValueError("没有覆盖完整观察窗口的样本，请提供 09:30 起每分钟的数据")
-    training = None
     omitted_sessions = 0
     trials = 0
     optimized = None
-    comparison = samples
     if request.optimize:
         sessions = sorted({sample.session_date for sample in samples})
         half = len(sessions) // 2
         if not half:
             message = "寻优至少需要两个不同交易日的完整样本，分别用于训练和验证"
             if replay.coverage is not None:
-                raise InsufficientMarketSamples(message, replay.coverage, replay_id)
+                raise InsufficientMarketSamples(message, replay.coverage, replay_id, prepare_timeline())
             raise ValueError(message)
-        training = [sample for sample in samples if sample.session_date <= sessions[half - 1]]
-        comparison = [sample for sample in samples if sample.session_date >= sessions[-half]]
+        training = tuple(sample for sample in samples if sample.session_date <= sessions[half - 1])
+        comparison = tuple(sample for sample in samples if sample.session_date >= sessions[-half])
         omitted_sessions = len(sessions) % 2
         grid = list(_parameter_grid(request.experiment))
         trials = len(grid)
-        best = _find_best_parameters(training, grid)
+        best = _find_best_parameters(training, grid, milestones)
         optimized = _measure(comparison, best)
 
     result = {
@@ -501,4 +583,8 @@ def _run_replay(
     }
     if replay.coverage is not None:
         result["coverage"] = replay.coverage
+    if want_timeline:
+        result["timeline_id"] = prepare_timeline()
+    if milestones is not None:
+        result["optimization_progress"] = milestones
     return result

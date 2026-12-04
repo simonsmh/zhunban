@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { fmtCurrency, fmtNumber, fmtSignedPct, pctColorClass } from "@/lib/format";
 import type { ExitBacktestCoverage, ExitBacktestResult } from "@/lib/types";
+import { BacktestTimeline } from "./BacktestTimeline";
 import {
   errorMessage, exitFields, ExitParameterFields, inputClass, primaryButton, secondaryButton,
   toDraft, toParameters, useExitParameterDraft,
@@ -12,9 +13,11 @@ import {
 const exclusionLabels: Record<ExitBacktestCoverage["excluded"][number]["reason"], string> = {
   demo: "启动演示记录",
   invalid_entry: "缺少有效涨停价、连板数或入场行情不一致",
-  unavailable_session: "下一交易日的观察窗口尚未结束或超出分时覆盖",
+  unavailable_session: "买入日或离场日超出分时覆盖，或观察尚未结束",
   missing_market: "缺少离场日行情或有效昨收",
   incomplete_window: "缺少完整的分钟价格或成交均价",
+  missing_entry_market: "缺少买入日的可核验分时行情",
+  unfilled_entry: "分钟行情未满足模拟买入条件",
 };
 
 const poolSources = { fuyao: "扶摇", eastmoney: "东方财富" };
@@ -32,6 +35,7 @@ export function LimitUpBacktest() {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ExitBacktestResult | null>(null);
   const [coverage, setCoverage] = useState<ExitBacktestCoverage | null>(null);
+  const [timelineId, setTimelineId] = useState<string | null>(null);
   const replay = useRef<{ inputKey: string; id: string } | null>(null);
 
   const parameters = draft ? toParameters(draft) : null;
@@ -65,6 +69,7 @@ export function LimitUpBacktest() {
     setError(null);
     setResult(null);
     setCoverage(null);
+    setTimelineId(null);
 
     const sampleFilter = {
       start_date: start || null,
@@ -72,7 +77,7 @@ export function LimitUpBacktest() {
       horizon_minutes: minutes,
       limit_up: { min_streak: minimum, max_streak: maximum, shares: quantity },
     };
-    const options = { ...sampleFilter, experiment: parameters, optimize };
+    const options = { ...sampleFilter, experiment: parameters, optimize, include_timeline: true };
     const inputKey = JSON.stringify(sampleFilter);
     const replayId = replay.current?.inputKey === inputKey ? replay.current.id : null;
     const pullMarket = () => api.runExitBacktest({ ...options, source: "limit_up" });
@@ -88,10 +93,14 @@ export function LimitUpBacktest() {
       replay.current = { inputKey, id: response.replay_id };
       setResult(response);
       setCoverage(response.coverage ?? null);
+      setTimelineId(response.timeline_id ?? null);
     } catch (failure) {
-      const detail = (failure as { detail?: { coverage?: ExitBacktestCoverage; replay_id?: string } } | null)?.detail;
+      const detail = (failure as { detail?: {
+        coverage?: ExitBacktestCoverage; replay_id?: string; timeline_id?: string;
+      } } | null)?.detail;
       if (detail?.coverage) setCoverage(detail.coverage);
       if (detail?.replay_id) replay.current = { inputKey, id: detail.replay_id };
+      if (detail?.timeline_id) setTimelineId(detail.timeline_id);
       setError(errorMessage(failure, "回测未完成，请稍后重试。"));
     } finally {
       setRunning(null);
@@ -109,7 +118,7 @@ export function LimitUpBacktest() {
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="card-surface space-y-3 p-4 sm:p-5">
           <h2 className="text-sm font-bold text-slate-900">涨停样本范围</h2>
-          <p className="text-xs leading-relaxed text-slate-600">按涨停日期选取沪深主板非 ST 收盘涨停标的。日期留空时使用近期有次日分时覆盖的交易日。</p>
+          <p className="text-xs leading-relaxed text-slate-600">用收盘涨停池事后筛选沪深主板非 ST 样本。日期留空时使用近期具备买入日和次日分时覆盖的交易日。</p>
           <fieldset className="grid grid-cols-2 gap-2.5" disabled={running !== null}>
             <legend className="sr-only">样本条件</legend>
             <label className="min-w-0 text-xs font-medium text-slate-700">涨停开始日期
@@ -133,7 +142,8 @@ export function LimitUpBacktest() {
           </fieldset>
           <details className="text-xs leading-relaxed text-slate-600">
             <summary className="cursor-pointer font-semibold">模拟口径</summary>
-            <p className="mt-1">按涨停收盘价模拟买入，包含一字板。从下一交易日 09:30 起按同一窗口回放。触发时按分钟价模拟退出，窗口内未触发按末价估值，均扣除费用。盘口排队、滑点、实际成交与盘中出手风控不在模拟内。</p>
+            <p className="mt-1">盘中首次在分钟行情观察到涨停时模拟挂涨停价买单。随后仅在 14:57 前有低于涨停价、且分钟成交量达到设定股数的记录时，按挂单价计入模拟成交。无法满足条件的样本保留未成交记录。</p>
+            <p className="mt-1">从下一交易日 09:30 起回放离场。触发时按分钟价模拟退出，未触发按窗口末价估值，均扣除费用。分钟行情无法验证真实排队和成交。</p>
           </details>
         </div>
 
@@ -163,6 +173,7 @@ export function LimitUpBacktest() {
 
       {notice && <p role="status" className="text-xs font-semibold text-emerald-700">{notice}</p>}
       {error && <p role="alert" className="text-xs font-semibold text-red-700">{error}</p>}
+      {timelineId && <BacktestTimeline key={timelineId} timelineId={timelineId} result={result} />}
       {coverage && <SampleCoverage coverage={coverage} />}
 
       {result && (
@@ -232,7 +243,7 @@ function SampleCoverage({ coverage }: { coverage: ExitBacktestCoverage }) {
                 {day.session_date && ` · ${day.session_date} 离场`}
                 {" · "}
                 {day.source ? `${poolSources[day.source]} · 匹配 ${day.matched ?? 0} 只`
-                  : day.status === "missing_pool" ? "缺少当日涨停池" : "次日分时尚未完成或超出覆盖"}
+                  : day.status === "missing_pool" ? "缺少当日涨停池" : "买入日或次日超出覆盖，或观察尚未结束"}
               </li>
             ))}
           </ul>

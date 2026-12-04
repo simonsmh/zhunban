@@ -366,6 +366,7 @@ export type ExitBacktestInput = ({
   end_date: string | null;
   horizon_minutes: number;
   optimize: boolean;
+  include_timeline?: boolean;
 };
 
 interface ExitBacktestWindow {
@@ -402,12 +403,15 @@ export interface ExitBacktestCoverage {
     stock_name: string;
     buy_date: string;
     session_date: string;
-    reason: "demo" | "invalid_entry" | "unavailable_session" | "missing_market" | "incomplete_window";
+    reason: "demo" | "invalid_entry" | "unavailable_session" | "missing_market" | "incomplete_window"
+      | "missing_entry_market" | "unfilled_entry";
   }>;
 }
 
 export interface ExitBacktestResult {
   replay_id: string;
+  timeline_id?: string;
+  optimization_progress?: Array<{ trial: number; net_pnl: number; parameters: ExitTrackingParameters }>;
   coverage?: ExitBacktestCoverage;
   observation_minutes: number;
   excluded_samples: number;
@@ -418,6 +422,63 @@ export interface ExitBacktestResult {
   baseline: ExitBacktestMetrics;
   experiment: ExitBacktestMetrics;
   optimized: ExitBacktestMetrics | null;
+}
+
+export type TimelinePhase = "full" | "training" | "comparison";
+export type TimelineScheme = "baseline" | "experiment" | "optimized";
+
+export interface TimelineSample {
+  id: number;
+  code: string;
+  name: string;
+  buy_date: string;
+  session_date: string;
+  filled: boolean;
+}
+
+export interface TimelineProfit {
+  net: number;
+  realized: number;
+  floating: number;
+  valued: number;
+}
+
+export interface TimelineFrame {
+  moment: string;
+  operations: Record<string, number>;
+  signals: Record<string, number>;
+  market: Partial<Record<"up" | "down" | "flat", number>>;
+  pnl: TimelineProfit;
+  pending: number;
+  holding: number;
+  highlights: Array<{ id: number; operation: string }>;
+}
+
+export interface BacktestTimeline {
+  frames: TimelineFrame[];
+  samples: TimelineSample[];
+}
+
+export interface StockTimelineFrame {
+  moment: string;
+  operation: string;
+  position: string;
+  guidance: string;
+  price: string | number | null;
+  vwap: string | number | null;
+  pct: number | null;
+  change: string | number | null;
+  signal: string | null;
+  tier: string | null;
+  pnl: TimelineProfit;
+}
+
+export interface StockTimeline {
+  sample: TimelineSample;
+  shares: number | null;
+  buy_price: string | number | null;
+  prev_close: string | number | null;
+  frames: StockTimelineFrame[];
 }
 
 export interface NewsEventItem {

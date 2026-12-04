@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from app.engine.calculator import calc_limit_up_price, to_decimal
-from app.engine.position_tracking import minutes_from_open
+from app.engine.position_tracking import CONTINUOUS_ENTRY_END, EXIT_START, minutes_from_open
 
 logger = logging.getLogger(__name__)
 
@@ -1165,10 +1165,19 @@ async def fetch_intraday_minute_bars(
 
 
 @dataclass(frozen=True, slots=True)
+class ReopenTrade:
+    at: time
+    price: Decimal
+    shares: Decimal
+
+
+@dataclass(frozen=True, slots=True)
 class TencentMinuteSession:
     prev_close: Decimal | None
     points: dict[int, tuple[Decimal, Decimal]]
     close_price: Decimal | None = None
+    first_limit_touch: time | None = None
+    reopen_trades: tuple[ReopenTrade, ...] = ()
 
 
 async def fetch_tencent_recent_trading_days(client: httpx.AsyncClient, count: int = 35) -> set[date]:
@@ -1203,7 +1212,7 @@ async def fetch_tencent_recent_trading_days(client: httpx.AsyncClient, count: in
 async def fetch_tencent_recent_sessions(
     client: httpx.AsyncClient, symbol: str,
 ) -> dict[date, TencentMinuteSession]:
-    """Recent opening minutes using each session's own prev close and cumulative turnover."""
+    """Opening minutes and intraday limit-up evidence for each recent session."""
     try:
         response = await client.get(
             "https://web.ifzq.gtimg.cn/appstock/app/day/query",
@@ -1238,6 +1247,12 @@ async def fetch_tencent_recent_sessions(
         points = {}
         duplicate_minutes = set()
         close_price = None
+        limit_price = calc_limit_up_price(prev_close) if prev_close is not None else None
+        first_limit_touch = None
+        reopens = []
+        previous_clock = None
+        previous_volume = Decimal(0)
+        largest_reopen = Decimal(0)
         for row in raw["data"]:
             if not isinstance(row, str):
                 continue
@@ -1247,7 +1262,8 @@ async def fetch_tencent_recent_sessions(
             try:
                 clock = time(int(parts[0][:2]), int(parts[0][2:]))
                 minute = minutes_from_open(clock)
-                if not (0 <= minute <= 30 or clock == time(15)):
+                continuous = EXIT_START <= clock <= time(11, 30) or time(13) <= clock < CONTINUOUS_ENTRY_END
+                if not continuous and clock != time(15):
                     continue
                 price, volume, amount = map(Decimal, parts[1:4])
                 if not all(value.is_finite() and value > 0 for value in (price, volume, amount)):
@@ -1256,6 +1272,18 @@ async def fetch_tencent_recent_sessions(
                     continue
                 if clock == time(15):
                     close_price = price
+                    continue
+                if previous_clock is None or clock > previous_clock:
+                    consecutive = previous_clock is not None and minutes_from_open(previous_clock) + 1 == minute
+                    traded_shares = (volume - previous_volume) * 100
+                    if limit_price is not None and traded_shares > 0:
+                        if first_limit_touch is None and price == limit_price:
+                            first_limit_touch = clock
+                        elif first_limit_touch is not None and price < limit_price and consecutive and traded_shares > largest_reopen:
+                            reopens.append(ReopenTrade(clock, price, traded_shares))
+                            largest_reopen = traded_shares
+                    previous_clock, previous_volume = clock, volume
+                if not 0 <= minute <= 30:
                     continue
                 # Stock volume is in lots of 100 shares; turnover is in yuan.
                 vwap = amount / (volume * 100)
@@ -1268,7 +1296,7 @@ async def fetch_tencent_recent_sessions(
             points[minute] = (price, vwap)
         for minute in duplicate_minutes:
             del points[minute]
-        sessions[session_date] = TencentMinuteSession(prev_close, points, close_price)
+        sessions[session_date] = TencentMinuteSession(prev_close, points, close_price, first_limit_touch, tuple(reopens))
     return sessions
 
 
