@@ -31,6 +31,21 @@ CSV_COLUMNS = (
 )
 STOCK_CODE = re.compile(r"(?:00[0-3]|60[0135])[0-9]{3}")
 PRICE = re.compile(r"[0-9]+(?:\.[0-9]{1,4})?")
+ExitPolicy = Literal["tracking", "fixed_bracket"]
+FIXED_STOP_LOSS_PCT = -2
+FIXED_TAKE_PROFIT_PCT = 4
+
+
+def fixed_exit_parameters() -> dict[str, int]:
+    return {"stop_loss_pct": FIXED_STOP_LOSS_PCT, "take_profit_pct": FIXED_TAKE_PROFIT_PCT}
+
+
+def fixed_exit_signal(buy_price: Decimal, price: Decimal) -> str:
+    if price * 100 <= buy_price * (100 + FIXED_STOP_LOSS_PCT):
+        return "STOP_LOSS_FROM_ENTRY"
+    if price * 100 >= buy_price * (100 + FIXED_TAKE_PROFIT_PCT):
+        return "TAKE_PROFIT_FROM_ENTRY"
+    return "HOLD"
 
 
 class LimitUpSelection(BaseModel):
@@ -57,6 +72,11 @@ class LimitUpSelection(BaseModel):
         return self
 
 
+DEFENSIVE_LIMIT_UP_SELECTION = LimitUpSelection(
+    min_price=5, max_price=50, min_market_cap_yi=20, max_market_cap_yi=180,
+)
+
+
 class ExitBacktestRequest(BaseModel):
     csv_text: str | None = Field(default=None, min_length=1, max_length=2_000_000)
     replay_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
@@ -68,6 +88,7 @@ class ExitBacktestRequest(BaseModel):
     horizon_minutes: int = Field(default=30, ge=5, le=30)
     optimize: bool = False
     include_timeline: bool = False
+    exit_policy: ExitPolicy = "tracking"
 
     @model_validator(mode="after")
     def validate_input(self) -> ExitBacktestRequest:
@@ -77,6 +98,11 @@ class ExitBacktestRequest(BaseModel):
             raise ValueError("涨停筛选参数仅适用于涨停池回测")
         if self.start_date and self.end_date and self.start_date > self.end_date:
             raise ValueError("开始日期不能晚于结束日期")
+        if self.exit_policy == "fixed_bracket":
+            if self.source != "limit_up" and self.replay_id is None:
+                raise ValueError("固定止盈止损仅适用于涨停池回测")
+            if self.optimize:
+                raise ValueError("固定止盈止损请使用等时长回测")
         return self
 
 
@@ -215,6 +241,7 @@ class TimelineRun:
     experiment: ExitTrackingParameters
     best: ExitTrackingParameters | None
     shares: int | None
+    experiment_exit_policy: ExitPolicy = "tracking"
 
 
 REPLAY_TTL_SECONDS = 300
@@ -401,11 +428,23 @@ def _exit_outcome(sample: Sample, parameters: ExitTrackingParameters) -> tuple[i
     return sample.net_cents_at(minute), minute >= 0
 
 
-def _measure(samples: Sequence[Sample], parameters: ExitTrackingParameters) -> dict[str, Any]:
-    outcomes = [_exit_outcome(sample, parameters) for sample in samples]
+def _fixed_exit_outcome(sample: Sample) -> tuple[int, bool]:
+    for minute, price in enumerate(sample.prices):
+        if fixed_exit_signal(sample.entry.buy_price, price) != "HOLD":
+            return sample.net_cents_at(minute), True
+    return sample.net_cents_at(-1), False
+
+
+def _measure(
+    samples: Sequence[Sample], parameters: ExitTrackingParameters, exit_policy: ExitPolicy = "tracking",
+) -> dict[str, Any]:
+    if exit_policy == "fixed_bracket":
+        outcomes = [_fixed_exit_outcome(sample) for sample in samples]
+    else:
+        outcomes = [_exit_outcome(sample, parameters) for sample in samples]
     pnl = Decimal(sum(net for net, _ in outcomes)) / 100
     triggered = sum(signal for _, signal in outcomes)
-    return {
+    metrics = {
         "parameters": parameters.model_dump(),
         "net_pnl": float(pnl),
         "return_pct": round(float(pnl / sum(sample.entry_cost for sample in samples) * 100), 4),
@@ -413,6 +452,9 @@ def _measure(samples: Sequence[Sample], parameters: ExitTrackingParameters) -> d
         "triggered": triggered,
         "valued_at_end": len(outcomes) - triggered,
     }
+    if exit_policy == "fixed_bracket":
+        metrics["fixed_exit"] = fixed_exit_parameters()
+    return metrics
 
 
 def _parameter_grid(seed: ExitTrackingParameters):
@@ -541,6 +583,8 @@ def run_market_backtest(
 def _run_replay(
     request: ExitBacktestRequest, baseline: ExitTrackingParameters, replay: BacktestReplay, replay_id: str,
 ) -> dict[str, Any]:
+    if request.exit_policy == "fixed_bracket" and not isinstance(replay.coverage, LimitUpBacktestCoverage):
+        raise ValueError("固定止盈止损仅适用于涨停池回测")
     samples = replay.samples
     training: tuple[Sample, ...] = ()
     comparison = samples
@@ -556,6 +600,7 @@ def _run_replay(
             samples, training, comparison,
             tuple(row for row in replay.coverage.excluded if row.reason == "unfilled_entry"),
             baseline, request.experiment, best, (request.limit_up or LimitUpSelection()).shares,
+            experiment_exit_policy=request.exit_policy,
         ))
 
     if not samples:
@@ -593,7 +638,7 @@ def _run_replay(
         "training": _window(training) if training else None,
         "trials": trials,
         "baseline": _measure(comparison, baseline),
-        "experiment": _measure(comparison, request.experiment),
+        "experiment": _measure(comparison, request.experiment, request.exit_policy),
         "optimized": optimized,
     }
     if replay.coverage is not None:

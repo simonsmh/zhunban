@@ -8,12 +8,20 @@ from decimal import Decimal
 from typing import Any, Literal
 
 from app.engine.calculator import calc_limit_up_price
-from app.engine.exit_backtest import ExcludedPosition, Sample, TimelineRun, get_timeline_run
+from app.engine.exit_backtest import (
+    FIXED_STOP_LOSS_PCT, FIXED_TAKE_PROFIT_PCT, ExcludedPosition, ExitPolicy, Sample, TimelineRun,
+    fixed_exit_signal, get_timeline_run,
+)
 from app.engine.position_tracking import CONTINUOUS_ENTRY_END, EXIT_START, ExitTrackingParameters, decide_exit, describe_exit
 
 
 TimelinePhase = Literal["full", "training", "comparison"]
 TimelineScheme = Literal["baseline", "experiment", "optimized"]
+FIXED_EXIT_GUIDANCE = {
+    "STOP_LOSS_FROM_ENTRY": f"相对模拟买入价达到 {FIXED_STOP_LOSS_PCT}% 止损线。",
+    "TAKE_PROFIT_FROM_ENTRY": f"相对模拟买入价达到 +{FIXED_TAKE_PROFIT_PCT}% 止盈线。",
+    "HOLD": f"继续观察相对模拟买入价的 {FIXED_STOP_LOSS_PCT}% 止损和 +{FIXED_TAKE_PROFIT_PCT}% 止盈。",
+}
 
 
 def _moment(day: date, minute: time) -> str:
@@ -76,7 +84,7 @@ class Frame:
 
 
 def _stock_points(
-    case: Sample | ExcludedPosition, parameters: ExitTrackingParameters,
+    case: Sample | ExcludedPosition, parameters: ExitTrackingParameters, exit_policy: ExitPolicy,
 ) -> Iterator[StockPoint]:
     if isinstance(case, ExcludedPosition):
         if case.order_at is not None:
@@ -116,10 +124,14 @@ def _stock_points(
         if position == "SOLD":
             guidance = "此方案已退出。已实现净盈亏固定，后续行情继续更新。"
         else:
-            tier, signal = decide_exit(
-                case.open_pct, pct, price < vwap, price >= limit_price, entry.was_sealed, minute, parameters,
-            )
-            guidance = describe_exit(tier, signal, parameters, _clock(last_minute))
+            if exit_policy == "fixed_bracket":
+                signal = fixed_exit_signal(entry.buy_price, price)
+                guidance = FIXED_EXIT_GUIDANCE[signal]
+            else:
+                tier, signal = decide_exit(
+                    case.open_pct, pct, price < vwap, price >= limit_price, entry.was_sealed, minute, parameters,
+                )
+                guidance = describe_exit(tier, signal, parameters, _clock(last_minute))
             net = case.net_cents_at(minute)
             if signal not in ("HOLD", "LOCK_LIMIT_UP"):
                 operation, position, profit = "SELL", "SOLD", Profit(realized=net)
@@ -136,7 +148,7 @@ def _stock_points(
 
 def _cases(
     run: TimelineRun, phase: TimelinePhase, scheme: TimelineScheme,
-) -> tuple[tuple[Sample | ExcludedPosition, ...], ExitTrackingParameters]:
+) -> tuple[tuple[Sample | ExcludedPosition, ...], ExitTrackingParameters, ExitPolicy]:
     if phase != "full" and not run.training:
         raise LookupError("当前回测没有独立的训练和验证阶段")
     if scheme == "optimized" and (phase != "comparison" or run.best is None):
@@ -147,7 +159,8 @@ def _cases(
     samples = {"full": run.samples, "training": run.training, "comparison": run.comparison}[phase]
     days = {sample.session_date for sample in samples}
     unfilled = tuple(row for row in run.unfilled if phase == "full" or row.session_date in days)
-    return (*samples, *unfilled), params
+    exit_policy = run.experiment_exit_policy if scheme == "experiment" else "tracking"
+    return (*samples, *unfilled), params, exit_policy
 
 
 def _sample_label(sample_id: int, case: Sample | ExcludedPosition) -> dict[str, Any]:
@@ -164,7 +177,7 @@ def _sample_label(sample_id: int, case: Sample | ExcludedPosition) -> dict[str, 
 
 
 def build_timeline(timeline_id: str, phase: TimelinePhase, scheme: TimelineScheme) -> dict[str, Any]:
-    cases, parameters = _cases(get_timeline_run(timeline_id), phase, scheme)
+    cases, parameters, exit_policy = _cases(get_timeline_run(timeline_id), phase, scheme)
     frames: defaultdict[str, Frame] = defaultdict(Frame)
     labels = []
     for sample_id, case in enumerate(cases):
@@ -172,7 +185,7 @@ def build_timeline(timeline_id: str, phase: TimelinePhase, scheme: TimelineSchem
         previous_profit = Profit()
         previous_position = None
         previous_signal = None
-        for point in _stock_points(case, parameters):
+        for point in _stock_points(case, parameters, exit_policy):
             frame = frames[point.moment]
             if point.operation != "OBSERVE":
                 frame.operations[point.operation] += 1
@@ -214,7 +227,7 @@ def build_stock_timeline(
     timeline_id: str, phase: TimelinePhase, scheme: TimelineScheme, sample_id: int,
 ) -> dict[str, Any]:
     run = get_timeline_run(timeline_id)
-    cases, parameters = _cases(run, phase, scheme)
+    cases, parameters, exit_policy = _cases(run, phase, scheme)
     if not 0 <= sample_id < len(cases):
         raise LookupError("该阶段没有此样本")
     case = cases[sample_id]
@@ -223,5 +236,5 @@ def build_stock_timeline(
         "shares": case.entry.shares if isinstance(case, Sample) else run.shares,
         "buy_price": case.entry.buy_price if isinstance(case, Sample) else case.limit_price,
         "prev_close": case.entry.prev_close if isinstance(case, Sample) else None,
-        "frames": [point.payload() for point in _stock_points(case, parameters)],
+        "frames": [point.payload() for point in _stock_points(case, parameters, exit_policy)],
     }

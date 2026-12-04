@@ -46,7 +46,8 @@ from app.engine.calculator import (
     to_decimal,
 )
 from app.engine.exit_backtest import (
-    CSV_COLUMNS, ExitBacktestRequest, InsufficientMarketSamples, ReplayExpired, run_exit_backtest, run_market_backtest,
+    CSV_COLUMNS, DEFENSIVE_LIMIT_UP_SELECTION, ExitBacktestRequest, InsufficientMarketSamples, ReplayExpired,
+    fixed_exit_parameters, run_exit_backtest, run_market_backtest,
 )
 from app.engine.exit_timeline import TimelinePhase, TimelineScheme, build_stock_timeline, build_timeline
 from app.engine.position_tracking import DEFAULT_EXIT_TRACKING, ExitTrackingParameters, exit_tracking_blocker, is_exit_tracking_time
@@ -790,7 +791,13 @@ async def sync_auction_from_live_quotes(db: AsyncSession = Depends(get_db)) -> d
 @router.get("/api/portfolio/exit-tracking")
 async def read_exit_tracking(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     parameters = await get_exit_tracking_parameters(db)
-    return {"parameters": parameters, "defaults": DEFAULT_EXIT_TRACKING, "csv_columns": CSV_COLUMNS}
+    return {
+        "parameters": parameters, "defaults": DEFAULT_EXIT_TRACKING, "csv_columns": CSV_COLUMNS,
+        "limit_up_defensive_preset": {
+            "exit_policy": "fixed_bracket", "fixed_exit": fixed_exit_parameters(),
+            "selection": DEFENSIVE_LIMIT_UP_SELECTION.model_dump(mode="json"), "horizon_minutes": 30,
+        },
+    }
 
 
 @router.put("/api/portfolio/exit-tracking")

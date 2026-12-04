@@ -332,16 +332,27 @@ export interface ExitTrackingParameters {
 export interface ExitTrackingProfile {
   parameters: ExitTrackingParameters;
   defaults: ExitTrackingParameters;
+  limit_up_defensive_preset?: {
+    exit_policy: "fixed_bracket";
+    fixed_exit: FixedBacktestExit;
+    selection: LimitUpSelection;
+    horizon_minutes: number;
+  };
+}
+
+interface FixedBacktestExit {
+  stop_loss_pct: number;
+  take_profit_pct: number;
 }
 
 interface LimitUpSelection {
   min_streak: number;
   max_streak: number | null;
   shares: number;
-  min_price?: number | null;
-  max_price?: number | null;
-  min_market_cap_yi?: number | null;
-  max_market_cap_yi?: number | null;
+  min_price?: number | string | null;
+  max_price?: number | string | null;
+  min_market_cap_yi?: number | string | null;
+  max_market_cap_yi?: number | string | null;
 }
 
 export type ExitBacktestInput = ({
@@ -371,6 +382,7 @@ export type ExitBacktestInput = ({
   horizon_minutes: number;
   optimize: boolean;
   include_timeline?: boolean;
+  exit_policy?: "tracking" | "fixed_bracket";
 };
 
 interface ExitBacktestWindow {
@@ -382,6 +394,7 @@ interface ExitBacktestWindow {
 
 export interface ExitBacktestMetrics {
   parameters: ExitTrackingParameters;
+  fixed_exit?: FixedBacktestExit;
   net_pnl: number;
   return_pct: number;
   win_rate: number;

@@ -20,6 +20,7 @@ const signals: Record<string, string> = {
   HOLD: "继续观察", LOCK_LIMIT_UP: "涨停锁仓",
   STOP_LOSS_NOW: "P1 弱势跌破均价线", TAKE_PROFIT_VWAP_BREAK: "P1 强势跌破均价线",
   EXIT_BELOW_ZERO: "P1 跌破昨收", EXIT_NO_STRENGTH: "P1 等待后未转强",
+  STOP_LOSS_FROM_ENTRY: "触发固定止损", TAKE_PROFIT_FROM_ENTRY: "触发固定止盈",
 };
 const positions: Record<string, string> = {
   PENDING: "买单待成交", HOLDING: "模拟持有", SOLD: "模拟已退出", VALUED: "窗口末估值", UNFILLED: "未建立模拟持仓",

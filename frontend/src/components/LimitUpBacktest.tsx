@@ -46,6 +46,7 @@ export function LimitUpBacktest() {
   const [shares, setShares] = useState("100");
   const [horizon, setHorizon] = useState("30");
   const [ranges, setRanges] = useState({ min_price: "", max_price: "", min_market_cap_yi: "", max_market_cap_yi: "" });
+  const [defensiveMode, setDefensiveMode] = useState(false);
   const [running, setRunning] = useState<"compare" | "optimize" | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -55,7 +56,24 @@ export function LimitUpBacktest() {
   const [timelineView, setTimelineView] = useState(defaultTimelineView);
   const replay = useRef<{ inputKey: string; id: string } | null>(null);
 
-  const parameters = draft ? toParameters(draft) : null;
+  const preset = profile?.limit_up_defensive_preset;
+  const activePreset = defensiveMode ? preset : undefined;
+  const parameters = activePreset ? profile?.parameters ?? null : draft ? toParameters(draft) : null;
+
+  function applyDefensivePreset() {
+    if (!preset) return;
+    const selection = preset.selection;
+    setRanges({
+      min_price: String(selection.min_price ?? ""), max_price: String(selection.max_price ?? ""),
+      min_market_cap_yi: String(selection.min_market_cap_yi ?? ""), max_market_cap_yi: String(selection.max_market_cap_yi ?? ""),
+    });
+    setMinStreak(String(selection.min_streak));
+    setMaxStreak(String(selection.max_streak ?? ""));
+    setShares(String(selection.shares));
+    setHorizon(String(preset.horizon_minutes));
+    setDefensiveMode(true);
+    setError(null);
+  }
 
   function openTimeline(view: BacktestTimelineView) {
     setTimelineView(view);
@@ -112,7 +130,7 @@ export function LimitUpBacktest() {
       horizon_minutes: minutes,
       limit_up: { min_streak: minimum, max_streak: maximum, shares: quantity, ...bounds },
     };
-    const options = { ...sampleFilter, experiment: parameters, optimize, include_timeline: true };
+    const options = { ...sampleFilter, experiment: parameters, optimize, include_timeline: true, exit_policy: activePreset?.exit_policy };
     const inputKey = JSON.stringify(sampleFilter);
     const replayId = replay.current?.inputKey === inputKey ? replay.current.id : null;
     const pullMarket = () => api.runExitBacktest({ ...options, source: "limit_up" });
@@ -125,6 +143,10 @@ export function LimitUpBacktest() {
             return pullMarket();
           })
         : pullMarket());
+      if (activePreset && !response.experiment.fixed_exit) {
+        setError("固定止盈止损回测暂不可用，请稍后重试。");
+        return;
+      }
       replay.current = { inputKey, id: response.replay_id };
       setResult(response);
       setCoverage(response.coverage ?? null);
@@ -144,7 +166,7 @@ export function LimitUpBacktest() {
 
   const rows = result ? [
     { label: "已保存实盘基准", metrics: result.baseline, scheme: "baseline" as const },
-    { label: "本次实验配置", metrics: result.experiment, scheme: "experiment" as const },
+    { label: result.experiment.fixed_exit ? "固定止盈止损" : "本次实验配置", metrics: result.experiment, scheme: "experiment" as const },
     ...(result.optimized ? [{ label: "寻优参数", metrics: result.optimized, scheme: "optimized" as const }] : []),
   ] : [];
   const comparisonPhase = result?.training ? "comparison" : "full";
@@ -199,10 +221,21 @@ export function LimitUpBacktest() {
         </div>
 
         <div className="card-surface space-y-3 p-4 sm:p-5">
-          <h2 className="text-sm font-bold text-slate-900">离场实验参数</h2>
-          <p className="text-xs leading-relaxed text-slate-600">弱势看均价线止损，强势高开看跌破均价线止盈，平开看昨收与转强阈值。寻优用较早交易日搜索，再用等交易日数的较晚样本验证。</p>
-          {profile && draft ? (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-slate-900">离场实验参数</h2>
+            {preset && <button type="button" disabled={running !== null} className={secondaryButton}
+              onClick={activePreset ? () => setDefensiveMode(false) : applyDefensivePreset}>
+              {activePreset ? "切回跟踪规则" : "使用双区间防守方案"}
+            </button>}
+          </div>
+          {activePreset ? (
+            <div className="space-y-1 text-xs leading-relaxed text-slate-600">
+              <p className="font-semibold text-slate-900">双区间防守方案</p>
+              <p>次日相对模拟买入价 {fmtSignedPct(activePreset.fixed_exit.stop_loss_pct, 0)} 止损、{fmtSignedPct(activePreset.fixed_exit.take_profit_pct, 0)} 止盈。首次触发按分钟价模拟卖出，未触发按观察末价估值。</p>
+            </div>
+          ) : profile && draft ? (
             <>
+              <p className="text-xs leading-relaxed text-slate-600">弱势看均价线止损，强势高开看跌破均价线止盈，平开看昨收与转强阈值。寻优用较早交易日搜索，再用等交易日数的较晚样本验证。</p>
               <ExitParameterFields draft={draft} onChange={setDraft} disabled={running !== null} />
               <button type="button" className={secondaryButton} disabled={running !== null}
                 onClick={() => setDraft(toDraft(profile.defaults))}>填入默认值</button>
@@ -216,9 +249,9 @@ export function LimitUpBacktest() {
         <button type="button" disabled={!parameters || running !== null} className={primaryButton} onClick={() => void run(false)}>
           {running === "compare" ? "回测中…" : "运行等时长回测"}
         </button>
-        <button type="button" disabled={!parameters || running !== null} className={secondaryButton} onClick={() => void run(true)}>
+        {!activePreset && <button type="button" disabled={!parameters || running !== null} className={secondaryButton} onClick={() => void run(true)}>
           {running === "optimize" ? "寻优中…" : "寻优并验证"}
-        </button>
+        </button>}
         {running && <span role="status" className="text-xs text-slate-500">正在准备涨停池、分时样本和结果…</span>}
       </div>
 
@@ -235,6 +268,7 @@ export function LimitUpBacktest() {
           <p className="text-xs text-slate-600">
             离场日 {result.comparison.start_date} 至 {result.comparison.end_date} · {result.comparison.sessions} 个交易日 · {result.comparison.samples} 笔 · 每笔 {result.observation_minutes} 分钟
           </p>
+          {result.experiment.fixed_exit && <p className="text-xs text-slate-500">基准与实验使用同一批筛选后的样本。</p>}
           {result.training && <p className="text-xs text-slate-500">
             训练 {result.training.start_date} 至 {result.training.end_date}（{result.training.sessions} 个交易日，{result.training.samples} 笔），试算 {result.trials} 组，以扣费净收益排序。
             {result.omitted_sessions > 0 ? "交易日为奇数，跳过中间一天以保持等长。" : ""}
@@ -255,7 +289,10 @@ export function LimitUpBacktest() {
                     <details className="mt-0.5 font-normal text-slate-500">
                       <summary className="cursor-pointer">查看参数</summary>
                       <ul className="mt-1 space-y-0.5">
-                        {exitFields.map(({ key, label }) => <li key={key}>{label} {metrics.parameters[key]}</li>)}
+                        {metrics.fixed_exit ? <>
+                          <li>止损 {fmtSignedPct(metrics.fixed_exit.stop_loss_pct, 0)}</li>
+                          <li>止盈 {fmtSignedPct(metrics.fixed_exit.take_profit_pct, 0)}</li>
+                        </> : exitFields.map(({ key, label }) => <li key={key}>{label} {metrics.parameters[key]}</li>)}
                       </ul>
                     </details>
                   </th>

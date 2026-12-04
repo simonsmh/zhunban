@@ -78,6 +78,44 @@ def test_timeline_freezes_realized_pnl_but_keeps_showing_quotes_after_exit():
     assert final["operations"] == {"END_MARK": 1}
 
 
+def test_fixed_bracket_hits_inclusive_thresholds_and_matches_replay():
+    bought, session = date(2026, 12, 2), date(2026, 12, 3)
+    fill = SimulatedEntry(time(9, 45), time(10), Decimal("9.95"), Decimal(1000))
+    prices = [
+        ["10.39", "10.39", "10.40", "9.50", "9.50", "9.50"],
+        ["9.81", "9.80", "10.42", "10.42", "10.42", "10.42"],
+        ["10.20"] * 6,
+    ]
+    histories = [
+        (Entry(code, bought, session, Decimal(10), 100, True, Decimal("9.99"), Decimal(series[0]), simulated_entry=fill),
+         [(Decimal(price), Decimal("10.35")) for price in series])
+        for code, series in zip(("600519", "000001", "600000"), prices)
+    ]
+    request = ExitBacktestRequest(
+        source="limit_up", exit_policy="fixed_bracket", experiment=DEFAULT_EXIT_TRACKING,
+        horizon_minutes=5, include_timeline=True,
+    )
+    coverage = LimitUpBacktestCoverage(
+        available_sessions=[session], available_entry_dates=[bought], entry_days=[],
+        included_samples=3, included_sessions=1, excluded=[],
+    )
+    report = run_market_backtest(request, DEFAULT_EXIT_TRACKING, histories, coverage)
+    assert report["experiment"]["fixed_exit"] == {"stop_loss_pct": -2, "take_profit_pct": 4}
+    assert "fixed_exit" not in report["baseline"]
+    assert report["experiment"]["triggered"] == 2
+    assert report["experiment"]["valued_at_end"] == 1
+    timeline_id = report["timeline_id"]
+    for sample, minute, signal in ((0, "09:32", "TAKE_PROFIT_FROM_ENTRY"), (1, "09:31", "STOP_LOSS_FROM_ENTRY")):
+        stock = build_stock_timeline(timeline_id, "full", "experiment", sample)["frames"]
+        sale = next(row for row in stock if row["operation"] == "SELL")
+        assert sale["moment"] == f"2026-12-03T{minute}"
+        assert sale["signal"] == signal
+        assert stock[-1]["pnl"] == sale["pnl"]
+    expected = sum(calc_trade_fees(10, price, 100).net_pnl for price in ("10.40", "9.80", "10.20"))
+    frames = build_timeline(timeline_id, "full", "experiment")["frames"]
+    assert frames[-1]["pnl"]["net"] == report["experiment"]["net_pnl"] == float(expected)
+
+
 def test_equal_window_compares_same_samples_and_applies_fees():
     prices = [Decimal(value) for value in ("9.50", "9.45", "9.40", "9.35", "9.30", "9.25")]
     prices += [prices[-1]] * 25
@@ -235,7 +273,15 @@ async def test_profile_persists_and_is_the_backtest_baseline(tmp_path):
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             url = "/api/portfolio/exit-tracking"
-            assert (await client.get(url)).json()["parameters"] == DEFAULT_EXIT_TRACKING.model_dump()
+            config = (await client.get(url)).json()
+            assert config["parameters"] == DEFAULT_EXIT_TRACKING.model_dump()
+            preset = config["limit_up_defensive_preset"]
+            assert preset["exit_policy"] == "fixed_bracket"
+            assert preset["horizon_minutes"] == 30
+            assert preset["selection"] == {
+                "min_streak": 1, "max_streak": None, "shares": 100, "min_price": "5", "max_price": "50",
+                "min_market_cap_yi": "20", "max_market_cap_yi": "180",
+            }
             saved = ExitTrackingParameters(weak_wait_minutes=7)
             assert (await client.put(url, json=saved.model_dump())).status_code == 200
             assert (await client.get(url)).json()["parameters"] == saved.model_dump()

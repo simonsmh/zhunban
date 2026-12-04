@@ -51,6 +51,8 @@ npm run dev
 
 回测优先使用归档，日期可选到更早的已存样本。「筛选股价和总市值」使用样本当日涨停价及总市值。启用市值筛选时，缺少同日市值的样本会列在排除原因里。寻优在选定样本上搜索离场参数。
 
+回测页的「双区间防守方案」预填涨停价 5–50 元、总市值 20–180 亿元、每笔 100 股和次日 30 分钟观察。首次相对模拟买入价触发 −2% 止损或 +4% 止盈时，按该分钟价格模拟卖出，未触发的按最后一分钟估值。
+
 ## 部署清单
 
 - **Northflank (Service 1)**：基于仓库根目录 [`Dockerfile`](./Dockerfile) 构建（单 worker 多协程 Uvicorn），绑定 Postgres 16 Addon，配置 `DATABASE_URL`、`VAPID_PUBLIC_KEY`、`VAPID_PRIVATE_KEY`、`VAPID_SUBJECT`、`CORS_ORIGINS`。
