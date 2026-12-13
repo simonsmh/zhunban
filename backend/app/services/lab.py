@@ -76,14 +76,16 @@ class Lab:
         data = await asyncio.to_thread(project, raw, prices, pair, report.get("openings", []))
         if report and report is not research.report:
             return
-        if not report and raw["end"] > CUT:
+        if not report:
             latest = raw["end"]
+            version = through, latest, raw["hash"]
         self._study = await asyncio.to_thread(encode, data)
         self._version = version
         self._publish("新收盘尚未完成跨市场核验，暂用上次结果" if latest > data["through"] else None)
 
     async def run(self) -> None:
         while True:
+            research.changed.clear()
             etag = self.etag
             try:
                 await self.refresh()
@@ -99,7 +101,10 @@ class Lab:
                 self._publish(self._error)
             if etag != self.etag:
                 await ws_manager.broadcast("lab_changed", {"version": self.etag})
-            await asyncio.sleep(300 if self._version is None and self._error else 20)
+            try:
+                await asyncio.wait_for(research.changed.wait(), 300 if self._version is None and self._error else 20)
+            except asyncio.TimeoutError:
+                pass
 
 
 lab = Lab()

@@ -53,10 +53,18 @@ def _positive(value: object) -> bool:
 
 
 def _verify_raw(raw: dict, version: int) -> None:
-    require(set(raw) == RAW_FIELDS and raw["format"] == version, "原始行情格式不匹配")
+    fields = RAW_FIELDS | {"sina_days"} if version == DATA_FORMAT and "sina_days" in raw else RAW_FIELDS
+    require(set(raw) == fields and raw["format"] == version, "原始行情格式不匹配")
     require(set(raw["assets"]) == set(SYMBOLS), "基金范围不同")
     require(set(raw["checked_open"]) <= set(raw["checked"]) <= set(SYMBOLS), "核验来源未知")
     require(raw["hash"] == data_digest(raw["assets"]), "原始数据校验失败")
+    if "sina_days" in raw:
+        sources = raw["sina_days"]
+        require(isinstance(sources, dict) and 0 < len(sources) <= len(SYMBOLS)
+                and set(sources) <= set(raw["checked_open"]), "补录基金缺少同花顺开收盘核对")
+        for symbol, days in sources.items():
+            require(isinstance(days, list) and days and days == sorted(set(days)) and days[-1] == raw["end"]
+                    and set(days) <= raw["assets"][symbol]["bars"].keys(), "补录日期与行情不符")
     end = _day(raw["end"])
     require(end <= _stamp(raw["fetched_at"]).astimezone(SHANGHAI).date(), "行情截止日在采集日期之后")
     for symbol, asset in raw["assets"].items():

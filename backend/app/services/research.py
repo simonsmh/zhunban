@@ -9,7 +9,7 @@ import logging
 
 from app.db.datasets import read_dataset, save_datasets
 from app.engine import paired
-from app.engine.annual import research_report
+from app.services.research_cache import historical_report
 from app.engine.forward import advance_tracker, check_plans, opportunity
 from app.services import opening_check, paired_tracking
 from app.services.fuyao import FuyaoMarketData, SHANGHAI
@@ -69,6 +69,7 @@ class Research:
         self._next_open_check: datetime | None = None
         self._next_pair: datetime | None = None
         self._lock = asyncio.Lock()
+        self.changed = asyncio.Event()
         self._format = None
 
     def etag(self, expected: str | None, view: str = "full") -> str:
@@ -82,7 +83,9 @@ class Research:
                 + b',"expected_date":' + encode(expected) + b'}')
 
     async def _publish(self, raw: dict, *, save: bool) -> None:
-        report = await asyncio.to_thread(research_report, raw)
+        report = await historical_report(raw)
+        if raw.get("sina_days"):
+            report["sina_days"] = raw["sina_days"]
         previous = await read_dataset(TRACK_KEY)
         legacy = await read_dataset(LEGACY_TRACK_KEY)
         state, warning = previous, None
@@ -127,6 +130,7 @@ class Research:
         if updates:
             await save_datasets(updates)
         self.report, self._encoded, self.error, self._format = report, encoded, None, raw.get("format")
+        self.changed.set()
 
     async def freeze_targets(self) -> None:
         report = self.report
@@ -156,6 +160,7 @@ class Research:
                     return
                 await save_datasets({PLAN_KEY: {"items": decisions}})
                 self.report, self._encoded = enlarged, encoded
+                self.changed.set()
                 await ws_manager.broadcast("research_changed", {"version": decisions[-1]["hash"]})
             except (KeyError, TypeError, ValueError):
                 self.error = "盘前模拟目标未通过校验，暂停登记"
@@ -186,6 +191,7 @@ class Research:
             encoded = await asyncio.to_thread(_payloads, enlarged)
             await save_datasets({opening_check.OPEN_KEY: {"items": updated}})
             self.report, self._encoded = enlarged, encoded
+            self.changed.set()
             await ws_manager.broadcast("research_changed", {"version": result["hash"]})
 
     async def refresh_pair(self, api: FuyaoMarketData) -> None:
@@ -224,6 +230,7 @@ class Research:
             if current and not warning:
                 await save_datasets({paired.KEY: current}, insert_only=not report.get("paired"))
             self.report, self._encoded = updated, encoded
+            self.changed.set()
             await ws_manager.broadcast("research_changed", {"version": current["hash"] if current else "pending"})
 
     async def restore(self) -> None:
@@ -253,7 +260,10 @@ class Research:
         async with self._lock:
             self._next_attempt = now + timedelta(minutes=30)
             try:
-                raw = await fetch_research_data(date.fromisoformat(day), archive["quotes"])
+                prior = await read_dataset(DATA_KEY) if self.report else None
+                if prior and prior.get("hash") != self.report["hash"]:
+                    raise ValueError("原始行情与在用研究的版本不一致，暂停更新")
+                raw = await fetch_research_data(date.fromisoformat(day), archive["quotes"], prior)
                 await self._publish(raw, save=True)
                 await ws_manager.broadcast("research_changed", {"version": raw["hash"]})
             except Exception as exc:

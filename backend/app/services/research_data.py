@@ -14,6 +14,7 @@ from app.services.adapters import DEFAULT_HEADERS
 from app.services.fund_data import east_bars, fund_bars
 from app.services.fuyao import FuyaoMarketData, SHANGHAI
 from app.services.fund_events import verified_splits
+from app.services.research_prices import append_prices, trading_window
 
 # Fixed, seasoned and tradable by the start of the warm-up. Never selected from today's leaderboard.
 UNIVERSE = {
@@ -65,11 +66,18 @@ def data_digest(assets: dict, through: str | None = None) -> str:
     return sha256(encoded).hexdigest()
 
 
-async def fetch_research_data(end: date, checks: dict[str, dict] | None = None) -> dict:
+async def fetch_research_data(end: date, checks: dict[str, dict] | None = None,
+                              prior: dict | None = None) -> dict:
     # Fuyao fund history exposes adjusted prices even with adjust=null. Use explicit
     # raw Eastmoney prices to model actual lots without leaking later distributions.
     data = {}
     checked, checked_open = [], []
+    window = None
+    supplements = {}
+    if prior and (prior["format"] != DATA_FORMAT or prior["end"] >= end.isoformat()):
+        prior = None
+    if prior and (data_digest(prior["assets"]) != prior["hash"] or set(prior["assets"]) != set(UNIVERSE)):
+        raise ValueError("原始研究行情或基金清单不一致，暂停补录")
     api = FuyaoMarketData()
     async with httpx.AsyncClient(timeout=15, headers=DEFAULT_HEADERS) as client:
         for symbol in UNIVERSE:
@@ -79,6 +87,17 @@ async def fetch_research_data(end: date, checks: dict[str, dict] | None = None) 
                 east_bars(client, symbol, WARMUP, end, adjusted=False), client.get(url),
             )
             page.raise_for_status()
+            actions = parse_actions(page.text, WARMUP.isoformat(), end.isoformat())
+            actions["splits"] = verified_splits(symbol, actions["splits"], WARMUP.isoformat(), end.isoformat())
+            if not bars and prior:
+                if window is None:
+                    window = await trading_window(client, api, prior["end"], end)
+                prices = await append_prices(client, api, symbol, window, prior["assets"][symbol]["bars"])
+                supplements[symbol] = [*prior.get("sina_days", {}).get(symbol, []), *window[1:]]
+                checked.append(symbol)
+                checked_open.append(symbol)
+                data[symbol] = {"bars": prices, **actions}
+                continue
             if len(bars) < 1000 or bars[-1].day != end.isoformat() or bars[0].day != WARMUP.isoformat():
                 raise ValueError(f"{symbol} 未覆盖预热期和最近收盘，暂缓更新")
             quote = (checks or {}).get(symbol)
@@ -96,9 +115,9 @@ async def fetch_research_data(end: date, checks: dict[str, dict] | None = None) 
                 if abs(quote["price"] - bars[-1].close) > 0.00051:
                     raise ValueError(f"{symbol} 收盘价与同花顺不一致")
                 checked.append(symbol)
-            actions = parse_actions(page.text, bars[0].day, bars[-1].day)
-            actions["splits"] = verified_splits(symbol, actions["splits"], bars[0].day, bars[-1].day)
             data[symbol] = {"bars": {r.day: [r.open, r.close] for r in bars}, **actions}
-    return {"assets": data, "hash": data_digest(data), "checked": checked, "end": end.isoformat(),
+    if prior and data_digest(data, prior["end"]) != prior["hash"]:
+        raise ValueError("既有价格、分红或拆分发生修订，保留已登记研究，等待核实")
+    return {**({"sina_days": supplements} if supplements else {}), "assets": data, "hash": data_digest(data), "checked": checked, "end": end.isoformat(),
             "format": DATA_FORMAT, "checked_open": checked_open,
             "fetched_at": datetime.now(SHANGHAI).isoformat(timespec="seconds")}
