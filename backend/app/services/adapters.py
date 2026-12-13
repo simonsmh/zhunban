@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import re
 import time as pytime
 import uuid
 from collections import deque
@@ -767,7 +768,7 @@ async def fetch_eastmoney_topic_pool(
 
 
 async def _dated_eastmoney_pool(
-    client: httpx.AsyncClient, endpoint: str, day: date, page_size: int,
+    client: httpx.AsyncClient, endpoint: str, day: date, page_size: int, *, latest: bool = False,
 ) -> list[dict[str, Any]] | None:
     day_str = day.strftime("%Y%m%d")
     rows: list[dict[str, Any]] = []
@@ -780,6 +781,8 @@ async def _dated_eastmoney_pool(
         if data is None:
             return None
         # qdate is the provider's latest session, including on historical queries.
+        if latest and data.get("qdate") and str(data["qdate"]) not in (day_str, day.isoformat()):
+            return None
         for key in ("date", "trade_date"):
             if key in data and str(data[key]) not in (day_str, day.isoformat()):
                 return None
@@ -817,66 +820,70 @@ async def fetch_eastmoney_closing_limit_ups(
     return None
 
 
-async def fetch_live_pools_bundle(client: httpx.AsyncClient) -> Optional[dict[str, Any]]:
-    """
-    Fetch today's (or latest trading day's) ZT, ZB, DT pools and previous day's ZT pool.
-    Applies PRD Section 3.1 & 10.1口径:
-    - Excludes ST stocks
-    - Excludes pure one-word limit-ups when computing seal_rate / broken_rate
-    """
-    now = datetime.now(ZoneInfo("Asia/Shanghai"))
-    today = now.date()
-    if now.time() < time(9, 25):
-        today -= timedelta(days=1)
-    active_date: Optional[date] = None
-    zt_data: Optional[dict[str, Any]] = None
-
-    for offset in range(6):
-        cand = today - timedelta(days=offset)
-        if cand.weekday() >= 5:
-            continue
-        d_str = cand.strftime("%Y%m%d")
-        res = await fetch_eastmoney_topic_pool(client, "getTopicZTPool", d_str, page_size=250)
-        if res and (res.get("pool") or res.get("tc", 0) > 0):
-            active_date = cand
-            zt_data = res
-            break
-
-    if active_date is None or zt_data is None:
+async def _snapshot_rows(
+    client: httpx.AsyncClient, endpoint: str, day: date, size: int, *, latest: bool,
+) -> list[dict[str, Any]] | None:
+    """Never publish just the first page as the whole market, or accept a different session."""
+    day_key = day.strftime("%Y%m%d")
+    data = await fetch_eastmoney_topic_pool(client, endpoint, day_key, page_size=size)
+    if data is None:
         return None
+    if any(key in data and str(data[key]) not in (day_key, day.isoformat()) for key in ("date", "trade_date")):
+        return None
+    # qdate refers to the feed's most recent session even on historical requests.
+    if latest and data.get("qdate") and str(data["qdate"]) not in (day_key, day.isoformat()):
+        return None
+    rows, total = data.get("pool"), data.get("tc")
+    if type(total) is not int or not 0 <= total <= 10000 or not isinstance(rows, list):
+        return None
+    if total > size:
+        # Restart with deterministic ordering and check each page and the reported total.
+        try:
+            async with asyncio.timeout(5):
+                return await _dated_eastmoney_pool(client, endpoint, day, 500, latest=latest)
+        except TimeoutError:
+            return None
+    if len(rows) != total or any(not isinstance(r, dict) or not isinstance(r.get("c"), str)
+                                 or not re.fullmatch("[0-9]{6}", r["c"]) for r in rows):
+        return None
+    if len({r["c"] for r in rows}) != total:
+        return None
+    return rows
 
-    active_str = active_date.strftime("%Y%m%d")
-    # Fetch ZB and DT pools in parallel
-    zb_task = fetch_eastmoney_topic_pool(client, "getTopicZBPool", active_str, page_size=200)
-    dt_task = fetch_eastmoney_topic_pool(client, "getTopicDTPool", active_str, page_size=150)
 
-    # Also locate previous trading day's ZT pool for yesterday limit-up performance
-    prev_date = active_date - timedelta(days=1)
-    while prev_date.weekday() >= 5:
-        prev_date -= timedelta(days=1)
-    prev_zt_task = fetch_eastmoney_topic_pool(
-        client, "getTopicZTPool", prev_date.strftime("%Y%m%d"), page_size=80
-    )
-
-    zb_data, dt_data, prev_zt_data = await asyncio.gather(zb_task, dt_task, prev_zt_task)
-
-    # Yesterday ZT stocks -> batch fetch the active day's pct_change via Tencent.
-    prev_codes = [
-        normalize_stock_code(str(row.get("c", "")))
-        for row in ((prev_zt_data or {}).get("pool") or [])
-        if "ST" not in str(row.get("n", "")).upper()
-    ][:60]
-    prev_quotes = await fetch_tencent_orderbooks_batch(client, prev_codes) if prev_codes else {}
-    changes = [
-        quote.pct_change for quote in prev_quotes.values()
-        if quote.quote_at is not None and quote.quote_at.date() == active_date
-    ]
-    return summarize_limit_pools(
-        active_date, zt_data.get("pool") or [],
-        (zb_data.get("pool") or []) if zb_data is not None else None,
-        (dt_data.get("pool") or []) if dt_data is not None else None,
-        changes, source="eastmoney_pools",
-    )
+async def fetch_live_pools_bundle(
+    client: httpx.AsyncClient, sessions: tuple[date, ...] = (),
+) -> Optional[dict[str, Any]]:
+    """Use the exchange calendar when available. An earlier successful HTTP call is not a new close."""
+    now = datetime.now(ZoneInfo("Asia/Shanghai"))
+    current = now.date() - timedelta(days=int(now.time() < time(9, 25)))
+    if sessions:
+        candidates = sessions[-1:]
+    else:
+        candidates = tuple(current - timedelta(days=i) for i in range(6)
+                           if (current - timedelta(days=i)).weekday() < 5)
+    for active in candidates:
+        zt = await _snapshot_rows(client, "getTopicZTPool", active, 250, latest=True)
+        if not zt:
+            continue
+        previous = sessions[-2] if len(sessions) >= 2 else active - timedelta(days=1)
+        while previous.weekday() >= 5:
+            previous -= timedelta(days=1)
+        zb, dt, prior = await asyncio.gather(
+            _snapshot_rows(client, "getTopicZBPool", active, 200, latest=True),
+            _snapshot_rows(client, "getTopicDTPool", active, 150, latest=True),
+            _snapshot_rows(client, "getTopicZTPool", previous, 100, latest=False),
+        )
+        if zb and {r["c"] for r in zb}.intersection(r["c"] for r in zt):
+            zb = None  # Pools may change between requests.
+        leaders = sorted(prior or [], key=lambda r: _safe_int(r.get("fbt")))
+        codes = [normalize_stock_code(r["c"]) for r in leaders if "ST" not in str(r.get("n", "")).upper()][:60]
+        quotes = await fetch_tencent_orderbooks_batch(client, codes) if codes else {}
+        changes = [
+            q.pct_change for q in quotes.values() if q.quote_at is not None and q.quote_at.date() == active
+        ]
+        return summarize_limit_pools(active, zt, zb, dt, changes, source="eastmoney_pools")
+    return None
 
 
 def summarize_limit_pools(
@@ -938,8 +945,8 @@ def summarize_limit_pools(
             pool_by_code[code] = item
 
     ladder = [
-        {"streak": s, "stocks": stocks[:8]}
-        for s, stocks in sorted(streak_map.items(), key=lambda kv: kv[0], reverse=True)[:5]
+        {"streak": s, "stocks": stocks}
+        for s, stocks in sorted(streak_map.items(), key=lambda kv: kv[0], reverse=True)
     ]
 
     sectors_sorted = sorted(
@@ -983,7 +990,8 @@ def summarize_limit_pools(
         "top_sector_count": top_sector_count,
         "ladder": ladder,
         "sectors": sectors_sorted[:6],
-        "big_loss_count": intraday_big_loss + yesterday_big_loss_count,
+        "big_loss_count": (intraday_big_loss + yesterday_big_loss_count if yesterday_changes and zb_rows is not None
+                           and all(_safe_float(r.get("zdp")) is not None for r in zb_pool) else None),
         "yesterday_lu_avg_pct": yesterday_lu_avg_pct,
         "yesterday_lu_big_loss_ratio": yesterday_lu_big_loss_ratio,
         "pool_by_code": pool_by_code,

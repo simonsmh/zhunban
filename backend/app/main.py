@@ -21,6 +21,7 @@ from app.api.investing import router as investing_router
 from app.api.routes import _get_analytics_summary, _get_used_position_pct, market_service, public_overview, router, rule_engine
 from app.config import get_settings
 from app.db.datasets import read_dataset, save_dataset
+from app.db.market_archive import archived_pools
 from app.db.models import Position, WatchlistPlan
 from app.db.position_tracking import get_exit_tracking_parameters
 from app.db.scheduled import recipients
@@ -31,8 +32,9 @@ from app.engine.rules import PositionExitTick, RuleEngine
 from app.services.adapters import normalize_stock_code
 from app.services.breadth import breadth
 from app.services.chart_cache import SharedChartCache
-from app.services.etf_board import etf_board
+from app.services.etf_board import CALENDAR_PRIMARY, etf_board
 from app.services import feed_health
+from app.services.fund_data import closed_sessions
 from app.services.fund_disclosures import disclosures
 from app.services.model_updates import model_updates
 from app.services.limit_up_archive import archive_recent_limit_ups
@@ -67,11 +69,20 @@ async def _scheduled_market_tick(*, force: bool = False) -> None:
     now = datetime.now(MARKET_TIMEZONE)
     mode = poll_mode_for(now)
     last = market_service.last_snapshot_at
-    if not force and last is not None and (
-        mode == "off" or (mode == "slow" and (now - last).total_seconds() < OFFHOURS_REFRESH_SECONDS)
-    ):
-        return
-    snap = await market_service.refresh_market_snapshot()
+    calendar = etf_board.verified_calendar(now.date())
+    if not force and last is not None and mode != "fast":
+        if (now - last).total_seconds() < OFFHOURS_REFRESH_SECONDS:
+            return
+        if mode == "off":
+            snapshot = market_service.latest_snapshot
+            closed = closed_sessions(calendar, now)
+            if (closed and snapshot.trade_date == closed[-1].isoformat()
+                    and snapshot.seal_rate is not None and snapshot.limit_down_count is not None
+                    and snapshot.data_source != "missing"):
+                return
+    # A fallback history that stops at yesterday is not a current exchange calendar.
+    trusted = calendar if etf_board.calendar_source == CALENDAR_PRIMARY or now.date() in calendar else ()
+    snap = await market_service.refresh_market_snapshot(tuple(trusted))
     now = datetime.now(MARKET_TIMEZONE)
     if (mode == "fast" and snap.trade_date == now.date().isoformat() and not snap.is_snapshot_delayed
             and time(9, 25) <= now.time() < time(15)):
@@ -167,6 +178,10 @@ async def _scheduled_limit_up_archive() -> None:
             saved = await archive_recent_limit_ups(session, datetime.now(MARKET_TIMEZONE))
         if saved:
             logger.info("Archived %d completed stock minute sessions", saved)
+        prior = market_service.latest_snapshot
+        await _restore_closed_ladder()
+        if market_service.latest_snapshot is not prior:
+            await ws_manager.market_update(public_overview)
     except Exception as exc:
         logger.warning("Minute archive unavailable, will retry: %s", type(exc).__name__)
 
@@ -217,6 +232,24 @@ async def _scheduled_overnight() -> None:
     await overnight.refresh(etf_board.archive.get("board", {}).get("date"))
 
 
+async def _restore_closed_ladder() -> None:
+    now = datetime.now(MARKET_TIMEZONE)
+    closed = closed_sessions(etf_board.calendar, now)
+    if not closed:
+        return
+    latest = closed[-1]
+    prior = market_service.latest_snapshot
+    if prior.trade_date > latest.isoformat() or (
+        prior.trade_date == latest.isoformat() and prior.pools_source
+        and sum(len(row["stocks"]) for row in prior.ladder) == prior.streak_2plus_count
+    ):
+        return
+    async with AsyncSessionLocal() as session:
+        pool = (await archived_pools(session, latest, latest)).get(latest)
+        if pool:
+            market_service.restore_closed_pool(pool)
+
+
 async def _restore() -> None:
     prior = await read_dataset(MARKET_KEY)
     if prior:
@@ -228,6 +261,7 @@ async def _restore() -> None:
         market_service.latest_snapshot = snap
     await asyncio.gather(etf_board.restore(), disclosures.restore(), breadth.restore(),
                          overnight.restore(), feed_health.restore())
+    await _restore_closed_ladder()
 
 
 @asynccontextmanager

@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any, Optional
@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 from cachetools import TTLCache
 import httpx
 
+from app.db.market_archive import ArchivedPool
 from app.engine.calculator import (
     calc_emotion_temperature,
     calc_exact_limit_up_pct,
@@ -34,6 +35,7 @@ from app.services.adapters import (
     fetch_tencent_indices_and_turnover,
     fetch_tencent_orderbooks_batch,
     normalize_stock_code,
+    summarize_limit_pools,
 )
 from app.services.chart_cache import SharedChartCache
 from app.services.fuyao import AUCTION_END, AuctionQuote, FuyaoMarketData
@@ -47,7 +49,7 @@ MARKET_TIMEZONE = ZoneInfo("Asia/Shanghai")
 MARKET_OPEN = time(9, 15)
 MARKET_CLOSE = time(15, 5)
 OFFHOURS_REFRESH_SECONDS = 300
-POOLS_CACHE_KEY = "zhunban:pools_bundle:v1"
+POOLS_CACHE_KEY = "zhunban:pools_bundle:v2"
 INDICES_CACHE_KEY = "zhunban:indices:v1"
 
 
@@ -253,6 +255,42 @@ class MarketDataService:
             risk=asdict(self.rule_engine.evaluate_market_p0(None, None, None, None)),
         )
 
+    def restore_closed_pool(self, pool: ArchivedPool) -> None:
+        """A sealed pool can restore a dated ladder, never live breadth, an index or a P0 input."""
+        previous = self.latest_snapshot
+        day = pool.trade_date.isoformat()
+        if not pool.rows or previous.trade_date > day or pool.source not in ("fuyao", "eastmoney"):
+            return
+        name = "扶摇" if pool.source == "fuyao" else "东财"
+        summary = summarize_limit_pools(pool.trade_date, pool.rows, None, None, [], source=pool.source + "_pools")
+        if previous.trade_date == day and previous.pools_source:
+            # Older releases truncated each tier and saved only five tiers. Repair just
+            # the missing tickers if both publications agree on the entire population.
+            if (previous.streak_2plus_count != summary["streak_2plus_count"]
+                    or previous.limit_up_count != summary["limit_up_count"]
+                    or previous.pools_source != summary["source"]):
+                return
+            old = {(t["streak"], s["code"]) for t in previous.ladder for s in t["stocks"]}
+            new = {(t["streak"], s["code"]) for t in summary["ladder"] for s in t["stocks"]}
+            if old < new:
+                self.latest_snapshot = replace(previous, ladder=summary["ladder"], is_snapshot_delayed=True)
+            return
+        same_day = previous.trade_date == day and previous.data_source != "missing"
+        fallback = previous if same_day else self._missing_snapshot()
+        label = name + "涨停收盘归档"
+        snap = replace(
+            fallback, trade_date=day, freshness_tag="收盘归档", is_snapshot_delayed=True,
+            data_source=fallback.data_source if same_day else pool.source + "_archive",
+            data_source_label=fallback.data_source_label + " + " + label if same_day else label,
+            pools_source=pool.source + "_archive", limit_up_count=summary["limit_up_count"],
+            streak_2plus_count=summary["streak_2plus_count"], max_streak=summary["max_streak"],
+            ladder=summary["ladder"], sectors=summary["sectors"], top_sector=summary["top_sector"],
+            top_sector_count=summary["top_sector_count"], top_sector_source=name + "收盘归档",
+        )
+        snap.risk = asdict(evaluate_snapshot_risk(self.rule_engine, snap, datetime.now(MARKET_TIMEZONE)))
+        self.latest_snapshot = snap
+        self._pool_by_code = {}
+
     async def _fetch_indices_and_breadth(
         self, client: httpx.AsyncClient, shared: SharedChartCache | None
     ) -> tuple[dict[str, Any] | None, dict[str, int] | None]:
@@ -286,18 +324,23 @@ class MarketDataService:
                     self.em_breaker.record_failure()
         return idx_payload, breadth
 
-    async def _fetch_preferred_pools(self, client: httpx.AsyncClient, now: datetime) -> dict[str, Any] | None:
+    async def _fetch_preferred_pools(
+        self, client: httpx.AsyncClient, now: datetime, sessions: tuple[date, ...],
+    ) -> dict[str, Any] | None:
         if not self._fuyao.enabled:
-            return await fetch_live_pools_bundle(client)
+            return await fetch_live_pools_bundle(client, sessions)
         key = (now.date(), now.time() >= AUCTION_END)
         preferred = self._fuyao_pools_cache.get(key)
-        if preferred is not None:
+        day = sessions[-1].isoformat() if sessions else None
+        if preferred is not None and (not day or preferred["trade_date"] == day):
             return preferred
         preferred = await self._fuyao.limit_pools(client, now)
+        if preferred and day and preferred["trade_date"] != day:
+            preferred = None
         if _is_complete_pools_bundle(preferred):
             self._fuyao_pools_cache[key] = preferred
             return preferred
-        fallback = await fetch_live_pools_bundle(client)
+        fallback = await fetch_live_pools_bundle(client, sessions)
         return max(
             (bundle for bundle in (preferred, fallback) if bundle is not None),
             key=lambda bundle: (bundle["trade_date"], _is_complete_pools_bundle(bundle)),
@@ -305,19 +348,22 @@ class MarketDataService:
         )
 
     async def _snapshot_pools(self, client: httpx.AsyncClient, now: datetime,
-                              shared: SharedChartCache | None, key: str) -> tuple[dict | None, bool]:
+                              shared: SharedChartCache | None, key: str,
+                              sessions: tuple[date, ...]) -> tuple[dict | None, bool]:
         """Return a complete cached pool if possible, and whether it came from Redis."""
+        day = sessions[-1].isoformat() if sessions else None
         if (self._pools_cache is not None and self._pools_cache_date == now.date()
+                and (not day or self._pools_cache.get("trade_date") == day)
                 and now.time() >= MARKET_CLOSE and _can_cache_pools(self._pools_cache, now)
                 and (not self._fuyao.enabled or self._pools_cache.get("source") == "fuyao_pools")):
             return self._pools_cache, False
         if shared is not None:
             cached = await shared.get_json(key)
-            if _can_cache_pools(cached, now):
+            if _can_cache_pools(cached, now) and (not day or cached["trade_date"] == day):
                 return cached, True
-        return await self._fetch_preferred_pools(client, now), False
+        return await self._fetch_preferred_pools(client, now, sessions), False
 
-    async def refresh_market_snapshot(self) -> MarketOverviewSnapshot:
+    async def refresh_market_snapshot(self, calendar: tuple[date, ...] = ()) -> MarketOverviewSnapshot:
         """
         Single-flight market refresh.
         In `live_feed` mode: queries real EastMoney/Tencent/Xuangubao APIs concurrently
@@ -326,12 +372,14 @@ class MarketDataService:
         async with self._get_lock('main'):
             now_dt = datetime.now(MARKET_TIMEZONE)
             shared = self.shared_chart_cache
+            sessions = tuple(d for d in calendar if d < now_dt.date()
+                             or (d == now_dt.date() and now_dt.time() >= AUCTION_END))[-2:]
             pools_key = f"{POOLS_CACHE_KEY}:fuyao" if self._fuyao.enabled else POOLS_CACHE_KEY
             async with httpx.AsyncClient(follow_redirects=True) as client:
                 # A remote pool lookup must not serialize the index and minute requests behind it.
                 (idx_payload, breadth_fallback), (pools, pools_from_redis), chart = await asyncio.gather(
                     self._fetch_indices_and_breadth(client, shared),
-                    self._snapshot_pools(client, now_dt, shared, pools_key),
+                    self._snapshot_pools(client, now_dt, shared, pools_key, sessions),
                     fetch_intraday_minute_bars(client, "000001", is_index=True),
                 )
 
@@ -356,18 +404,29 @@ class MarketDataService:
                     self._pools_cache = pools
                     self._pools_cache_date = now_dt.date()
 
-            if idx_payload is None and pools is None:
-                # Retain the last timestamp for display, never let it authorize a new signal.
-                snap = self.latest_snapshot if self.latest_snapshot.observed_at else self._missing_snapshot()
-                snap.is_snapshot_delayed = True
-                snap.freshness_tag = "上游不可用"
+            prior = self.latest_snapshot
+            day = (pools or {}).get("trade_date") or (chart or {}).get("trade_date") or ""
+            if ((idx_payload is None and pools is None) or day < prior.trade_date or
+                    (not pools and prior.pools_source and day == prior.trade_date and
+                     not prior.pools_source.endswith("_archive"))):
+                # Never redate yesterday's indices or promote a stale market to a fresh signal.
+                snap = replace(prior, is_snapshot_delayed=True, freshness_tag="上次快照" if prior.trade_date else "上游不可用")
                 snap.risk = asdict(evaluate_snapshot_risk(self.rule_engine, snap, now_dt))
                 self.latest_snapshot = snap
+                self.last_snapshot_at = datetime.now(MARKET_TIMEZONE)
                 self._pool_by_code = {}
                 return snap
 
+            if (pools is None and prior.trade_date == day and prior.pools_source
+                    and prior.pools_source.endswith("_archive")):
+                # Chart and archived close have the same date. Do not infer unarchived fields.
+                pools = {k: getattr(prior, k) for k in (
+                    "trade_date", "limit_up_count", "ladder", "max_streak", "streak_2plus_count",
+                    "top_sector", "top_sector_count", "sectors")}
+                pools["source"] = prior.pools_source
+
             now_str = datetime.now(MARKET_TIMEZONE).strftime("%H:%M:%S")
-            trade_date_str = (pools or {}).get("trade_date") or (chart or {}).get("trade_date") or ""
+            trade_date_str = day
             is_today = trade_date_str == now_dt.date().isoformat()
             self._pool_by_code = ((pools or {}).get("pool_by_code") or {}) if is_today else {}
 
@@ -449,7 +508,8 @@ class MarketDataService:
             if index_source:
                 labels.append({"fuyao_index": "扶摇指数", "eastmoney_live": "东财指数", "tencent_fallback": "腾讯指数"}[index_source])
             if pool_source:
-                labels.append("扶摇涨跌停池" if pool_source == "fuyao_pools" else "东财涨跌停池")
+                labels.append({"fuyao_pools": "扶摇涨跌停池", "eastmoney_pools": "东财涨跌停池",
+                               "fuyao_archive": "扶摇涨停收盘归档", "eastmoney_archive": "东财涨停收盘归档"}[pool_source])
 
             series = []
             if chart and chart.get("trade_date") == trade_date_str:
@@ -495,7 +555,7 @@ class MarketDataService:
                 streak_2plus_count=streak_2plus,
                 top_sector=(pools or {}).get("top_sector"),
                 top_sector_count=(pools or {}).get("top_sector_count"),
-                top_sector_source="口径：扶摇行业" if pool_source == "fuyao_pools" else "口径：东方财富行业/概念",
+                top_sector_source="口径：扶摇行业" if pool_source in ("fuyao_pools", "fuyao_archive") else "口径：东方财富行业/概念",
                 big_loss_count=big_loss_count,
                 ladder=(pools or {}).get("ladder", []),
                 sectors=(pools or {}).get("sectors", []),

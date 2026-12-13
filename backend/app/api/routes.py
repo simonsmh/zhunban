@@ -507,7 +507,9 @@ def _watchlist_candidates(today: date) -> tuple[date | None, dict[str, dict[str,
                     "sector": stock.get("sector") or "行业未分类",
                     "streak": tier["streak"],
                 })
-    source = "扶摇涨停池" if snap.pools_source == "fuyao_pools" else "东方财富涨停池"
+    source = {"fuyao_pools": "扶摇涨停池", "eastmoney_pools": "东方财富涨停池",
+              "fuyao_archive": "扶摇涨停收盘归档", "eastmoney_archive": "东方财富涨停收盘归档"}.get(
+                  snap.pools_source, "涨停池")
     return source_date, candidates, source
 
 
@@ -515,7 +517,8 @@ def _watchlist_candidates(today: date) -> tuple[date | None, dict[str, dict[str,
 async def list_watchlist_candidates(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     today = etf_board.plan_day() or datetime.now(MARKET_TIMEZONE).date()
     source_date, candidates, source = _watchlist_candidates(today)
-    updated_at = market_service.latest_snapshot.updated_at if source_date else ""
+    snap = market_service.latest_snapshot
+    updated_at = snap.updated_at if source_date and not (snap.pools_source or "").endswith("_archive") else ""
     plans = _watchlist_by_code(await _day_watchlist(db, today)) if candidates else {}
     return {
         "items": [dict(item, in_watchlist=code in plans) for code, item in candidates.items()],
