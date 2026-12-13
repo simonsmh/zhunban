@@ -5,21 +5,25 @@ import { ArrowRight, ChevronDown, Download } from "lucide-react";
 import { Segments } from "@/components/Investing";
 import { describe, rebuild, type Cohort } from "@/lib/cohorts";
 import { number } from "@/lib/investing";
-import { type LabData, type Scenario } from "@/lib/lab";
+import { mixWeights, symbols, type LabData, type Scenario } from "@/lib/lab";
 import { costLabels, csv, download, freqLabels, planName } from "./LabControls";
 import { change } from "./LabEvidence";
 
 type Duration=36|60;
-type Inputs={data:LabData;months:string[];p:Scenario;refPlan:Scenario;duration:Duration};
+type Inputs={data:LabData;months:string[];p:Scenario;refPlan:Scenario;duration:Duration;selected?:string};
 function save(rows:Cohort[],{p,refPlan,duration}:Inputs) {
+  const custom=p.mix==="custom"||refPlan.mix==="custom";
+  const columns=custom?["方案","对照"].flatMap(arm=>symbols.map(s=>arm+s+"权重%")):[];
   const table=csv([["持有月数","建仓日","期末日","互不重叠","本金","每月追加","每组累计投入","调仓","可用资金",
     "波动目标%","佣金bp","滑点bp","最低佣金","方案","扣费盈亏","资金加权年化%","时间加权年化%","最大回撤%","最高占成交额%","缺成交额笔数",
-    "对照","扣费盈亏","资金加权年化%","时间加权年化%","最大回撤%","最高占成交额%","缺成交额笔数","资金加权年化差(百分点)"],
+    "对照","扣费盈亏","资金加权年化%","时间加权年化%","最大回撤%","最高占成交额%","缺成交额笔数","资金加权年化差(百分点)",...columns],
     ...rows.map(({current:v,reference:r,independent,diff})=>[duration,v.start,v.end,independent?"是":"否",p.capital,
       p.monthlyContribution,v.invested,freqLabels[p.frequency],costLabels[p.funding],p.budgetPct,p.commissionBp,
       p.slippageBp,p.minimum,planName(p),v.profit,v.xirr,v.twr,v.drawdown,v.participation,v.unknown,
-      planName(refPlan),r.profit,r.xirr,r.twr,r.drawdown,r.participation,r.unknown,diff])]);
-  download("准板-逐月建仓-"+p.start+"至"+p.end+"-"+duration+"个月.csv",table);
+      planName(refPlan),r.profit,r.xirr,r.twr,r.drawdown,r.participation,r.unknown,diff,
+      ...(custom?[...mixWeights(p),...mixWeights(refPlan)]:[])])]);
+  download("准板-逐月建仓-"+p.start+"至"+p.end+"-"+duration+"个月"+
+    (custom?"-"+mixWeights(p).join("-")+"对"+mixWeights(refPlan).join("-"):"")+".csv",table);
 }
 
 function Chart({rows,index,pick,max}:{rows:Cohort[];index:number;pick:(i:number)=>void;max:number}) {
@@ -52,7 +56,10 @@ function Chart({rows,index,pick,max}:{rows:Cohort[];index:number;pick:(i:number)
 
 function Findings({rows,input,review}:{rows:Cohort[];input:Inputs;review:(c:Cohort)=>void}) {
   const summary=describe(rows);
-  const [index,pick]=useState(summary.lag);
+  const [index,pick]=useState(()=>{
+    const chosen=rows.findIndex(r=>r.start===input.selected);
+    return chosen<0?summary.lag:chosen;
+  });
   const {p,refPlan,duration}=input;
   const row=rows[index];
   return <div className="stack cohort-done">
@@ -126,10 +133,10 @@ function Compute({input,review}:{input:Inputs;review:(c:Cohort)=>void}) {
 }
 
 export default function Cohorts({data,months,p,other,review,initial}:{data:LabData;months:string[];p:Scenario;
-  other:Scenario;review:(c:Cohort,duration:Duration)=>void;initial?:Duration}) {
+  other:Scenario;review:(c:Cohort,duration:Duration)=>void;initial?:{duration:Duration;selected:string}}) {
   const [open,toggle]=useState(Boolean(initial));
-  const [duration,pick]=useState<Duration>(initial??36);
-  const input={data,months,p,refPlan:other,duration};
+  const [duration,pick]=useState<Duration>(initial?.duration??36);
+  const input={data,months,p,refPlan:other,duration,selected:initial?.duration===duration?initial.selected:undefined};
   return <details className="panel lab-reference lab-cohorts" id="lab-cohorts" open={open} onToggle={e=>toggle(e.currentTarget.open)}>
     <summary><span>逐月重新建仓 · 比较不同起点</span><ChevronDown/></summary>
     {open&&<div className="stack">
@@ -138,7 +145,7 @@ export default function Cohorts({data,months,p,other,review,initial}:{data:LabDa
           set={v=>pick(v==="36"?36:60)}/></div>
       <p className="muted">沿用上方参数，首笔 {number(p.capital,0)} 元，次月起每月追加 {number(p.monthlyContribution,0)} 元。
         按各期入金日期和期末资产比较结果。所有计算只在本机进行。</p>
-      <Compute input={input} key={JSON.stringify([p,other.mix,other.model,duration,data.through])}
+      <Compute input={input} key={JSON.stringify([p,other.mix,other.model,other.weights,duration,data.through])}
         review={row=>review(row,duration)}/>
     </div>}
   </details>;

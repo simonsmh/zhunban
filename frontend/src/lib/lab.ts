@@ -1,8 +1,11 @@
 // The lab is a read-only, in-memory ledger. Editing a parameter never sends an order or a request.
-export type Mix = "base" | "cross";
+import { localRisk, PROTOCOL } from "./localRisk";
+
+export type Preset = "base" | "cross";
+export type Mix = Preset | "custom";
 export type Model = "off" | "ai" | "naive";
 export type Scenario = {
-  mix: Mix; model: Model; start: string; end: string; capital: number; monthlyContribution: number;
+  mix: Mix; weights?: number[]; model: Model; start: string; end: string; capital: number; monthlyContribution: number;
   frequency: "monthly" | "quarterly"; funding: "open" | "prefunded";
   commissionBp: number; slippageBp: number; minimum: number; budgetPct: number;
 };
@@ -21,15 +24,15 @@ type Windows = {
 type Drawdown = {peak: string; bottom: string; recovered: string | null; days: number; drawdown_pct: number; current_pct: number};
 type LongTerm = {
   entries: Record<"36"|"60",Windows>; holding: Record<"36"|"60",Windows>;
-  drawdowns: Record<Mix | "relative", {deepest: Drawdown; longest: Drawdown; open: Drawdown | null}>;
-  concentration: Record<Mix | "relative", {top_years:number[]; share_pct:number; geometric_pct:number; remaining_pct:number}>;
+  drawdowns: Record<Preset | "relative", {deepest: Drawdown; longest: Drawdown; open: Drawdown | null}>;
+  concentration: Record<Preset | "relative", {top_years:number[]; share_pct:number; geometric_pct:number; remaining_pct:number}>;
 };
 export type LabData = {
   schema: string; through: string; origin: string; symbols: string[]; prices_hash: string; data_hash: string;
   pair_hash: string | null; closes: [string, number, number | null, number, number][];
   entries: {index: number; open: number[]; amount: (number | null)[]; eligible: boolean[]}[];
   dividends: Record<string, [number,number,string][]>; split: string;
-  risk: {models: Record<Mix, {records: Forecast[]}>; min_train: number; window: number; protocol: string};
+  risk: {models: Record<Preset, {records: Forecast[]}>; penalty:number; features:string[]; min_train: number; window: number; protocol: string};
   durability: {through: string; standard: LongTerm; stress: LongTerm};
 };
 type Arms<T> = Record<"fixed"|"ai"|"naive",T>;
@@ -52,15 +55,30 @@ export type LabResponse = {
   study: LabData | null; error: string | null; observation?:Observation|null; observation_error?:string|null;
   evidence?:{session:string; domestic:string|null; cross:string|null; missed:boolean}|null;
 };
-export const mixes = {base:"股债金均衡", cross:"跨市场分散"} as const;
+export const mixes = {base:"股债金均衡", cross:"跨市场分散", custom:"自定配比"} as const;
 export const methods = {off:"固定仓位", ai:"AI 控仓", naive:"近月控仓"} as const;
 export const symbols = ["510300.SH", "513500.SH", "518880.SH", "511010.SH"];
 export const funds = ["沪深300", "标普500", "黄金", "国债"];
+export const fundColors = ["#254fd2","#7960ba","#b8750e","#00867c","#b5c0d1"];
 export const weights = {base: [40,0,30,30], cross: [20,20,30,30]};
 const ids = [0,1,2,3];
 const calendarDays = (a: string, b: string) => (Date.parse(b) - Date.parse(a)) / 86400000;
 const assert = (ok: boolean) => { if (!ok) throw Error("未通过回测数据与账本核对"); };
 const positive = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v > 0;
+
+export function validWeights(values:unknown): values is number[] {
+  return Array.isArray(values) && values.length===4 &&
+    ids.every(i=>Number.isInteger(values[i]) && values[i]>=0 && values[i]<=100) &&
+    values.reduce((total,n)=>total+n,0)===100;
+}
+
+export function mixWeights(p:Scenario) {
+  return p.mix==="custom" ? p.weights! : weights[p.mix];
+}
+
+export function modelRows(data:LabData,p:Scenario) {
+  return p.mix==="custom"?localRisk(data,mixWeights(p)):data.risk.models[p.mix].records;
+}
 
 export function defaults(data: LabData): Scenario {
   const start = data.risk.models.base.records.find(r => r.forecast_pct !== null)!.date.slice(0,7);
@@ -71,7 +89,8 @@ export function defaults(data: LabData): Scenario {
 export function validateLab(data: LabData) {
   const {entries,closes,risk} = data;
   assert(data.schema === "zhunban.lab.v1" && data.symbols.join() === symbols.join() &&
-    data.through === closes.at(-1)?.[0] && entries.length > 0 && risk.min_train === 24 && risk.window === 60);
+    data.through === closes.at(-1)?.[0] && entries.length > 0 && risk.min_train === 24 && risk.window === 60 &&
+    risk.protocol === PROTOCOL && risk.penalty === .1 && risk.features.join() === "week,month,quarter,half_year");
   const dates: string[] = [];
   for (let i=0; i<closes.length; i++) {
     const [day,...prices] = closes[i];
@@ -100,7 +119,8 @@ export function validateLab(data: LabData) {
 
 export function validParams(p: Scenario, months: string[]) {
   const range = (n:number,min:number,max:number) => Number.isFinite(n) && n >= min && n <= max;
-  return (p.mix === "base" || p.mix === "cross") && ["off","ai","naive"].includes(p.model) &&
+  return (p.mix === "base" || p.mix === "cross" || p.mix === "custom") &&
+    (p.weights===undefined ? p.mix!=="custom" : validWeights(p.weights)) && ["off","ai","naive"].includes(p.model) &&
     ["prefunded","open"].includes(p.funding) && ["monthly","quarterly"].includes(p.frequency) &&
     months.includes(p.start) && months.includes(p.end) && p.start <= p.end &&
     Number.isInteger(p.capital) && range(p.capital,10000,1000000) &&
@@ -121,6 +141,7 @@ function moneyReturn(daily: Daily[], capital: number) {
   const end=daily.at(-1)!;
   const days=calendarDays(daily[1][0],end[0]);
   if (days<365) return null;
+  if (end[EQUITY]===end[INVESTED]) return 0;
   const flows=[[capital,days/365]];
   for (const row of daily) {
     if (row[FLOW]) flows.push([row[FLOW],calendarDays(row[0],end[0])/365]);
@@ -141,6 +162,13 @@ function moneyReturn(daily: Daily[], capital: number) {
     else lo=mid;
   }
   return 100*Math.expm1((lo+hi)/2);
+}
+
+// A repeated economic peak may be one ULP lower when ETF prices are
+// summed in a different order. It is still a recovery, not another loss day.
+function drawdownAt(value:number, peak:number) {
+  const delta=value/peak-1;
+  return delta < -8*Number.EPSILON ? delta : 0;
 }
 
 function statistics(daily: Daily[], capital: number) {
@@ -166,18 +194,19 @@ function statistics(daily: Daily[], capital: number) {
     m2 += delta * (change - average);
     const y = day.slice(0,4);
     (years[y] ??= [prev,nav])[1] = nav;
-    if (nav >= peak) {
+    const dd=drawdownAt(nav,peak);
+    if (!dd) {
       if (depth < 0) close(day,true);
       if (loss < 0 && !recovered) recovered = day;
-      high = day; peak = nav; depth = 0;
+      high = day; peak = Math.max(peak,nav); depth = 0;
     } else {
       underwater++;
-      depth = Math.min(depth,nav/peak-1);
+      depth = Math.min(depth,dd);
       if (depth < loss) {
         loss = depth; top = high; bottom = day; recovered = null;
       }
     }
-    drawdown.push([day,100*(nav/peak-1)]);
+    drawdown.push([day,100*dd]);
   }
   if (depth < 0) close(last[0],false);
   const sigma = sessions > 1 ? Math.sqrt(m2/(sessions-1)) : 0;
@@ -189,8 +218,8 @@ function statistics(daily: Daily[], capital: number) {
     below_cost_days:below, worst_gap:gap, worst_gap_day:worst, xirr_pct:moneyReturn(daily,capital),
     annual_pct:span>=365 ? 100*(last[1]**(365.2425/span)-1) : null, return_pct:100*(last[1]-1),
     drawdown_pct:100*loss, drawdown_peak:top, drawdown_bottom:bottom, recovered, high_day:high,
-    current_drawdown_pct:100*(last[1]/peak-1), underwater_days:calendarDays(high,last[0]),
-    underwater_pct:100*underwater/sessions, longest, volatility_pct:sigma*Math.sqrt(252)*100,
+    current_drawdown_pct:100*drawdownAt(last[1],peak), underwater_days:calendarDays(high,last[0]),
+    underwater_pct:100*underwater/sessions, longest, volatility_pct:sessions>1?sigma*Math.sqrt(252)*100:null,
     sharpe:sigma ? average/sigma*Math.sqrt(252) : null,
     yearly:Object.fromEntries(Object.entries(years).map(([y,[a,b]]) => [y,100*(b/a-1)]))
   }, drawdown, episodes};
@@ -207,7 +236,8 @@ export function replayLab(data: LabData, p: Scenario, months: string[]) {
   const k = months.indexOf(p.start), j = months.indexOf(p.end);
   const start = data.entries[k].index, stop = data.entries[j+1]?.index ?? data.closes.length;
   // Exclude the realization of every forecast from the decision inputs.
-  const signals = data.risk.models[p.mix].records.map(f => f.forecast_pct === null || p.model === "off" ? null :
+  const allocation = mixWeights(p);
+  const signals = modelRows(data,p).map(f => f.forecast_pct === null || p.model === "off" ? null :
     p.model === "ai" ? f.forecast_pct : f.naive_pct);
   const positions = [0,0,0,0], pnl = [0,0,0,0];
   const pending = new Map<string,number>();
@@ -257,7 +287,7 @@ export function replayLab(data: LabData, p: Scenario, months: string[]) {
       const estimate = signals[next++];
       if (i === start || p.frequency === "monthly" || (Number(day.slice(5,7))-1)%3===0) {
         const scale = estimate && estimate>0 ? Math.min(1,p.budgetPct/estimate) : 1;
-        const targets = weights[p.mix].map((w,id) => lots(equity*w*scale/100/prices[id]));
+        const targets = allocation.map((w,id) => lots(equity*w*scale/100/prices[id]));
         const changes = targets.map((n,id) => n-positions[id]);
         const d: Decision = {date:day,signal:prior,estimate_pct:estimate,multiplier:scale,targets,pre_cash:before-contribution,contribution,
           cash:0,spent:0,blocked:[],shortfalls:[]};
@@ -344,7 +374,7 @@ export function holdingWindows(run:LabRun, data:LabData, length:number) {
     for (let i=a+1;i<=b;i++) {
       const value=run.daily[i][1];
       peak=Math.max(peak,value);
-      dd=Math.min(dd,value/peak-1);
+      dd=Math.min(dd,drawdownAt(value,peak));
     }
     const factor=end[1]/prior[1];
     rows.push({start:run.daily[a+1][0],end:end[0],cumulative:100*(factor-1),

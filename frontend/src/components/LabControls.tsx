@@ -2,19 +2,19 @@
 
 import { useState, type FormEvent, type ReactNode } from "react";
 import { Download, RotateCcw, SlidersHorizontal, X } from "lucide-react";
-import { defaults, EQUITY, FLOW, INVESTED, PROFIT, methods, mixes, symbols, validParams, type LabData, type LabRun, type Scenario } from "@/lib/lab";
+import { defaults, EQUITY, FLOW, INVESTED, PROFIT, methods, mixes, mixWeights, modelRows, symbols, validParams, type LabData, type LabRun, type Scenario } from "@/lib/lab";
 import { number } from "@/lib/investing";
 
 export const planName = (p:Scenario) => mixes[p.mix]+" · "+methods[p.model];
 export const costLabels = {open:"当日卖款可用",prefunded:"仅用前收现金"};
 export const freqLabels = {monthly:"每月",quarterly:"每季"};
 
-function Sheet({title,icon,children,onClose}:{
-  title:string;icon:ReactNode;children:(close:()=>void)=>ReactNode;onClose?:()=>void;
+export function Sheet({title,icon,children,onClose,pressed}:{
+  title:string;icon:ReactNode;pressed?:boolean;children:(close:()=>void)=>ReactNode;onClose?:()=>void;
 }) {
   const [sheet, bind] = useState<HTMLDialogElement|null>(null);
   return <>
-    <button className="button" type="button" aria-haspopup="dialog" onClick={()=>sheet?.showModal()}>
+    <button className="button" type="button" aria-haspopup="dialog" aria-pressed={pressed} onClick={()=>sheet?.showModal()}>
       {icon}{title}
     </button>
     <dialog ref={bind} aria-label={title} className="lab-sheet" onClose={onClose}
@@ -29,8 +29,8 @@ function Sheet({title,icon,children,onClose}:{
   </>;
 }
 
-type ConfigProps = {data:LabData;months:string[];p:Scenario;apply:(p:Scenario)=>void};
-export function Parameters({p,months,data,apply}:ConfigProps) {
+type ConfigProps = {data:LabData;months:string[];p:Scenario;apply:(p:Scenario)=>void;resetComparison:()=>void};
+export function Parameters({p,months,data,apply,resetComparison}:ConfigProps) {
   const [nonce,reset] = useState(0);
   const [error,showError] = useState("");
   function submit(e:FormEvent<HTMLFormElement>,close:()=>void) {
@@ -81,7 +81,7 @@ export function Parameters({p,months,data,apply}:ConfigProps) {
       </fieldset>
       {error && <p role="alert" className="warning">{error}</p>}
       <div className="lab-actions"><button type="button" className="text-btn"
-        onClick={()=>{apply(defaults(data));close();}}><RotateCcw/>恢复默认</button>
+        onClick={()=>{apply(defaults(data));resetComparison();close();}}><RotateCcw/>恢复默认</button>
         <button type="button" className="button" onClick={close}>取消</button><button type="submit" className="button primary">应用参数</button>
       </div>
     </form>}
@@ -103,8 +103,10 @@ export function download(name:string,text:string) {
 }
 const round=(value:number|null,digits=6)=>value==null?"":Number(value.toFixed(digits));
 export function Exports({data,run,books}:{data:LabData;run:LabRun;books:LabRun[]}) {
-  const p=run.params, records=data.risk.models[p.mix].records.filter(f=>f.date>=run.stats.start&&f.date<=run.stats.end);
-  const name="准板-"+p.start+"至"+p.end+"-"+mixes[p.mix]+"-"+methods[p.model]+"-";
+  const p=run.params, records=modelRows(data,p).filter(f=>f.date>=run.stats.start&&f.date<=run.stats.end);
+  const custom=books.length>6;
+  const ratios=p.mix==="custom"?"-"+mixWeights(p).join("-"):"";
+  const name="准板-"+p.start+"至"+p.end+"-"+mixes[p.mix]+ratios+"-"+methods[p.model]+"-";
   const transactions=()=>csv([
     ["成交日期","基金代码","带方向份额","开盘价","成交价","佣金（元）","占全天成交额（%）"],
     ...run.trades.map(([day,sym,n,open,fill,fee],i)=>[day,sym,n,open,round(fill,9),round(fee,8),round(run.participation[i])]),
@@ -120,19 +122,22 @@ export function Exports({data,run,books}:{data:LabData;run:LabRun;books:LabRun[]
       f.realized_pct,run.decisions.find(d=>d.date===f.date)?.multiplier,f.intercept_pct,...(f.contributions_pp??[null,null,null,null])]),
   ]);
   const summary=()=>csv([
-    ["组合","仓位","起点","截止","本金","调仓","资金","目标波动（%）","佣金bp","滑点bp","最低佣金","年化（%）","累计（%）","最大回撤（%）","波动（%）","夏普","期末资产","费用","成交数","最长回撤天数","月追加","累计投入","扣费盈亏","资金加权年化XIRR（%）"],
+    ["组合","仓位","起点","截止","本金","调仓","资金","目标波动（%）","佣金bp","滑点bp","最低佣金","年化（%）","累计（%）","最大回撤（%）","波动（%）","夏普","期末资产","费用","成交数","最长回撤天数","月追加","累计投入","扣费盈亏","资金加权年化XIRR（%）",
+      ...(custom?symbols.map(s=>s+" 初始权重（%）"):[])],
     ...books.map(({stats:s,params:b})=>[mixes[b.mix],methods[b.model],s.start,s.end,p.capital,freqLabels[p.frequency],
       costLabels[p.funding],p.budgetPct,p.commissionBp,p.slippageBp,p.minimum,round(s.annual_pct),round(s.return_pct),round(s.drawdown_pct),
-      round(s.volatility_pct),round(s.sharpe),round(s.ending_value,4),round(s.commission+s.slippage,4),s.trades,s.longest?.days??0,p.monthlyContribution,s.invested,round(s.profit,4),round(s.xirr_pct)]),
+      round(s.volatility_pct),round(s.sharpe),round(s.ending_value,4),round(s.commission+s.slippage,4),s.trades,s.longest?.days??0,p.monthlyContribution,s.invested,round(s.profit,4),round(s.xirr_pct),
+      ...(custom?mixWeights(b):[])]),
   ]);
-  const audit=()=>JSON.stringify({schema:"zhunban.lab.book.v2",through:data.through,data_hash:data.data_hash,
+  const audit=()=>JSON.stringify({schema:ratios?"zhunban.lab.book.v3":"zhunban.lab.book.v2",through:data.through,data_hash:data.data_hash,
+    ...(ratios?{forecast_origin:"local_research",registered:false}:{}),
     prices_hash:data.prices_hash,pair_hash:data.pair_hash,protocol:data.risk.protocol,symbols,forecasts:records,
     daily_fields:["date","nav","cash","receivable",...symbols,"contribution","invested","equity","profit"],
     effects_pp:[...symbols,"costs"],trade_fields:["date","symbol","units","open","fill","commission"],...run});
   return <Sheet title="导出" icon={<Download/>}>{close=><>
-    <p>{planName(p)} · {run.stats.start} 至 {run.stats.end}</p>
+    <p>{planName(p)}{ratios&&" · "+mixWeights(p).join(" / ")+" %"} · {run.stats.start} 至 {run.stats.end}</p>
     <div className="lab-exports">
-      {([["六组对照",summary,6],["每日净值与持仓",curve,run.daily.length],["逐笔模拟成交",transactions,run.trades.length],
+      {([[custom?"九组对照":"六组对照",summary,books.length],["每日净值与持仓",curve,run.daily.length],["逐笔模拟成交",transactions,run.trades.length],
         ["逐月波动预测",models,records.length],["完整账本",audit,null]] as const).map(([label,make,n])=>
         <button key={label} className="button" type="button" onClick={()=>{
           download(name+label+(n===null?".json":".csv"),make());close();

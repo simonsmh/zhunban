@@ -19,7 +19,7 @@ export function* rebuild(data:LabData, months:string[], p:Scenario, ref:Scenario
   for (let i=first;i+duration<=stop;i++) {
     const start=months[i], end=months[i+duration-1];
     const current=extract(replayLab(data,{...p,start,end},months).stats);
-    const reference=extract(replayLab(data,{...p,mix:ref.mix,model:ref.model,start,end},months).stats);
+    const reference=extract(replayLab(data,{...p,mix:ref.mix,model:ref.model,weights:ref.weights,start,end},months).stats);
     if (current.invested!==reference.invested || current.start!==reference.start || current.end!==reference.end) {
       throw Error("同起点账本未对齐");
     }

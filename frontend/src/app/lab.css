@@ -105,7 +105,8 @@ body:has(.lab-sheet[open]) { overflow:hidden; }
   .lab .lab-range { margin-left:0; }
   .lab-assumptions { font-size:13px; gap:5px; }
   .lab-controls { display:grid; grid-template-columns:minmax(0,1fr) auto; }
-  .lab .lab-controls .segments:nth-child(2) { grid-row:2; grid-column:span 2; }
+  .lab-mixes { grid-column:span 2; }
+  .lab-mixes .segments { flex:1; }
   .lab .lab-controls .segments button { font-size:14px; min-height:38px; }
   .lab-model { padding:13px; }
 }
@@ -237,4 +238,62 @@ body:has(.lab-sheet[open]) { overflow:hidden; }
 @media(max-width:370px) {
   .lab .lab-paper .paper-narrow :is(th,td) { font-size:12px; padding:6px 2px; }
   .cohort-stats { padding:9px; font-size:12px; }
+}
+
+/* The draft is local to the dialog. Only committed weights appear in comparisons. */
+.lab-mixes, .lab-edit-fund strong, .lab-edit-fund > div, .lab-edit-total span, .lab-custom > div,
+.lab-custom label, .lab-custom span { display:flex; align-items:center; gap:7px; }
+.lab-mixes > .button { align-self:stretch; }
+.lab-mixes > .button[aria-pressed=true] { background:#ffebeb; color:var(--red); border-color:#fcc; }
+.lab-custom { padding:8px 12px; border-radius:10px; background:white; border:1px solid var(--line);
+  color:#465571; font-size:14px; gap:10px; }
+.lab-custom strong { color:var(--ink); }
+.lab-custom > div { flex-wrap:wrap; gap:7px 16px; }
+.lab-custom span { white-space:nowrap; }
+.lab-custom i,.lab-edit-list i { display:inline-block; width:9px; height:9px; border-radius:2px; }
+.lab .lab-custom select { font-size:14px; padding:7px; }
+.lab-edit-list { border-block:1px solid var(--line); }
+.lab-edit-fund { display:grid; grid-template-columns:92px minmax(0,1fr) 84px; gap:16px; align-items:center;
+  padding-block:13px; font-size:15px; }
+.lab-edit-fund + .lab-edit-fund { border-top:1px solid #ecf0f5; }
+.lab-edit-fund small { display:block; margin-top:3px; font-size:12px; color:var(--muted); }
+.lab-edit-fund > div { gap:5px; }
+.lab .lab-edit-fund input[type=range] { width:100%; margin:0; padding:0; cursor:pointer; height:42px; border:none; }
+.lab .lab-edit-fund input[type=number] { width:100%; min-height:42px; text-align:center; padding-inline:4px; }
+.lab .lab-edit-fund input[aria-invalid=true] { border-color:var(--red); }
+.lab-edit-total { padding:12px; font-size:14px; background:#fff6e4; color:#865106; border-radius:9px; }
+.lab-edit-total[data-valid=true] { background:#ebf7f3; color:#046b55; }
+.lab-edit-total strong { font-size:16px; }
+.lab-edit-shortcuts { gap:10px; }
+.lab .lab-edit button:disabled { opacity:.48; cursor:not-allowed; }
+@media (min-width:791px) and (max-width:1130px) {
+  .lab .lab-controls .segments button,.lab-mixes > .button { padding-inline:8px; font-size:14px; }
+}
+@media (max-width:790px) {
+  .lab-mixes > .button { padding-inline:11px; font-size:14px; }
+  .lab .lab-controls > .segments button { padding-inline:4px; }
+  .lab-custom { font-size:13px; padding:10px; }
+  .lab-custom > div { gap:7px 12px; }
+}
+@media (max-width:570px) {
+  .lab-custom > div { display:grid; grid-template-columns:1fr 1fr; gap:6px 12px; width:100%; }
+  .lab-custom strong { grid-column:span 2; }
+  .lab-custom label { width:100%; }
+  .lab-custom label select { flex:1; }
+  .lab-mixes > .button { width:117px; }
+  .lab-edit-fund { grid-template-columns:78px minmax(0,1fr) 76px; gap:10px; font-size:14px; }
+  .lab .lab-edit-fund input[type=range] { padding:0; }
+  .lab .lab-edit-fund input[type=number] { padding-inline:2px; }
+}
+@media (max-width:360px) {
+  .lab-mixes > .button { font-size:13px; width:106px; }
+  .lab-edit-fund { grid-template-columns:74px minmax(0,1fr) 72px; gap:8px; }
+  .lab .lab-edit .text-btn { font-size:13px; }
+}
+
+.lab-benchmark { display:flex; align-items:center; gap:8px; }
+.lab .lab-benchmark select { font-size:14px; padding:7px; }
+@media (max-width:790px) {
+  .lab-assumptions .lab-benchmark { width:100%; margin-top:4px; }
+  .lab-assumptions .lab-benchmark select { flex:1; font-size:13px; }
 }

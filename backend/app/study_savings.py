@@ -39,6 +39,10 @@ class Plan(Scenario):
     funding: str = "prefunded"
     monthlyContribution: int = 3000
 
+    @property
+    def allocation(self) -> tuple[int, ...]:
+        return WEIGHTS[self.mix]
+
     def __post_init__(self):
         super().__post_init__()
         require(type(self.monthlyContribution) is int and 0 <= self.monthlyContribution <= 100_000,
@@ -137,7 +141,7 @@ def account(market: Market, p: Plan) -> dict:
             estimate = market.signals[p.mix][day].get(p.model)
             scale = min(D(1), D(str(p.budgetPct)) / D(str(estimate))) if estimate else D(1)
             targets = [int(base * w * scale / (10_000 * price)) * 100
-                       for w, price in zip(WEIGHTS[p.mix], closes, strict=True)]
+                       for w, price in zip(p.allocation, closes, strict=True)]
             changes = [target - n for target, n in zip(targets, units, strict=True)]
             blocked, missing = [], []
             spent = D(0)
@@ -266,7 +270,7 @@ def reconcile(market: Market, p: Plan, run: dict) -> dict:
             signal = market.signals[p.mix][day].get(p.model)
             ratio = min(1.0, p.budgetPct / signal) if signal else 1.0
             targets = [int((equity + amount) * w * ratio / last[j] / 10_000 + 1e-10) * 100
-                       for j, w in enumerate(WEIGHTS[p.mix])]
+                       for j, w in enumerate(p.allocation)]
             require(decision["targets"] == targets and decision["signal"] == prior[0]
                     and decision["estimate_pct"] == signal and decision["contribution"] == amount
                     and abs(decision["pre_cash"] - cash) < 1e-6, f"{day} 目标或信号日不一致")

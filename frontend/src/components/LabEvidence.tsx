@@ -4,7 +4,7 @@ import { useRef, useState, type ReactNode } from "react";
 import { Activity, ArrowRight, Check, ChevronDown } from "lucide-react";
 import { Segments } from "@/components/Investing";
 import { direction, number, percent } from "@/lib/investing";
-import { funds, methods, mixes, symbols, weights, type LabData, type LabRun, type Mix, type Model, type Scenario } from "@/lib/lab";
+import { fundColors as colors, funds, methods, mixes, symbols, mixWeights, modelRows, type LabData, type LabRun, type Mix, type Model, type Scenario } from "@/lib/lab";
 import { costLabels, freqLabels } from "./LabControls";
 
 export function change(n:number|null,unit="%") {
@@ -15,13 +15,12 @@ function Stat({label,children}:{label:string;children:ReactNode}) {
 }
 const fmt = (n:number|null) => n===null ? "—" : number(n)+"%";
 const relative=(a:number|null,b:number|null) => a===null || b===null?null:a-b;
-const colors=["#254fd2","#7960ba","#b8750e","#00867c","#b5c0d1"];
 
 export function Allocation({data,run}:{data:LabData;run:LabRun}) {
   const {params:p,decisions} = run;
   const latest=decisions.at(-1)!;
-  const f=data.risk.models[p.mix].records.find(r=>r.date===latest.date)!;
-  const pieces=[...weights[p.mix].map(n=>n*latest.multiplier),100*(1-latest.multiplier)];
+  const f=modelRows(data,p).find(r=>r.date===latest.date)!;
+  const pieces=[...mixWeights(p).map(n=>n*latest.multiplier),100*(1-latest.multiplier)];
   return <section className="panel analysis-panel lab-allocation">
     <div className="row-between wrap"><h2>目标配置</h2><time>{latest.date}</time></div>
     <div className="lab-weights" aria-hidden>{pieces.map((v,i)=>v>0&&
@@ -78,7 +77,7 @@ export function RiskEvidence({data,run}:{data:LabData;run:LabRun}) {
   const {params:p,stats:s}=run;
   const [month,pick]=useState("");
   const detail=useRef<HTMLSelectElement>(null);
-  const rows=data.risk.models[p.mix].records.filter(r=>r.date>=s.start&&r.date<=s.end);
+  const rows=modelRows(data,p).filter(r=>r.date>=s.start&&r.date<=s.end);
   const done=rows.filter(r=>r.forecast_pct!==null&&r.realized_pct!==null&&r.naive_pct!==null);
   const high=done.filter(r=>r.realized_pct!>p.budgetPct);
   const misses=high.filter(r=>r.forecast_pct!<=p.budgetPct).sort((a,b)=>b.realized_pct!-a.realized_pct!);
@@ -152,7 +151,7 @@ export function Costs({run}:{run:LabRun}) {
     <section className="panel list-panel">
       <div className="row-between wrap"><h2>收益来源</h2><small className="muted">累计贡献 · 百分点</small></div>
       <div className="lab-attribution">{contributions.map((v,i)=>
-        !weights[p.mix][i]&&i<4 ? null :
+        !mixWeights(p)[i]&&i<4 ? null :
         <SignedBar key={i} name={funds[i]??"交易成本"} value={v} max={largest}/>)}</div>
       <dl className="stat-list"><Stat label="累计收益">{change(s.return_pct)}</Stat>
         <Stat label="其中现金分红（已计入）">¥{number(s.dividends)}</Stat></dl>
@@ -162,7 +161,8 @@ export function Costs({run}:{run:LabRun}) {
       <div className="row-between wrap"><h2>成交与资金约束</h2><small className="muted">{costLabels[p.funding]}</small></div>
       <dl className="stat-list">
         <Stat label="佣金 / 滑点">¥{number(s.commission)} / ¥{number(s.slippage)}</Stat>
-        <Stat label="平均现金占比 / 国债空仓">{fmt(s.cash_pct)} / {number(s.no_bonds,0)} 天</Stat>
+        {mixWeights(p)[3]?<Stat label="平均现金占比 / 国债空仓">{fmt(s.cash_pct)} / {number(s.no_bonds,0)} 天</Stat>:
+          <Stat label="平均现金占比">{fmt(s.cash_pct)}</Stat>}
         <Stat label={s.contributions?"买款超过前收现金及追加":"买款超过前收现金"}>{s.used_same_day_cash} / {s.decisions} 次调仓</Stat>
         <Stat label="现金不足缩量或跳过 / 开盘受限">{s.cash_shortfalls} / {s.blocked} 笔</Stat>
         <Stat label="单笔占全天成交额最高">{fmt(s.participation_pct)}</Stat>
@@ -191,7 +191,7 @@ export function Ledger({run}:{run:LabRun}) {
       <thead><tr><th>基金</th><th>目标份额</th><th>成交份额</th><th>开盘价</th><th>含滑点成交价</th>
         <th>佣金（元）</th><th>成交后份额</th><th>执行情况</th></tr></thead>
       <tbody>{symbols.map((symbol,i)=>{
-        if (!weights[p.mix][i]) return null;
+        if (!mixWeights(p)[i]) return null;
         const t=run.trades.find(item=>item[0]===d.date&&item[1]===symbol);
         const short=d.shortfalls.find(v=>v[0]===symbol),blocked=d.blocked.some(v=>v[0]===symbol);
         return <tr key={symbol}><td>{funds[i]}<small>{symbol}</small></td><td>{number(d.targets[i],0)}</td>
@@ -247,6 +247,8 @@ export function Method({data,p}:{data:LabData;p:Scenario}) {
         季度调仓时，非调仓月的追加款持有为现金。资金加权年化（XIRR）按首笔及每次入金日至期末的实际天数、每年 365 天计算，首笔投入不足一年不年化。</p>
       <p>固定仓位为选定组合的原始比例。AI 与近月方式按波动目标 {p.budgetPct}% 除以对应预测，取不超过 100% 的比例投入，剩余持有现金。
         AI 训练不足时两种方式均维持固定仓位。季度调仓只查看调仓时点的预测，不在季中改仓。</p>
+      {p.mix==="custom"&&<p>自定配比在本机按所选权重逐月重训岭回归，预测下月波动，高波动时可收缩仓位。模型不预测涨跌。
+        自定配比只用于历史回测，不修改「AI 观察」中已登记的组合。</p>}
       <p>净值与回撤按时间加权，年化按建仓前一交易日收盘至截止日的自然日复合计算，不足 365 日不年化。夏普和波动率基于每日净值，按 252 个交易日折算。
         所有数据均为历史研究，已用于模型设计，含事后选择偏差。不开通券商交易，不会向登记后观察写入模拟结果。</p>
       <p>历史回测采用东方财富不复权日线及分红记录。新增收盘与同花顺扶摇核对，补录来源见年化研究。513500 在 2022-03-29 停牌并按 1 比 2 折算，2026-12-01 延迟开盘，
