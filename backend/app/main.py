@@ -13,11 +13,11 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.middleware.gzip import GZipMiddleware
 from sqlalchemy import select
 
 from app.access import Access, attach_workspace, auth_router, authorize, grants, public_workspace
 from app.api.investing import router as investing_router
+from app.api.publication import NegotiatedGZip
 from app.api.routes import _get_analytics_summary, _get_used_position_pct, market_service, public_overview, router, rule_engine
 from app.config import get_settings
 from app.db.datasets import read_dataset, save_dataset
@@ -324,7 +324,7 @@ async def lifespan(_app: FastAPI):
 def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(title=settings.app_name, version="2.0.0", lifespan=lifespan)
-    app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=3)
+    app.add_middleware(NegotiatedGZip, minimum_size=1000, compresslevel=3)
     app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origin_list, allow_credentials=True,
                        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"], allow_headers=["Content-Type", "If-None-Match"],
                        expose_headers=["ETag"])

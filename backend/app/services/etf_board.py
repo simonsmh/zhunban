@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 
 from app.db.datasets import prune_datasets, read_dataset, save_dataset, save_datasets
+from app.services.transport import provider_tls
 from app.services.fund_data import Bar, closed_sessions, fund_bars, trading_calendar
 from app.services.fuyao import FuyaoMarketData, SHANGHAI, _items, _number, _shanghai_datetime
 from app.services.fund_events import RETIRED
@@ -237,7 +238,7 @@ class EtfBoard:
             return False
         async with self._turnover_lock:
             self._turnover_retry = now + timedelta(hours=2)
-            async with httpx.AsyncClient(timeout=10) as client:
+            async with httpx.AsyncClient(verify=provider_tls(), timeout=10) as client:
                 async def collect() -> None:
                     while todo:
                         code = todo.pop()
@@ -445,7 +446,7 @@ class EtfBoard:
         async with self._lock:
             now = datetime.now(SHANGHAI)
             try:
-                async with httpx.AsyncClient(timeout=10) as client:
+                async with httpx.AsyncClient(verify=provider_tls(), timeout=10) as client:
                     if not await self._refresh_calendar(client, now):
                         return
                     closed = closed_sessions(self.calendar, now)

@@ -54,6 +54,7 @@ from app.engine.exit_backtest import (
 from app.engine.exit_timeline import TimelinePhase, TimelineScheme, build_stock_timeline, build_timeline, comparison_csv
 from app.engine.position_tracking import DEFAULT_EXIT_TRACKING, ExitTrackingParameters, exit_tracking_blocker, is_exit_tracking_time
 from app.engine.rules import MarketRiskEvaluation, PositionExitTick, RuleEngine, RuleSignal
+from app.services.transport import provider_tls
 from app.services.adapters import LiveOrderbookSnapshot, normalize_stock_code, search_a_share_symbols
 from app.services.market_data import MARKET_TIMEZONE, MarketDataService, evaluate_snapshot_risk, is_current_position_quote, is_recent_book
 from app.services.breadth import breadth
@@ -270,7 +271,7 @@ async def search_quotes(q: str = Query(..., min_length=1, max_length=32)) -> dic
     if not query:
         raise HTTPException(status_code=422, detail="请输入股票简称或代码")
     try:
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(verify=provider_tls()) as client:
             return {"items": await search_a_share_symbols(client, query)}
     except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
         raise HTTPException(status_code=503, detail="股票搜索源暂不可用，可直接输入六位代码拉取实盘")

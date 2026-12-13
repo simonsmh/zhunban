@@ -19,6 +19,7 @@ from app.db.scheduled import recipients
 from app.db.session import scoped_session
 from app.db.models import NewsDispatch, NewsEvent, NewsIdentity, Position, WatchlistPlan
 from app.services import feed_health
+from app.services.transport import provider_tls
 from app.services.feed_health import EAST, JIN10, SINA
 from app.services.fuyao import SHANGHAI
 from app.services.etf_board import etf_board
@@ -315,7 +316,7 @@ async def sync_live_news_and_announcements(session: AsyncSession, codes: list[st
             return source, rows, datetime.now(SHANGHAI)
 
         stats = {"fetched_announcements": 0, "fetched_fast_news": 0, "inserted_announcements": 0, "inserted_fast_news": 0}
-        async with httpx.AsyncClient(limits=httpx.Limits(max_connections=6)) as client:
+        async with httpx.AsyncClient(verify=provider_tls(), limits=httpx.Limits(max_connections=6)) as client:
             tasks = [asyncio.create_task(observed(EAST, fetch_eastmoney_fast_news(client, page_size=50))),
                      asyncio.create_task(observed(JIN10, fetch_jin10(client))),
                      asyncio.create_task(observed(SINA, fetch_sina(client)))]

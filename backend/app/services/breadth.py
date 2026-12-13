@@ -14,6 +14,7 @@ import math
 import httpx
 
 from app.db.datasets import read_dataset, save_dataset
+from app.services.transport import provider_tls
 from app.services.fund_data import closed_sessions, trading_calendar
 from app.services.fuyao import FuyaoMarketData, SHANGHAI, STOCK_SYMBOL, _items, _number, _shanghai_datetime
 
@@ -130,7 +131,7 @@ class Breadth:
             return False
         self._retry = now + timedelta(minutes=5)
         try:
-            async with httpx.AsyncClient(timeout=8) as client:
+            async with httpx.AsyncClient(verify=provider_tls(), timeout=8) as client:
                 days = known_calendar or (await trading_calendar(client, self.api, now))[1]
                 closed = closed_sessions(days, now)
                 if not closed:

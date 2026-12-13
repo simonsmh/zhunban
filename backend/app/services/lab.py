@@ -12,6 +12,7 @@ from app.config import get_settings
 from app.db.datasets import read_dataset, save_datasets
 from app.engine.lab import PRICE_KEY as KEY, SYMBOLS, project, validate_prices
 from app.engine.risk_model import CUT, PRIOR
+from app.services.transport import provider_tls
 from app.services.ai_shadow import Paper
 from app.services.fund_data import east_bars
 from app.services.ws_manager import ws_manager
@@ -26,7 +27,7 @@ async def restore_prices() -> dict | None:
         return prices
     start, end = date.fromisoformat(PRIOR), date.fromisoformat(CUT)
     prices = {}
-    async with httpx.AsyncClient(timeout=12) as client:
+    async with httpx.AsyncClient(verify=provider_tls(), timeout=12) as client:
         for sym in SYMBOLS:
             bars = await east_bars(client, sym, start, end, adjusted=False)
             if not bars:

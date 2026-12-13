@@ -15,6 +15,7 @@ from app.engine.exit_backtest import (
     STOCK_CODE, Entry, ExcludedPosition, ExitBacktestRequest, PositionBacktestCoverage, PositionExclusionReason,
 )
 from app.engine.position_tracking import EXIT_START
+from app.services.transport import provider_tls
 from app.services.adapters import (
     TencentMinuteSession, fetch_tencent_recent_sessions, fetch_tencent_recent_trading_days, to_tencent_symbol,
 )
@@ -84,7 +85,7 @@ async def fetch_backtest_quotes(
 async def prepare_position_backtest(
     db: AsyncSession, request: ExitBacktestRequest, now: datetime,
 ) -> tuple[list[tuple[Entry, list[tuple[Decimal, Decimal]]]], PositionBacktestCoverage]:
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(verify=provider_tls()) as client:
         days, available = await recent_backtest_sessions(client, now, request.horizon_minutes)
         coverage = PositionBacktestCoverage(
             available_sessions=available, included_samples=0, included_sessions=0, excluded=[],

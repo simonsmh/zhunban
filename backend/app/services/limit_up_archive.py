@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.market_archive import (
     ArchivedPool, archived_minute_keys, archived_pools, save_archived_minutes, save_archived_pools,
 )
+from app.services.transport import provider_tls
 from app.services.fuyao import SHANGHAI
 from app.services.limit_up_backtest import break_pool, closing_pool, is_limit_up_candidate, repair_archived_caps
 from app.services.portfolio_backtest import fetch_backtest_quotes, recent_backtest_sessions
@@ -22,7 +23,7 @@ async def archive_recent_limit_ups(db: AsyncSession, now: datetime) -> int:
     """Catch up closed market sessions while they are still in the free minute feed."""
     now = now.astimezone(SHANGHAI)
     today = now.date()
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(verify=provider_tls()) as client:
         days, recent = await recent_backtest_sessions(client, now, 30)
         closed = {day for day in recent if day < today or (day == today and now.time() >= ARCHIVE_AFTER_CLOSE)}
         if not closed:

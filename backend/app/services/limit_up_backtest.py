@@ -28,6 +28,7 @@ from app.engine.position_tracking import EXIT_START
 from app.services.adapters import TencentMinuteSession, fetch_eastmoney_closing_limit_ups
 from app.services.etf_board import etf_board
 from app.services.fuyao import FuyaoMarketData, SHANGHAI
+from app.services.transport import provider_tls
 from app.services.portfolio_backtest import BacktestMarketUnavailable, fetch_backtest_quotes, recent_backtest_sessions
 
 
@@ -307,7 +308,8 @@ async def prepare_limit_up_backtest(
             if client is None:
                 # A complete archive needs no HTTP client. On a cache miss keep
                 # synchronous CA bundle loading off the event loop.
-                client = await resources.enter_async_context(await asyncio.to_thread(httpx.AsyncClient))
+                tls = await asyncio.to_thread(provider_tls)
+                client = await resources.enter_async_context(httpx.AsyncClient(verify=tls))
             return client
 
         today = now.date()

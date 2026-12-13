@@ -10,6 +10,7 @@ import httpx
 
 from app.db.datasets import read_dataset, save_dataset
 from app.engine.rules import RuleSignal
+from app.services.transport import provider_tls
 from app.services.adapters import DEFAULT_HEADERS
 from app.services.fund_data import closed_sessions, east_bars, tencent_unadjusted
 from app.services.fuyao import FuyaoMarketData, SHANGHAI, _items, _number, _shanghai_datetime
@@ -117,7 +118,7 @@ class Disclosures:
         def due(entry: dict, key: str, minutes: int) -> bool:
             return not entry.get(key) or (now - datetime.fromisoformat(entry[key])).total_seconds() >= minutes * 60
 
-        async with self._lock, httpx.AsyncClient(timeout=8) as client:
+        async with self._lock, httpx.AsyncClient(verify=provider_tls(), timeout=8) as client:
             for symbol, entry in next_data.items():
                 if due(entry, "attempt", interval):
                     entry["attempt"] = stamp

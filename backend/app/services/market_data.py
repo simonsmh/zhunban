@@ -21,6 +21,7 @@ from app.engine.calculator import (
 )
 from app.engine.rules import MarketRiskEvaluation, RuleEngine, StockOrderbookTick
 from app.engine.position_tracking import EXIT_START
+from app.services.transport import provider_tls
 from app.services.adapters import (
     LiveOrderbookSnapshot,
     OrderbookStateTracker,
@@ -375,7 +376,7 @@ class MarketDataService:
             sessions = tuple(d for d in calendar if d < now_dt.date()
                              or (d == now_dt.date() and now_dt.time() >= AUCTION_END))[-2:]
             pools_key = f"{POOLS_CACHE_KEY}:fuyao" if self._fuyao.enabled else POOLS_CACHE_KEY
-            async with httpx.AsyncClient(follow_redirects=True) as client:
+            async with httpx.AsyncClient(verify=provider_tls(), follow_redirects=True) as client:
                 # A remote pool lookup must not serialize the index and minute requests behind it.
                 (idx_payload, breadth_fallback), (pools, pools_from_redis), chart = await asyncio.gather(
                     self._fetch_indices_and_breadth(client, shared),
@@ -601,7 +602,7 @@ class MarketDataService:
 
         async with self._get_lock('ob'):
             fetched: dict[str, LiveOrderbookSnapshot] = {}
-            async with httpx.AsyncClient(follow_redirects=True) as client:
+            async with httpx.AsyncClient(verify=provider_tls(), follow_redirects=True) as client:
                 if len(norm_codes) <= 6 and self.em_breaker.allow_request():
                     em_results = await asyncio.gather(
                         *(fetch_eastmoney_orderbook_single(client, c) for c in norm_codes)
@@ -636,7 +637,7 @@ class MarketDataService:
             return fetched
 
     async def fetch_final_auction_quotes(self, codes: list[str]) -> dict[str, AuctionQuote]:
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(verify=provider_tls()) as client:
             return await self._fuyao.auction_quotes(client, codes)
 
     async def lookup_stock_quote(self, code: str) -> Optional[dict[str, Any]]:
@@ -744,7 +745,7 @@ class MarketDataService:
     async def _fetch_live_kline(
         self, code: str, c_norm: str, period: str, limit: int, is_index: bool
     ) -> dict[str, Any] | None:
-        async with httpx.AsyncClient(follow_redirects=True) as client:
+        async with httpx.AsyncClient(verify=provider_tls(), follow_redirects=True) as client:
             if period == "intraday":
                 res = await fetch_intraday_minute_bars(client, c_norm, is_index=is_index)
                 if res:

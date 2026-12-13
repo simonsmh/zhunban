@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.publication import Publication
 from app.api.schemas import WatchThresholds
 from app.db.models import EtfWatch
 from app.db.session import get_db
@@ -21,6 +22,9 @@ from app.services.overnight import overnight
 from app.engine.overnight import LABELS
 
 router = APIRouter(prefix="/api")
+_charts = Publication()
+_lab = Publication()
+_reports = {"full": Publication(), "screen": Publication()}
 
 
 @router.get("/etfs")
@@ -41,10 +45,7 @@ async def all_charts(request: Request) -> Response:
     if not packed:
         raise HTTPException(503, "日线正在更新，请按基金单独查看")
     tag = f'W/"{packed.version}"'
-    headers = {"ETag": tag, "Vary": "Accept-Encoding"}
-    if tag in {v.strip() for v in request.headers.get("if-none-match", "").split(",")}:
-        return Response(status_code=304, headers=headers)
-    return Response(packed.payload, media_type="application/json", headers=headers)
+    return await _charts.response(request, tag, lambda: packed.payload)
 
 
 @router.get("/etfs/{symbol}")
@@ -87,10 +88,7 @@ async def remove_watch(symbol: str, db: AsyncSession = Depends(get_db)) -> dict:
 
 @router.get("/research/lab")
 async def read_lab(request: Request) -> Response:
-    headers = {"ETag": lab.etag}
-    if request.headers.get("if-none-match") == lab.etag:
-        return Response(status_code=304, headers=headers)
-    return Response(lab.body, media_type="application/json", headers=headers)
+    return await _lab.response(request, lab.etag, lambda: lab.body)
 
 
 @router.get("/research")
@@ -98,10 +96,7 @@ async def read_research(request: Request, view: Literal["full", "screen"] = "ful
     # Route authorization always runs before validation, even for an unchanged private report.
     expected = etf_board.archive.get("board", {}).get("date")
     etag = research.etag(expected, view)
-    headers = {"ETag": etag, "Vary": "Accept-Encoding"}
-    if etag in {v.strip() for v in request.headers.get("if-none-match", "").split(",")}:
-        return Response(status_code=304, headers=headers)
-    return Response(research.response(expected, view), media_type="application/json", headers=headers)
+    return await _reports[view].response(request, etag, lambda: research.response(expected, view))
 
 
 Rule = Literal["momentum", "trend", "balanced", "defensive", "hive", "benchmark"]

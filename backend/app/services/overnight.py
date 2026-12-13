@@ -11,6 +11,7 @@ import httpx
 
 from app.db.datasets import read_dataset, save_dataset
 from app.engine.overnight import HORIZONS, make_report, observe
+from app.services.transport import provider_tls
 from app.services.fund_data import closed_sessions
 from app.services.fuyao import FuyaoMarketData, SHANGHAI, _items, _number, _shanghai_datetime
 from app.services.limit_up_backtest import is_limit_up_candidate
@@ -94,7 +95,7 @@ async def collect(old: list[dict], count: int) -> list[dict]:
     if not api.enabled:
         raise ValueError("需要服务端同花顺凭据")
     now = datetime.now(SHANGHAI)
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(verify=provider_tls()) as client:
         calendar = sorted(await api.trading_days(client, now.date() - timedelta(days=130), now.date()))
         dates = [d.isoformat() for d in closed_sessions(calendar, now)[-count - 3:]]
         if len(dates) < count + 3:
