@@ -57,6 +57,8 @@ Compose 从当前 shell 或显式指定的环境文件获取同花顺密钥。�
 
 Vercel 的 Root Directory 设为 `frontend`。Northflank 在仓库根目录使用 `Dockerfile`，运行单个 Uvicorn worker，连接持久 PostgreSQL。后端配置 `DATABASE_URL`、`HITHINK_FINANCE_API_KEY`、`CORS_ORIGINS` 和 HTTPS。部署到原服务时保留已有密钥，公共工作台不需要签发访问令牌。
 
+Redis 为可选的共享行情缓存。只给后端设置 `REDIS_URL`。使用 Upstash 时请选 TLS 连接串 `rediss://default:已编码的密码@主机:端口/0`。Redis 不能代替 PostgreSQL。详见[缓存配置和验证](docs/operations.md#共享行情缓存)。
+
 在 Vercel 设置 `NEXT_PUBLIC_API_BASE_URL` 为后端的 HTTPS 源地址，`NEXT_PUBLIC_WS_URL` 为同一服务的 WSS 地址加 `/ws`。前端从同源 `/api` 读取数据和下载文件，Next.js 代理到后端。显式设置的 `API_PROXY_TARGET` 优先于 `NEXT_PUBLIC_API_BASE_URL`。跨域实时连接使用同源签发、绑定来源、60 秒内有效的一次性连接凭据，浏览器无需开启第三方 Cookie。修改构建变量后要重新部署前端。
 
 首次启动时，快讯、行情、ETF、长期和短线研究分别就绪，可能需要数分钟。可在站点的 `/api/health` 查看后端状态，分别打开 ETF 和年化研究查看数据日期。健康检查通过仅代表服务可访问。

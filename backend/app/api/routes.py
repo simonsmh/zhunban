@@ -114,9 +114,12 @@ def _current_risk_eval() -> MarketRiskEvaluation:
 
 @router.get("/api/health")
 async def health() -> dict[str, Any]:
+    cache = market_service.shared_chart_cache
+    status = cache.status if cache else ("fallback" if get_settings().redis_url else "local")
     return {
         "status": "ok",
         "ws_clients": ws_manager.active_count,
+        "market_cache": status,
         "scenario": market_service.scenario,
         "data_source": market_service.latest_snapshot.data_source,
         "timestamp": datetime.now(MARKET_TIMEZONE).isoformat(),

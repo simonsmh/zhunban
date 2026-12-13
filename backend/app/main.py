@@ -242,7 +242,11 @@ async def lifespan(_app: FastAPI):
     restore_task = asyncio.create_task(research.restore(), name="restore-verified-research")
     lab_task = asyncio.create_task(lab.run(), name="verified-interactive-backtest")
     if settings.redis_url:
-        market_service.shared_chart_cache = SharedChartCache(settings.redis_url)
+        try:
+            market_service.shared_chart_cache = SharedChartCache(settings.redis_url)
+            market_service.shared_chart_cache.start()
+        except (TypeError, ValueError):
+            logger.warning("Invalid REDIS_URL. Using local market cache.")
     # Worker tasks do all upstream IO, independent of the initial page and of each other.
     scheduler = AsyncIOScheduler(timezone=MARKET_TIMEZONE,
                                  job_defaults={"max_instances": 1, "coalesce": True, "misfire_grace_time": 30})

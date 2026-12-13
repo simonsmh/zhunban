@@ -304,6 +304,19 @@ class MarketDataService:
             default=None,
         )
 
+    async def _snapshot_pools(self, client: httpx.AsyncClient, now: datetime,
+                              shared: SharedChartCache | None, key: str) -> tuple[dict | None, bool]:
+        """Return a complete cached pool if possible, and whether it came from Redis."""
+        if (self._pools_cache is not None and self._pools_cache_date == now.date()
+                and now.time() >= MARKET_CLOSE and _can_cache_pools(self._pools_cache, now)
+                and (not self._fuyao.enabled or self._pools_cache.get("source") == "fuyao_pools")):
+            return self._pools_cache, False
+        if shared is not None:
+            cached = await shared.get_json(key)
+            if _can_cache_pools(cached, now):
+                return cached, True
+        return await self._fetch_preferred_pools(client, now), False
+
     async def refresh_market_snapshot(self) -> MarketOverviewSnapshot:
         """
         Single-flight market refresh.
@@ -315,30 +328,10 @@ class MarketDataService:
             shared = self.shared_chart_cache
             pools_key = f"{POOLS_CACHE_KEY}:fuyao" if self._fuyao.enabled else POOLS_CACHE_KEY
             async with httpx.AsyncClient(follow_redirects=True) as client:
-                # 2. ZT/ZB/DT pools：收盘后池子冻结，先用进程内缓存，再用 Redis
-                # 共享缓存（盘中 30 秒 / 收盘后 1 小时），都 miss 才打东财。
-                # Redis 里不完整的池子视为 miss：现拉一次，拉到完整的再写回覆盖坏键。
-                pools: Optional[dict[str, Any]] = None
-                pools_from_redis = False
-                if (
-                    self._pools_cache is not None
-                    and self._pools_cache_date == now_dt.date()
-                    and now_dt.time() >= MARKET_CLOSE
-                    and _can_cache_pools(self._pools_cache, now_dt)
-                    and (not self._fuyao.enabled or self._pools_cache.get("source") == "fuyao_pools")
-                ):
-                    pools = self._pools_cache
-                elif shared is not None:
-                    cached_pools = await shared.get_json(pools_key)
-                    if _can_cache_pools(cached_pools, now_dt):
-                        pools = cached_pools
-                        pools_from_redis = True
-
-                # 3. Concurrently fetch pools (if not cached), breadth fallback, and intraday series
-                pools_task = asyncio.sleep(0, result=pools) if pools is not None else self._fetch_preferred_pools(client, now_dt)
-                (idx_payload, breadth_fallback), pools, chart = await asyncio.gather(
+                # A remote pool lookup must not serialize the index and minute requests behind it.
+                (idx_payload, breadth_fallback), (pools, pools_from_redis), chart = await asyncio.gather(
                     self._fetch_indices_and_breadth(client, shared),
-                    pools_task,
+                    self._snapshot_pools(client, now_dt, shared, pools_key),
                     fetch_intraday_minute_bars(client, "000001", is_index=True),
                 )
 
