@@ -5,7 +5,8 @@ import { CalendarRange, ChevronDown } from "lucide-react";
 import { Heading, Message, Refresh, Segments, SeriesChart } from "@/components/Investing";
 import { costLabels, Exports, freqLabels, Parameters, planName } from "@/components/LabControls";
 import { Allocation, change, Comparisons, Costs, Ledger, Method, Reference, RiskEvidence } from "@/components/LabEvidence";
-import { RegionalComparison, RegionalEvidence, RegionLink, regionOptions, useRegionalView } from "@/components/LabRegions";
+import { RegionalComparison, RegionalEvidence, RegionLink, regionOptions, showLab, useRegionalView } from "@/components/LabRegions";
+import LabReview, {type Receipt} from "@/components/LabReview";
 import type { Region } from "@/lib/regions";
 import WeightEditor from "@/components/LabWeights";
 import Cohorts from "@/components/LabCohorts";
@@ -162,12 +163,25 @@ function Workspace({data,months,notice,response,regional}:{data:LabData;months:s
   const [requested,apply]=useView<Scenario>(regional?"region-params":"lab-params",initial);
   const p=validParams(requested,months)?requested:initial;
   const [compare,setCompare]=useView(regional?"region-reference":"lab-reference","");
+  const [,applyOther]=useView<Scenario>(regional?"lab-params":"region-params",initial);
+  const [,compareOther]=useView(regional?"lab-reference":"region-reference","");
+  const [receipt,rememberReceipt]=useView<Receipt|null>("lab-review",null);
   const [prior,remember]=useState<{params:Scenario;compare:string;duration:36|60;selected:string}|null>(null);
   const [restore,reopen]=useState<{duration:36|60;selected:string}|null>(null);
   function moveTo(id:string) {
     requestAnimationFrame(()=>document.getElementById(id)?.scrollIntoView({block:"start"}));
   }
   const [ledgerDate,inspect]=useState("");
+  function loadBook(next:Receipt) {
+    const target=!!next.params.region;
+    rememberReceipt(next);
+    if (target!==regional) {
+      applyOther(next.params); compareOther(""); showLab(target);
+    } else {
+      remember(null); reopen(null); inspect(""); setCompare("");
+      apply(next.params); moveTo("lab-start");
+    }
+  }
   const canLimit=data.entries.every(e=>e.prior_amount);
   const {mix,model,start,end,capital,monthlyContribution,frequency,funding,commissionBp,slippageBp,minimum,budgetPct,weights,liquidityPct}=p;
   const settings=useMemo(()=>({start,end,capital,monthlyContribution,frequency,funding,commissionBp,slippageBp,minimum,budgetPct,
@@ -208,6 +222,11 @@ function Workspace({data,months,notice,response,regional}:{data:LabData;months:s
       <div className="tools lab-tools"><RegionLink active={regional}/><PaperLink/><Parameters p={p} data={data} months={months} apply={update} resetComparison={()=>setCompare("")}/><Exports data={data} run={run} books={books}/></div>
     </Heading>
     {notice&&<div role="status" className="warning">{notice}</div>}
+    {receipt?.params===p&&receipt.through===data.through&&
+      <div className="row-between wrap lab-return lab-reviewed" role="status">
+        <span>{receipt.text}</span>
+        <button type="button" className="text-btn" onClick={()=>rememberReceipt(null)}>收起</button>
+      </div>}
     {prior&&<div className="row-between wrap lab-return"><span>正在查看逐月建仓中的一段回测</span>
       <button className="text-btn" type="button" onClick={()=>{
         apply(prior.params); setCompare(prior.compare); reopen({duration:prior.duration,selected:prior.selected}); remember(null);moveTo("lab-cohorts");
@@ -234,6 +253,7 @@ function Workspace({data,months,notice,response,regional}:{data:LabData;months:s
       {liquidityPct?<button type="button" className="text-btn" onClick={showLiquidity}>
         前日限额 {liquidityPct}% · 限量 {run.stats.liquidity_shortfalls} 笔
       </button>:null}
+      <LabReview key={data.through+data.data_hash} data={data} months={months} apply={loadBook}/>
       {!weights&&comparison}
     </div>
     {weights&&<div className="lab-custom row-between wrap">

@@ -365,3 +365,41 @@ body:has(.lab-sheet[open]) { overflow:hidden; }
   .lab-liquidity-note { padding:12px; }
   .lab-liquidity-note strong { font-size:15px; }
 }
+
+/* Review an exported ledger locally before loading its parameters. */
+.lab-assumptions > .button {
+  color:#234caa; background:transparent; border:0; min-height:32px; padding:4px 0; gap:5px;
+  font-size:14px; white-space:nowrap; box-shadow:none;
+}
+.lab-assumptions > .button svg { width:16px; height:16px; }
+.lab-assumptions > .button:hover { text-decoration:underline; }
+.review-body { display:grid; gap:14px; min-width:0; font-size:14px; }
+.review-pick { width:100%; min-height:42px; }
+.review-source { display:flex; align-items:center; justify-content:space-between; color:var(--muted); font-size:13px; }
+.review-source .text-btn,.review-changes summary { font-size:13px; color:#254fb7; cursor:pointer; }
+.review-source .text-btn { min-height:30px; }
+.review-source .text-btn svg { width:16px; height:16px; }
+.review-changes summary { padding-block:4px; }
+.review-record,.review-changes { display:grid; gap:6px; min-width:0; overflow-wrap:anywhere; }
+.review-record { border-radius:10px; background:#f3f6fd; padding:14px; }
+.review-record .row-between span { color:#224b9b; font-size:13px; font-weight:600; }
+.review-facts { display:grid; grid-template-columns:1fr 1fr; gap:8px 16px; margin-top:5px; }
+.review-facts dt { color:var(--muted); font-size:13px; }
+.review-facts dd { font-size:16px; font-weight:650; font-variant-numeric:tabular-nums; }
+.review-changes h3 { font-size:16px; font-weight:650; }
+.review-changes .text-btn { color:#254fb7; font-size:14px; min-height:34px; }
+.review-changes .text-btn svg { width:15px; height:15px; }
+.review-actions { justify-content:flex-end; flex-wrap:wrap; }
+.lab-reviewed span { flex:1; min-width:190px; }
+@media(max-width:620px){
+  .lab .lab-assumptions > .button { min-height:34px; margin-block:-3px; font-size:13px; }
+  .review-record { padding:10px 12px; }
+  .review-facts { gap:6px 10px; }
+  .review-facts dd { font-size:14px; }
+  .review-body { gap:10px; }
+  .review-body .review-actions { margin-bottom:-4px; }
+}
+@media(max-height:760px) and (max-width:400px){
+  .lab-sheet:has(.review-body) > div { gap:6px; }
+  .review-record,.review-changes { gap:4px; }
+}

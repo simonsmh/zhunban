@@ -23,12 +23,15 @@ export function useRegionalView() {
     ()=>location.hash==="#region" || location.hash==="#/lab#region",()=>false);
 }
 
+export function showLab(regional:boolean) {
+  const prefix=location.hash.startsWith("#/")?"/lab":"";
+  location.hash=prefix+(regional?(prefix?"#":"")+"region":"");
+  scrollTo(0,0);
+}
+
 export function RegionLink({active}:{active:boolean}) {
-  return <button className="button lab-mode" type="button" onClick={()=>{
-    const prefix=location.hash.startsWith("#/")?"/lab":"";
-    location.hash=prefix+(active?"":(prefix?"#":"")+"region");
-    scrollTo(0,0);
-  }}>{active?<><ArrowLeft/>常规回测</>:<><ArrowLeftRight/>两地分配</>}</button>;
+  return <button className="button lab-mode" type="button" onClick={()=>showLab(!active)}>
+    {active?<><ArrowLeft/>常规回测</>:<><ArrowLeftRight/>两地分配</>}</button>;
 }
 
 export function RegionalComparison({books,run,choose}:{books:LabRun[];run:LabRun;choose:(rule:Region)=>void}) {

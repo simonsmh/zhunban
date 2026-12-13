@@ -2,10 +2,11 @@
 
 import { useState, type FormEvent, type ReactNode } from "react";
 import { Download, RotateCcw, SlidersHorizontal, X } from "lucide-react";
-import { defaults, regionalDefaults, EQUITY, FLOW, INVESTED, PROFIT, methods, mixes, mixWeights, liquidityLevels, modelRows, symbols, validParams, type LabData, type LabRun, type Scenario } from "@/lib/lab";
+import { defaults, regionalDefaults, EQUITY, FLOW, INVESTED, PROFIT, methods, mixes, mixWeights, liquidityLevels, symbols, validParams, type LabData, type LabRun, type Scenario } from "@/lib/lab";
 import { number } from "@/lib/investing";
+import { bookRecords, exportBook } from "@/lib/labBook";
 import { orders } from "@/lib/liquidity";
-import { REGION_PROTOCOL, regionalSignals, regionLabels } from "@/lib/regions";
+import { regionLabels } from "@/lib/regions";
 
 export const planName = (p:Scenario) => p.region?regionLabels[p.region]:mixes[p.mix]+" · "+methods[p.model];
 export const costLabels = {open:"当日卖款可用",prefunded:"仅用前收现金"};
@@ -122,9 +123,7 @@ export function download(name:string,text:string) {
 const round=(value:number|null,digits=6)=>value==null?"":Number(value.toFixed(digits));
 export function Exports({data,run,books}:{data:LabData;run:LabRun;books:LabRun[]}) {
   const p=run.params;
-  const within=(r:{date:string})=>r.date>=run.stats.start&&r.date<=run.stats.end;
-  const regional=p.region?regionalSignals(data).filter(within):null;
-  const records=regional?[]:modelRows(data,p).filter(within);
+  const {regional,records}=bookRecords(data,run);
   const custom=books.length>6;
   const ratios=p.mix==="custom"?"-"+mixWeights(p).join("-"):"";
   const label=p.region?"两地股票-"+regionLabels[p.region]:mixes[p.mix]+ratios+"-"+methods[p.model];
@@ -164,14 +163,7 @@ export function Exports({data,run,books}:{data:LabData;run:LabRun;books:LabRun[]
       ...(custom?mixWeights(b):[]),
       ...(p.liquidityPct?[p.liquidityPct,s.limited_buys,s.limited_sells,s.missing_prior,round(s.participation_pct)]:[])]),
   ]);
-  const audit=()=>JSON.stringify({schema:p.liquidityPct?"zhunban.liquidity.book.v1":regional?"zhunban.region.book.v1":ratios?"zhunban.lab.book.v3":"zhunban.lab.book.v2",through:data.through,data_hash:data.data_hash,
-    ...(p.liquidityPct?{turnover_hash:data.turnover_hash??null,orders:orders(data,run),
-      limited_fields:["symbol","unfilled","requested","cap","prior_amount","prior_price"]}:{}),
-    ...(ratios||regional||p.liquidityPct?{forecast_origin:"local_research",registered:false}:{}),
-    ...(regional?{region_protocol:REGION_PROTOCOL}:{}),
-    prices_hash:data.prices_hash,pair_hash:data.pair_hash,protocol:data.risk.protocol,symbols,forecasts:regional??records,
-    daily_fields:["date","nav","cash","receivable",...symbols,"contribution","invested","equity","profit"],
-    effects_pp:[...symbols,"costs"],trade_fields:["date","symbol","units","open","fill","commission"],...run});
+  const audit=()=>JSON.stringify(exportBook(data,run));
   return <Sheet title="导出" icon={<Download/>}>{close=><>
     <p>{planName(p)}{ratios&&" · "+mixWeights(p).join(" / ")+" %"} · {run.stats.start} 至 {run.stats.end}
       {p.liquidityPct?" · 前日限额 "+p.liquidityPct+"%":""}</p>
