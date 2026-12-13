@@ -1,0 +1,1580 @@
+{
+  "as_of": "2026-12-13",
+  "items": {
+    "159205.SZ": {
+      "assets_yi": 12.7,
+      "custody": 0.05,
+      "group": "创业板",
+      "management": 0.15,
+      "name": "创业板ETF东财",
+      "size_date": "2026-09-30",
+      "target": "创业板指数(价格)"
+    },
+    "159211.SZ": {
+      "assets_yi": 0.26,
+      "custody": 0.05,
+      "group": "深证100",
+      "management": 0.15,
+      "name": "深证100ETF富国",
+      "size_date": "2026-09-30",
+      "target": "深证100指数(价格)"
+    },
+    "159216.SZ": {
+      "assets_yi": 0.15,
+      "custody": 0.05,
+      "group": "深证100",
+      "management": 0.15,
+      "name": "深证100ETF大成",
+      "size_date": "2026-09-30",
+      "target": "深证100指数(价格)"
+    },
+    "159219.SZ": {
+      "assets_yi": 0.13,
+      "custody": 0.05,
+      "group": "深证100",
+      "management": 0.15,
+      "name": "深证100ETF融通",
+      "size_date": "2026-09-30",
+      "target": "深证100指数(价格)"
+    },
+    "159247.SZ": {
+      "assets_yi": 6.23,
+      "custody": 0.05,
+      "group": "创业板",
+      "management": 0.15,
+      "name": "创业板ETF汇添富",
+      "size_date": "2026-09-30",
+      "target": "创业板指数(价格)"
+    },
+    "159287.SZ": {
+      "assets_yi": 1.16,
+      "custody": 0.05,
+      "group": "创业板综",
+      "management": 0.15,
+      "name": "创业板综ETF博时",
+      "size_date": "2026-09-30",
+      "target": "创业板综合指数"
+    },
+    "159288.SZ": {
+      "assets_yi": 0.83,
+      "custody": 0.05,
+      "group": "创业板综",
+      "management": 0.15,
+      "name": "创业板综ETF银华",
+      "size_date": "2026-09-30",
+      "target": "创业板综合指数"
+    },
+    "159298.SZ": {
+      "assets_yi": 1.87,
+      "custody": 0.05,
+      "group": "创业板50",
+      "management": 0.15,
+      "name": "创业板50ETF大成",
+      "size_date": "2026-09-30",
+      "target": "创业板50指数"
+    },
+    "159300.SZ": {
+      "assets_yi": 17.24,
+      "custody": 0.05,
+      "group": "沪深300",
+      "management": 0.15,
+      "name": "沪深300ETF富国",
+      "size_date": "2026-09-30",
+      "target": "沪深300指数"
+    },
+    "159330.SZ": {
+      "assets_yi": 6.37,
+      "custody": 0.05,
+      "group": "沪深300",
+      "management": 0.5,
+      "name": "沪深300ETF东财",
+      "size_date": "2026-09-30",
+      "target": "沪深300指数"
+    },
+    "159337.SZ": {
+      "assets_yi": 4.82,
+      "custody": 0.05,
+      "group": "中证500",
+      "management": 0.5,
+      "name": "中证500ETF东财",
+      "size_date": "2026-09-30",
+      "target": "中证500指数"
+    },
+    "159338.SZ": {
+      "assets_yi": 243.1,
+      "custody": 0.05,
+      "group": "中证A500",
+      "management": 0.15,
+      "name": "中证A500ETF国泰",
+      "size_date": "2026-09-30",
+      "target": "中证A500指数"
+    },
+    "159353.SZ": {
+      "assets_yi": 48.21,
+      "custody": 0.05,
+      "group": "中证A500",
+      "management": 0.15,
+      "name": "中证A500ETF景顺",
+      "size_date": "2026-09-30",
+      "target": "中证A500指数"
+    },
+    "159358.SZ": {
+      "assets_yi": 10.95,
+      "custody": 0.05,
+      "group": "中证A500",
+      "management": 0.15,
+      "name": "中证A500ETF大成",
+      "size_date": "2026-09-30",
+      "target": "中证A500指数"
+    },
+    "159367.SZ": {
+      "assets_yi": 3.21,
+      "custody": 0.05,
+      "group": "创业板50",
+      "management": 0.15,
+      "name": "创业板50ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "创业板50指数"
+    },
+    "159369.SZ": {
+      "assets_yi": 6.55,
+      "custody": 0.05,
+      "group": "创业板50",
+      "management": 0.15,
+      "name": "创业板50ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "创业板50指数"
+    },
+    "159371.SZ": {
+      "assets_yi": 3.11,
+      "custody": 0.05,
+      "group": "创业板50",
+      "management": 0.15,
+      "name": "创业板50ETF富国",
+      "size_date": "2026-09-30",
+      "target": "创业板50指数"
+    },
+    "159372.SZ": {
+      "assets_yi": 1.04,
+      "custody": 0.05,
+      "group": "创业板50",
+      "management": 0.15,
+      "name": "创业板50ETF万家",
+      "size_date": "2026-09-30",
+      "target": "创业板50指数"
+    },
+    "159373.SZ": {
+      "assets_yi": 2.14,
+      "custody": 0.05,
+      "group": "创业板50",
+      "management": 0.15,
+      "name": "创业板50ETF嘉实",
+      "size_date": "2026-09-30",
+      "target": "创业板50指数"
+    },
+    "159375.SZ": {
+      "assets_yi": 2.81,
+      "custody": 0.05,
+      "group": "创业板50",
+      "management": 0.15,
+      "name": "创业板50ETF国泰",
+      "size_date": "2026-09-30",
+      "target": "创业板50指数"
+    },
+    "159383.SZ": {
+      "assets_yi": 0.81,
+      "custody": 0.05,
+      "group": "创业板50",
+      "management": 0.15,
+      "name": "创业板50ETF华泰柏瑞",
+      "size_date": "2026-09-30",
+      "target": "创业板50指数"
+    },
+    "159390.SZ": {
+      "assets_yi": 1.28,
+      "custody": 0.05,
+      "group": "中证A50",
+      "management": 0.15,
+      "name": "中证A50ETF国联",
+      "size_date": "2026-09-30",
+      "target": "中证A50指数"
+    },
+    "159393.SZ": {
+      "assets_yi": 5.04,
+      "custody": 0.05,
+      "group": "沪深300",
+      "management": 0.15,
+      "name": "沪深300ETF万家",
+      "size_date": "2026-09-30",
+      "target": "沪深300指数"
+    },
+    "159500.SZ": {
+      "assets_yi": 2.43,
+      "custody": 0.05,
+      "group": "中证500",
+      "management": 0.15,
+      "name": "中证500ETF富国",
+      "size_date": "2026-09-30",
+      "target": "中证500指数"
+    },
+    "159531.SZ": {
+      "assets_yi": 13.98,
+      "custody": 0.05,
+      "group": "中证2000",
+      "management": 0.15,
+      "name": "中证2000ETF南方",
+      "size_date": "2026-09-30",
+      "target": "中证2000指数"
+    },
+    "159532.SZ": {
+      "assets_yi": 2.42,
+      "custody": 0.05,
+      "group": "中证2000",
+      "management": 0.15,
+      "name": "中证2000ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "中证2000指数"
+    },
+    "159533.SZ": {
+      "assets_yi": 0.26,
+      "custody": 0.1,
+      "group": "中证2000",
+      "management": 0.5,
+      "name": "中证2000ETF博时",
+      "size_date": "2026-09-30",
+      "target": "中证2000指数"
+    },
+    "159535.SZ": {
+      "assets_yi": 0.3,
+      "custody": 0.05,
+      "group": "中证2000",
+      "management": 0.15,
+      "name": "中证2000ETF嘉实",
+      "size_date": "2026-09-30",
+      "target": "中证2000指数"
+    },
+    "159536.SZ": {
+      "assets_yi": 0.58,
+      "custody": 0.1,
+      "group": "中证2000",
+      "management": 0.5,
+      "name": "中证2000ETF汇添富",
+      "size_date": "2026-09-30",
+      "target": "中证2000指数"
+    },
+    "159541.SZ": {
+      "assets_yi": 0.9,
+      "custody": 0.1,
+      "group": "创业板综",
+      "management": 0.5,
+      "name": "创业板综ETF万家",
+      "size_date": "2026-09-30",
+      "target": "创业板综合指数"
+    },
+    "159563.SZ": {
+      "assets_yi": 0.46,
+      "custody": 0.1,
+      "group": "创业板综",
+      "management": 0.5,
+      "name": "创业板综ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "创业板综合指数"
+    },
+    "159576.SZ": {
+      "assets_yi": 0.53,
+      "custody": 0.1,
+      "group": "深证100",
+      "management": 0.5,
+      "name": "深证100ETF广发",
+      "size_date": "2026-09-30",
+      "target": "深证100指数(价格)"
+    },
+    "159595.SZ": {
+      "assets_yi": 11.98,
+      "custody": 0.05,
+      "group": "中证A50",
+      "management": 0.15,
+      "name": "中证A50ETF大成",
+      "size_date": "2026-09-30",
+      "target": "中证A50指数"
+    },
+    "159612.SZ": {
+      "assets_yi": 9.78,
+      "custody": 0.15,
+      "group": "跨境宽基",
+      "management": 0.6,
+      "name": "标普500ETF国泰",
+      "size_date": "2026-09-30",
+      "target": "标准普尔500指数"
+    },
+    "159629.SZ": {
+      "assets_yi": 27.17,
+      "custody": 0.05,
+      "group": "中证1000",
+      "management": 0.15,
+      "name": "中证1000ETF富国",
+      "size_date": "2026-09-30",
+      "target": "中证1000指数"
+    },
+    "159633.SZ": {
+      "assets_yi": 34.24,
+      "custody": 0.05,
+      "group": "中证1000",
+      "management": 0.15,
+      "name": "中证1000ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "中证1000指数"
+    },
+    "159655.SZ": {
+      "assets_yi": 41.71,
+      "custody": 0.15,
+      "group": "跨境宽基",
+      "management": 0.6,
+      "name": "标普500ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "标准普尔500指数"
+    },
+    "159673.SZ": {
+      "assets_yi": 22.21,
+      "custody": 0.05,
+      "group": "沪深300",
+      "management": 0.15,
+      "name": "沪深300ETF鹏华",
+      "size_date": "2026-09-30",
+      "target": "沪深300指数"
+    },
+    "159681.SZ": {
+      "assets_yi": 18.89,
+      "custody": 0.05,
+      "group": "创业板50",
+      "management": 0.15,
+      "name": "创业板50ETF鹏华",
+      "size_date": "2026-09-30",
+      "target": "创业板50指数"
+    },
+    "159682.SZ": {
+      "assets_yi": 48.05,
+      "custody": 0.05,
+      "group": "创业板50",
+      "management": 0.15,
+      "name": "创业板50ETF景顺",
+      "size_date": "2026-09-30",
+      "target": "创业板50指数"
+    },
+    "159706.SZ": {
+      "assets_yi": 0.34,
+      "custody": 0.05,
+      "group": "深证100",
+      "management": 0.15,
+      "name": "深证100ETF华安",
+      "size_date": "2026-09-30",
+      "target": "深证100指数(价格)"
+    },
+    "159716.SZ": {
+      "assets_yi": 0.57,
+      "custody": 0.05,
+      "group": "深证100",
+      "management": 0.15,
+      "name": "深证100ETF华宝",
+      "size_date": "2026-09-30",
+      "target": "深证100指数(价格)"
+    },
+    "159721.SZ": {
+      "assets_yi": 0.65,
+      "custody": 0.05,
+      "group": "深证100",
+      "management": 0.15,
+      "name": "深证100ETF永赢",
+      "size_date": "2026-09-30",
+      "target": "深证100指数(价格)"
+    },
+    "159800.SZ": {
+      "assets_yi": 0.36,
+      "custody": 0.1,
+      "group": "中证800",
+      "management": 0.5,
+      "name": "中证800ETF鹏华",
+      "size_date": "2026-09-30",
+      "target": "中证800指数"
+    },
+    "159810.SZ": {
+      "assets_yi": 0.73,
+      "custody": 0.05,
+      "group": "创业板",
+      "management": 0.15,
+      "name": "创业板ETF浦银",
+      "size_date": "2026-09-30",
+      "target": "创业板指数(价格)"
+    },
+    "159820.SZ": {
+      "assets_yi": 17.7,
+      "custody": 0.1,
+      "group": "中证500",
+      "management": 0.5,
+      "name": "中证500ETF天弘",
+      "size_date": "2026-09-30",
+      "target": "中证500指数"
+    },
+    "159821.SZ": {
+      "assets_yi": 0.83,
+      "custody": 0.05,
+      "group": "创业板",
+      "management": 0.15,
+      "name": "创业板ETF中银证券",
+      "size_date": "2026-09-30",
+      "target": "创业板指数(价格)"
+    },
+    "159845.SZ": {
+      "assets_yi": 79.74,
+      "custody": 0.05,
+      "group": "中证1000",
+      "management": 0.15,
+      "name": "中证1000ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "中证1000指数"
+    },
+    "159901.SZ": {
+      "assets_yi": 35.99,
+      "custody": 0.05,
+      "group": "深证100",
+      "management": 0.15,
+      "name": "深证100ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "深证100指数(价格)"
+    },
+    "159908.SZ": {
+      "assets_yi": 11.48,
+      "custody": 0.05,
+      "group": "创业板",
+      "management": 0.15,
+      "name": "创业板ETF博时",
+      "size_date": "2026-09-30",
+      "target": "创业板指数(价格)"
+    },
+    "159915.SZ": {
+      "assets_yi": 650.43,
+      "custody": 0.05,
+      "group": "创业板",
+      "management": 0.15,
+      "name": "创业板ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "创业板指数(价格)"
+    },
+    "159919.SZ": {
+      "assets_yi": 317.63,
+      "custody": 0.05,
+      "group": "沪深300",
+      "management": 0.15,
+      "name": "沪深300ETF嘉实",
+      "size_date": "2026-09-30",
+      "target": "沪深300指数"
+    },
+    "159922.SZ": {
+      "assets_yi": 84.87,
+      "custody": 0.05,
+      "group": "中证500",
+      "management": 0.15,
+      "name": "中证500ETF嘉实",
+      "size_date": "2026-09-30",
+      "target": "中证500指数"
+    },
+    "159923.SZ": {
+      "assets_yi": 0.19,
+      "custody": 0.1,
+      "group": "中证A100",
+      "management": 0.5,
+      "name": "中证A100ETF大成",
+      "size_date": "2026-09-30",
+      "target": "中证A100指数"
+    },
+    "159925.SZ": {
+      "assets_yi": 26.93,
+      "custody": 0.05,
+      "group": "沪深300",
+      "management": 0.15,
+      "name": "沪深300ETF南方",
+      "size_date": "2026-09-30",
+      "target": "沪深300指数"
+    },
+    "159935.SZ": {
+      "assets_yi": 0.67,
+      "custody": 0.1,
+      "group": "中证500",
+      "management": 0.5,
+      "name": "中证500ETF景顺",
+      "size_date": "2026-09-30",
+      "target": "中证500指数"
+    },
+    "159948.SZ": {
+      "assets_yi": 40.76,
+      "custody": 0.05,
+      "group": "创业板",
+      "management": 0.15,
+      "name": "创业板ETF南方",
+      "size_date": "2026-09-30",
+      "target": "创业板指数(价格)"
+    },
+    "159949.SZ": {
+      "assets_yi": 237.14,
+      "custody": 0.1,
+      "group": "创业板50",
+      "management": 0.5,
+      "name": "创业板50ETF华安",
+      "size_date": "2026-09-30",
+      "target": "创业板50指数"
+    },
+    "159952.SZ": {
+      "assets_yi": 116.03,
+      "custody": 0.05,
+      "group": "创业板",
+      "management": 0.15,
+      "name": "创业板ETF广发",
+      "size_date": "2026-09-30",
+      "target": "创业板指数(价格)"
+    },
+    "159956.SZ": {
+      "assets_yi": 0.98,
+      "custody": 0.1,
+      "group": "创业板",
+      "management": 0.5,
+      "name": "创业板ETF建信",
+      "size_date": "2026-09-30",
+      "target": "创业板指数(价格)"
+    },
+    "159957.SZ": {
+      "assets_yi": 25.9,
+      "custody": 0.05,
+      "group": "创业板",
+      "management": 0.15,
+      "name": "创业板ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "创业板指数(价格)"
+    },
+    "159958.SZ": {
+      "assets_yi": 4.51,
+      "custody": 0.1,
+      "group": "创业板",
+      "management": 0.5,
+      "name": "创业板ETF工银",
+      "size_date": "2026-09-30",
+      "target": "创业板指数(价格)"
+    },
+    "159964.SZ": {
+      "assets_yi": 3.59,
+      "custody": 0.05,
+      "group": "创业板",
+      "management": 0.15,
+      "name": "创业板ETF平安",
+      "size_date": "2026-09-30",
+      "target": "创业板指数(价格)"
+    },
+    "159968.SZ": {
+      "assets_yi": 6.36,
+      "custody": 0.05,
+      "group": "中证500",
+      "management": 0.15,
+      "name": "中证500ETF博时",
+      "size_date": "2026-09-30",
+      "target": "中证500指数"
+    },
+    "159971.SZ": {
+      "assets_yi": 20.89,
+      "custody": 0.05,
+      "group": "创业板",
+      "management": 0.15,
+      "name": "创业板ETF富国",
+      "size_date": "2026-09-30",
+      "target": "创业板指数(价格)"
+    },
+    "159977.SZ": {
+      "assets_yi": 66.73,
+      "custody": 0.05,
+      "group": "创业板",
+      "management": 0.15,
+      "name": "创业板ETF天弘",
+      "size_date": "2026-09-30",
+      "target": "创业板指数(价格)"
+    },
+    "159982.SZ": {
+      "assets_yi": 3.96,
+      "custody": 0.05,
+      "group": "中证500",
+      "management": 0.15,
+      "name": "中证500ETF鹏华",
+      "size_date": "2026-09-30",
+      "target": "中证500指数"
+    },
+    "510040.SH": {
+      "assets_yi": 0.3,
+      "custody": 0.05,
+      "group": "上证180",
+      "management": 0.15,
+      "name": "上证180ETF鹏华",
+      "size_date": "2026-09-30",
+      "target": "上证180指数"
+    },
+    "510050.SH": {
+      "assets_yi": 203.8,
+      "custody": 0.05,
+      "group": "上证50",
+      "management": 0.15,
+      "name": "上证50ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "上证50指数"
+    },
+    "510100.SH": {
+      "assets_yi": 27.86,
+      "custody": 0.05,
+      "group": "上证50",
+      "management": 0.15,
+      "name": "上证50ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "上证50指数"
+    },
+    "510180.SH": {
+      "assets_yi": 169.97,
+      "custody": 0.05,
+      "group": "上证180",
+      "management": 0.15,
+      "name": "上证180ETF华安",
+      "size_date": "2026-09-30",
+      "target": "上证180指数"
+    },
+    "510190.SH": {
+      "assets_yi": 0.99,
+      "custody": 0.05,
+      "group": "上证50",
+      "management": 0.15,
+      "name": "上证50ETF华安",
+      "size_date": "2026-09-30",
+      "target": "上证50指数"
+    },
+    "510300.SH": {
+      "assets_yi": 1068.79,
+      "custody": 0.05,
+      "group": "沪深300",
+      "management": 0.15,
+      "name": "沪深300ETF华泰柏瑞",
+      "size_date": "2026-09-30",
+      "target": "沪深300指数"
+    },
+    "510310.SH": {
+      "assets_yi": 517.89,
+      "custody": 0.05,
+      "group": "沪深300",
+      "management": 0.15,
+      "name": "沪深300ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "沪深300指数"
+    },
+    "510320.SH": {
+      "assets_yi": 7.99,
+      "custody": 0.05,
+      "group": "沪深300",
+      "management": 0.15,
+      "name": "沪深300ETF中金",
+      "size_date": "2026-09-30",
+      "target": "沪深300指数"
+    },
+    "510330.SH": {
+      "assets_yi": 393.08,
+      "custody": 0.05,
+      "group": "沪深300",
+      "management": 0.15,
+      "name": "沪深300ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "沪深300指数"
+    },
+    "510350.SH": {
+      "assets_yi": 31.58,
+      "custody": 0.05,
+      "group": "沪深300",
+      "management": 0.15,
+      "name": "沪深300ETF工银",
+      "size_date": "2026-09-30",
+      "target": "沪深300指数"
+    },
+    "510360.SH": {
+      "assets_yi": 39.46,
+      "custody": 0.1,
+      "group": "沪深300",
+      "management": 0.5,
+      "name": "沪深300ETF广发",
+      "size_date": "2026-09-30",
+      "target": "沪深300指数"
+    },
+    "510370.SH": {
+      "assets_yi": 0.86,
+      "custody": 0.1,
+      "group": "沪深300",
+      "management": 0.5,
+      "name": "沪深300ETF兴业",
+      "size_date": "2026-09-30",
+      "target": "沪深300指数"
+    },
+    "510380.SH": {
+      "assets_yi": 14.88,
+      "custody": 0.1,
+      "group": "沪深300",
+      "management": 0.5,
+      "name": "沪深300ETF国寿",
+      "size_date": "2026-09-30",
+      "target": "沪深300指数"
+    },
+    "510390.SH": {
+      "assets_yi": 6.82,
+      "custody": 0.1,
+      "group": "沪深300",
+      "management": 0.5,
+      "name": "沪深300ETF平安",
+      "size_date": "2026-09-30",
+      "target": "沪深300指数"
+    },
+    "510500.SH": {
+      "assets_yi": 419.08,
+      "custody": 0.05,
+      "group": "中证500",
+      "management": 0.15,
+      "name": "中证500ETF南方",
+      "size_date": "2026-09-30",
+      "target": "中证500指数"
+    },
+    "510510.SH": {
+      "assets_yi": 21.07,
+      "custody": 0.1,
+      "group": "中证500",
+      "management": 0.5,
+      "name": "中证500ETF广发",
+      "size_date": "2026-09-30",
+      "target": "中证500指数"
+    },
+    "510530.SH": {
+      "assets_yi": 4.0,
+      "custody": 0.07,
+      "group": "中证500",
+      "management": 0.45,
+      "name": "中证500ETF工银",
+      "size_date": "2026-09-30",
+      "target": "中证500指数"
+    },
+    "510550.SH": {
+      "assets_yi": 0.46,
+      "custody": 0.05,
+      "group": "中证500",
+      "management": 0.15,
+      "name": "中证500ETF方正富邦",
+      "size_date": "2026-09-30",
+      "target": "中证500指数"
+    },
+    "510560.SH": {
+      "assets_yi": 0.98,
+      "custody": 0.1,
+      "group": "中证500",
+      "management": 0.5,
+      "name": "中证500ETF国寿",
+      "size_date": "2026-09-30",
+      "target": "中证500指数"
+    },
+    "510570.SH": {
+      "assets_yi": 0.59,
+      "custody": 0.1,
+      "group": "中证500",
+      "management": 0.5,
+      "name": "中证500ETF兴业",
+      "size_date": "2026-09-30",
+      "target": "中证500指数"
+    },
+    "510580.SH": {
+      "assets_yi": 46.15,
+      "custody": 0.05,
+      "group": "中证500",
+      "management": 0.15,
+      "name": "中证500ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "中证500指数"
+    },
+    "510590.SH": {
+      "assets_yi": 9.81,
+      "custody": 0.1,
+      "group": "中证500",
+      "management": 0.5,
+      "name": "中证500ETF平安",
+      "size_date": "2026-09-30",
+      "target": "中证500指数"
+    },
+    "510600.SH": {
+      "assets_yi": 0.47,
+      "custody": 0.1,
+      "group": "上证50",
+      "management": 0.5,
+      "name": "上证50ETF申万菱信",
+      "size_date": "2026-09-30",
+      "target": "上证50指数"
+    },
+    "510670.SH": {
+      "assets_yi": 1.7,
+      "custody": 0.05,
+      "group": "上证180",
+      "management": 0.15,
+      "name": "上证180ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "上证180指数"
+    },
+    "510680.SH": {
+      "assets_yi": 0.59,
+      "custody": 0.1,
+      "group": "上证50",
+      "management": 0.5,
+      "name": "上证50ETF万家",
+      "size_date": "2026-09-30",
+      "target": "上证50指数"
+    },
+    "510710.SH": {
+      "assets_yi": 4.36,
+      "custody": 0.05,
+      "group": "上证50",
+      "management": 0.15,
+      "name": "上证50ETF博时",
+      "size_date": "2026-09-30",
+      "target": "上证50指数"
+    },
+    "510800.SH": {
+      "assets_yi": 2.45,
+      "custody": 0.1,
+      "group": "上证50",
+      "management": 0.5,
+      "name": "上证50ETF建信",
+      "size_date": "2026-09-30",
+      "target": "上证50指数"
+    },
+    "510850.SH": {
+      "assets_yi": 1.65,
+      "custody": 0.1,
+      "group": "上证50",
+      "management": 0.5,
+      "name": "上证50ETF工银",
+      "size_date": "2026-09-30",
+      "target": "上证50指数"
+    },
+    "510950.SH": {
+      "assets_yi": 1.21,
+      "custody": 0.05,
+      "group": "上证50",
+      "management": 0.15,
+      "name": "上证50ETF广发",
+      "size_date": "2026-09-30",
+      "target": "上证50指数"
+    },
+    "511010.SH": {
+      "assets_yi": 73.26,
+      "custody": 0.05,
+      "group": "国债",
+      "management": 0.15,
+      "name": "国债ETF国泰",
+      "size_date": "2026-09-30",
+      "target": "上证5年期国债指数"
+    },
+    "512100.SH": {
+      "assets_yi": 206.28,
+      "custody": 0.05,
+      "group": "中证1000",
+      "management": 0.15,
+      "name": "中证1000ETF南方",
+      "size_date": "2026-09-30",
+      "target": "中证1000指数"
+    },
+    "512500.SH": {
+      "assets_yi": 76.65,
+      "custody": 0.05,
+      "group": "中证500",
+      "management": 0.15,
+      "name": "中证500ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "中证500指数"
+    },
+    "512510.SH": {
+      "assets_yi": 9.83,
+      "custody": 0.05,
+      "group": "中证500",
+      "management": 0.15,
+      "name": "中证500ETF华泰柏瑞",
+      "size_date": "2026-09-30",
+      "target": "中证500指数"
+    },
+    "513500.SH": {
+      "assets_yi": 251.81,
+      "custody": 0.2,
+      "group": "跨境宽基",
+      "management": 0.6,
+      "name": "标普500ETF博时",
+      "size_date": "2026-09-30",
+      "target": "标准普尔500指数"
+    },
+    "513650.SH": {
+      "assets_yi": 87.11,
+      "custody": 0.15,
+      "group": "跨境宽基",
+      "management": 0.6,
+      "name": "标普500ETF南方",
+      "size_date": "2026-09-30",
+      "target": "标准普尔500指数"
+    },
+    "515130.SH": {
+      "assets_yi": 1.47,
+      "custody": 0.05,
+      "group": "沪深300",
+      "management": 0.15,
+      "name": "沪深300ETF博时",
+      "size_date": "2026-09-30",
+      "target": "沪深300指数"
+    },
+    "515190.SH": {
+      "assets_yi": 4.69,
+      "custody": 0.05,
+      "group": "中证500",
+      "management": 0.15,
+      "name": "中证500ETF中银证券",
+      "size_date": "2026-09-30",
+      "target": "中证500指数"
+    },
+    "515310.SH": {
+      "assets_yi": 4.52,
+      "custody": 0.05,
+      "group": "沪深300",
+      "management": 0.15,
+      "name": "沪深300ETF汇添富",
+      "size_date": "2026-09-30",
+      "target": "沪深300指数"
+    },
+    "515330.SH": {
+      "assets_yi": 88.11,
+      "custody": 0.1,
+      "group": "沪深300",
+      "management": 0.5,
+      "name": "沪深300ETF天弘",
+      "size_date": "2026-09-30",
+      "target": "沪深300指数"
+    },
+    "515350.SH": {
+      "assets_yi": 0.64,
+      "custody": 0.05,
+      "group": "沪深300",
+      "management": 0.15,
+      "name": "沪深300ETF民生加银",
+      "size_date": "2026-09-30",
+      "target": "沪深300指数"
+    },
+    "515360.SH": {
+      "assets_yi": 2.4,
+      "custody": 0.05,
+      "group": "沪深300",
+      "management": 0.15,
+      "name": "沪深300ETF方正富邦",
+      "size_date": "2026-09-30",
+      "target": "沪深300指数"
+    },
+    "515380.SH": {
+      "assets_yi": 33.91,
+      "custody": 0.05,
+      "group": "沪深300",
+      "management": 0.4,
+      "name": "沪深300ETF泰康",
+      "size_date": "2026-09-30",
+      "target": "沪深300指数"
+    },
+    "515390.SH": {
+      "assets_yi": 32.35,
+      "custody": 0.05,
+      "group": "沪深300",
+      "management": 0.15,
+      "name": "沪深300ETF华安",
+      "size_date": "2026-09-30",
+      "target": "沪深300指数"
+    },
+    "515530.SH": {
+      "assets_yi": 0.57,
+      "custody": 0.05,
+      "group": "中证500",
+      "management": 0.15,
+      "name": "中证500ETF泰康",
+      "size_date": "2026-09-30",
+      "target": "中证500指数"
+    },
+    "515550.SH": {
+      "assets_yi": 0.36,
+      "custody": 0.1,
+      "group": "中证500",
+      "management": 0.3,
+      "name": "中证500ETF国联",
+      "size_date": "2026-09-30",
+      "target": "中证500指数"
+    },
+    "515660.SH": {
+      "assets_yi": 24.1,
+      "custody": 0.05,
+      "group": "沪深300",
+      "management": 0.3,
+      "name": "沪深300ETF国联安",
+      "size_date": "2026-09-30",
+      "target": "沪深300指数"
+    },
+    "515800.SH": {
+      "assets_yi": 45.58,
+      "custody": 0.05,
+      "group": "中证800",
+      "management": 0.15,
+      "name": "中证800ETF汇添富",
+      "size_date": "2026-09-30",
+      "target": "中证800指数"
+    },
+    "515810.SH": {
+      "assets_yi": 4.51,
+      "custody": 0.05,
+      "group": "中证800",
+      "management": 0.15,
+      "name": "中证800ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "中证800指数"
+    },
+    "516300.SH": {
+      "assets_yi": 1.14,
+      "custody": 0.05,
+      "group": "中证1000",
+      "management": 0.15,
+      "name": "中证1000ETF华泰柏瑞",
+      "size_date": "2026-09-30",
+      "target": "中证1000指数"
+    },
+    "518880.SH": {
+      "assets_yi": 1026.16,
+      "custody": 0.1,
+      "group": "黄金",
+      "management": 0.5,
+      "name": "黄金ETF华安",
+      "size_date": "2026-09-30",
+      "target": "黄金9999"
+    },
+    "530000.SH": {
+      "assets_yi": 12.57,
+      "custody": 0.1,
+      "group": "上证50",
+      "management": 0.5,
+      "name": "上证50ETF天弘",
+      "size_date": "2026-09-30",
+      "target": "上证50指数"
+    },
+    "530050.SH": {
+      "assets_yi": 1.53,
+      "custody": 0.05,
+      "group": "上证50",
+      "management": 0.15,
+      "name": "上证50ETF东财",
+      "size_date": "2026-09-30",
+      "target": "上证50指数"
+    },
+    "530080.SH": {
+      "assets_yi": 0.3,
+      "custody": 0.05,
+      "group": "上证180",
+      "management": 0.15,
+      "name": "上证180ETF天弘",
+      "size_date": "2026-09-30",
+      "target": "上证180指数"
+    },
+    "530180.SH": {
+      "assets_yi": 0.74,
+      "custody": 0.05,
+      "group": "上证180",
+      "management": 0.15,
+      "name": "上证180ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "上证180指数"
+    },
+    "530280.SH": {
+      "assets_yi": 0.35,
+      "custody": 0.05,
+      "group": "上证180",
+      "management": 0.15,
+      "name": "上证180ETF平安",
+      "size_date": "2026-09-30",
+      "target": "上证180指数"
+    },
+    "530300.SH": {
+      "assets_yi": 0.4,
+      "custody": 0.05,
+      "group": "上证180",
+      "management": 0.15,
+      "name": "上证180ETF华泰柏瑞",
+      "size_date": "2026-09-30",
+      "target": "上证180指数"
+    },
+    "530580.SH": {
+      "assets_yi": 0.65,
+      "custody": 0.05,
+      "group": "上证180",
+      "management": 0.15,
+      "name": "上证180ETF南方",
+      "size_date": "2026-09-30",
+      "target": "上证180指数"
+    },
+    "530680.SH": {
+      "assets_yi": 1.17,
+      "custody": 0.05,
+      "group": "上证180",
+      "management": 0.15,
+      "name": "上证180ETF兴业",
+      "size_date": "2026-09-30",
+      "target": "上证180指数"
+    },
+    "530800.SH": {
+      "assets_yi": 0.21,
+      "custody": 0.05,
+      "group": "上证180",
+      "management": 0.15,
+      "name": "上证180ETF银华",
+      "size_date": "2026-09-30",
+      "target": "上证180指数"
+    },
+    "560010.SH": {
+      "assets_yi": 73.39,
+      "custody": 0.05,
+      "group": "中证1000",
+      "management": 0.15,
+      "name": "中证1000ETF广发",
+      "size_date": "2026-09-30",
+      "target": "中证1000指数"
+    },
+    "560110.SH": {
+      "assets_yi": 3.59,
+      "custody": 0.05,
+      "group": "中证1000",
+      "management": 0.15,
+      "name": "中证1000ETF汇添富",
+      "size_date": "2026-09-30",
+      "target": "中证1000指数"
+    },
+    "560220.SH": {
+      "assets_yi": 0.83,
+      "custody": 0.1,
+      "group": "中证2000",
+      "management": 0.5,
+      "name": "中证2000ETF广发",
+      "size_date": "2026-09-30",
+      "target": "中证2000指数"
+    },
+    "560350.SH": {
+      "assets_yi": 9.22,
+      "custody": 0.05,
+      "group": "中证A50",
+      "management": 0.15,
+      "name": "中证A50ETF摩根",
+      "size_date": "2026-09-30",
+      "target": "中证A50指数"
+    },
+    "560510.SH": {
+      "assets_yi": 28.88,
+      "custody": 0.05,
+      "group": "中证A500",
+      "management": 0.15,
+      "name": "中证A500ETF泰康",
+      "size_date": "2026-09-30",
+      "target": "中证A500指数"
+    },
+    "560530.SH": {
+      "assets_yi": 42.54,
+      "custody": 0.05,
+      "group": "中证A500",
+      "management": 0.15,
+      "name": "中证A500ETF摩根",
+      "size_date": "2026-09-30",
+      "target": "中证A500指数"
+    },
+    "560820.SH": {
+      "assets_yi": 0.46,
+      "custody": 0.05,
+      "group": "中证A50",
+      "management": 0.15,
+      "name": "中证A50ETF新华",
+      "size_date": "2026-09-30",
+      "target": "中证A50指数"
+    },
+    "561200.SH": {
+      "assets_yi": 0.43,
+      "custody": 0.07,
+      "group": "中证A100",
+      "management": 0.45,
+      "name": "中证A100ETF工银",
+      "size_date": "2026-09-30",
+      "target": "中证A100指数"
+    },
+    "561230.SH": {
+      "assets_yi": 5.74,
+      "custody": 0.05,
+      "group": "中证A50",
+      "management": 0.15,
+      "name": "中证A50ETF工银",
+      "size_date": "2026-09-30",
+      "target": "中证A50指数"
+    },
+    "561350.SH": {
+      "assets_yi": 1.41,
+      "custody": 0.1,
+      "group": "中证500",
+      "management": 0.5,
+      "name": "中证500ETF国泰",
+      "size_date": "2026-09-30",
+      "target": "中证500指数"
+    },
+    "561370.SH": {
+      "assets_yi": 0.49,
+      "custody": 0.1,
+      "group": "中证2000",
+      "management": 0.5,
+      "name": "中证2000ETF国泰",
+      "size_date": "2026-09-30",
+      "target": "中证2000指数"
+    },
+    "561930.SH": {
+      "assets_yi": 2.85,
+      "custody": 0.05,
+      "group": "沪深300",
+      "management": 0.15,
+      "name": "沪深300ETF招商",
+      "size_date": "2026-09-30",
+      "target": "沪深300指数"
+    },
+    "562660.SH": {
+      "assets_yi": 6.8,
+      "custody": 0.1,
+      "group": "中证2000",
+      "management": 0.5,
+      "name": "中证2000ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "中证2000指数"
+    },
+    "563080.SH": {
+      "assets_yi": 14.02,
+      "custody": 0.05,
+      "group": "中证A50",
+      "management": 0.15,
+      "name": "中证A50ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "中证A50指数"
+    },
+    "563200.SH": {
+      "assets_yi": 0.73,
+      "custody": 0.1,
+      "group": "中证2000",
+      "management": 0.5,
+      "name": "中证2000ETF富国",
+      "size_date": "2026-09-30",
+      "target": "中证2000指数"
+    },
+    "563300.SH": {
+      "assets_yi": 54.73,
+      "custody": 0.1,
+      "group": "中证2000",
+      "management": 0.5,
+      "name": "中证2000ETF华泰柏瑞",
+      "size_date": "2026-09-30",
+      "target": "中证2000指数"
+    },
+    "563520.SH": {
+      "assets_yi": 5.04,
+      "custody": 0.05,
+      "group": "沪深300",
+      "management": 0.15,
+      "name": "沪深300ETF永赢",
+      "size_date": "2026-09-30",
+      "target": "沪深300指数"
+    },
+    "563650.SH": {
+      "assets_yi": 1.72,
+      "custody": 0.05,
+      "group": "中证A500",
+      "management": 0.15,
+      "name": "中证A500ETF兴业",
+      "size_date": "2026-09-30",
+      "target": "中证A500指数"
+    },
+    "563750.SH": {
+      "assets_yi": 3.82,
+      "custody": 0.05,
+      "group": "中证500",
+      "management": 0.15,
+      "name": "中证500ETF汇添富",
+      "size_date": "2026-09-30",
+      "target": "中证500指数"
+    },
+    "563860.SH": {
+      "assets_yi": 2.11,
+      "custody": 0.05,
+      "group": "中证A500",
+      "management": 0.15,
+      "name": "中证A500ETF海富通",
+      "size_date": "2026-09-30",
+      "target": "中证A500指数"
+    },
+    "588000.SH": {
+      "assets_yi": 941.29,
+      "custody": 0.05,
+      "group": "科创50",
+      "management": 0.15,
+      "name": "科创50ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "上证科创板50成份指数"
+    },
+    "588030.SH": {
+      "assets_yi": 37.99,
+      "custody": 0.05,
+      "group": "科创100",
+      "management": 0.15,
+      "name": "科创100ETF博时",
+      "size_date": "2026-09-30",
+      "target": "上证科创板100指数"
+    },
+    "588040.SH": {
+      "assets_yi": 2.33,
+      "custody": 0.05,
+      "group": "科创50",
+      "management": 0.15,
+      "name": "科创50ETF鹏华",
+      "size_date": "2026-09-30",
+      "target": "上证科创板50成份指数"
+    },
+    "588050.SH": {
+      "assets_yi": 107.46,
+      "custody": 0.05,
+      "group": "科创50",
+      "management": 0.3,
+      "name": "科创50ETF工银",
+      "size_date": "2026-09-30",
+      "target": "上证科创板50成份指数"
+    },
+    "588060.SH": {
+      "assets_yi": 82.14,
+      "custody": 0.05,
+      "group": "科创50",
+      "management": 0.15,
+      "name": "科创50ETF广发",
+      "size_date": "2026-09-30",
+      "target": "上证科创板50成份指数"
+    },
+    "588080.SH": {
+      "assets_yi": 425.03,
+      "custody": 0.05,
+      "group": "科创50",
+      "management": 0.15,
+      "name": "科创50ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "上证科创板50成份指数"
+    },
+    "588090.SH": {
+      "assets_yi": 51.21,
+      "custody": 0.1,
+      "group": "科创50",
+      "management": 0.5,
+      "name": "科创50ETF华泰柏瑞",
+      "size_date": "2026-09-30",
+      "target": "上证科创板50成份指数"
+    },
+    "588120.SH": {
+      "assets_yi": 7.63,
+      "custody": 0.05,
+      "group": "科创100",
+      "management": 0.15,
+      "name": "科创100ETF国泰",
+      "size_date": "2026-09-30",
+      "target": "上证科创板100指数"
+    },
+    "588150.SH": {
+      "assets_yi": 5.03,
+      "custody": 0.05,
+      "group": "科创50",
+      "management": 0.15,
+      "name": "科创50ETF南方",
+      "size_date": "2026-09-30",
+      "target": "上证科创板50成份指数"
+    },
+    "588180.SH": {
+      "assets_yi": 8.2,
+      "custody": 0.05,
+      "group": "科创50",
+      "management": 0.15,
+      "name": "科创50ETF国联安",
+      "size_date": "2026-09-30",
+      "target": "上证科创板50成份指数"
+    },
+    "588190.SH": {
+      "assets_yi": 22.44,
+      "custody": 0.05,
+      "group": "科创100",
+      "management": 0.15,
+      "name": "科创100ETF银华",
+      "size_date": "2026-09-30",
+      "target": "上证科创板100指数"
+    },
+    "588210.SH": {
+      "assets_yi": 4.26,
+      "custody": 0.05,
+      "group": "科创100",
+      "management": 0.15,
+      "name": "科创100ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "上证科创板100指数"
+    },
+    "588220.SH": {
+      "assets_yi": 65.3,
+      "custody": 0.05,
+      "group": "科创100",
+      "management": 0.15,
+      "name": "科创100ETF鹏华",
+      "size_date": "2026-09-30",
+      "target": "上证科创板100指数"
+    },
+    "588280.SH": {
+      "assets_yi": 4.67,
+      "custody": 0.05,
+      "group": "科创50",
+      "management": 0.15,
+      "name": "科创50ETF华安",
+      "size_date": "2026-09-30",
+      "target": "上证科创板50成份指数"
+    },
+    "588720.SH": {
+      "assets_yi": 1.87,
+      "custody": 0.05,
+      "group": "科创50",
+      "management": 0.15,
+      "name": "科创50ETF中银",
+      "size_date": "2026-09-30",
+      "target": "上证科创板50成份指数"
+    },
+    "588800.SH": {
+      "assets_yi": 28.14,
+      "custody": 0.05,
+      "group": "科创100",
+      "management": 0.15,
+      "name": "科创100ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "上证科创板100指数"
+    },
+    "588840.SH": {
+      "assets_yi": 0.95,
+      "custody": 0.05,
+      "group": "科创50",
+      "management": 0.15,
+      "name": "科创50ETF万家",
+      "size_date": "2026-09-30",
+      "target": "上证科创板50成份指数"
+    },
+    "588870.SH": {
+      "assets_yi": 16.1,
+      "custody": 0.05,
+      "group": "科创50",
+      "management": 0.15,
+      "name": "科创50ETF汇添富",
+      "size_date": "2026-09-30",
+      "target": "上证科创板50成份指数"
+    },
+    "588880.SH": {
+      "assets_yi": 1.85,
+      "custody": 0.1,
+      "group": "科创100",
+      "management": 0.5,
+      "name": "科创100ETF华泰柏瑞",
+      "size_date": "2026-09-30",
+      "target": "上证科创板100指数"
+    },
+    "588900.SH": {
+      "assets_yi": 6.54,
+      "custody": 0.05,
+      "group": "科创100",
+      "management": 0.15,
+      "name": "科创100ETF南方",
+      "size_date": "2026-09-30",
+      "target": "上证科创板100指数"
+    },
+    "588940.SH": {
+      "assets_yi": 26.24,
+      "custody": 0.05,
+      "group": "科创50",
+      "management": 0.15,
+      "name": "科创50ETF富国",
+      "size_date": "2026-09-30",
+      "target": "上证科创板50成份指数"
+    },
+    "588950.SH": {
+      "assets_yi": 12.41,
+      "custody": 0.05,
+      "group": "科创50",
+      "management": 0.15,
+      "name": "科创50ETF景顺",
+      "size_date": "2026-09-30",
+      "target": "上证科创板50成份指数"
+    },
+    "588980.SH": {
+      "assets_yi": 0.22,
+      "custody": 0.1,
+      "group": "科创100",
+      "management": 0.5,
+      "name": "科创100ETF广发",
+      "size_date": "2026-09-30",
+      "target": "上证科创板100指数"
+    },
+    "589150.SH": {
+      "assets_yi": 9.54,
+      "custody": 0.05,
+      "group": "科创50",
+      "management": 0.15,
+      "name": "科创50ETF平安",
+      "size_date": "2026-09-30",
+      "target": "上证科创板50成份指数"
+    },
+    "589270.SH": {
+      "assets_yi": 0.23,
+      "custody": 0.05,
+      "group": "科创100",
+      "management": 0.15,
+      "name": "科创100ETF前海开源",
+      "size_date": "2026-09-30",
+      "target": "上证科创板100指数"
+    },
+    "589360.SH": {
+      "assets_yi": 21.63,
+      "custody": 0.05,
+      "group": "科创50",
+      "management": 0.15,
+      "name": "科创50ETF国泰",
+      "size_date": "2026-09-30",
+      "target": "上证科创板50成份指数"
+    },
+    "589850.SH": {
+      "assets_yi": 13.79,
+      "custody": 0.05,
+      "group": "科创50",
+      "management": 0.15,
+      "name": "科创50ETF东财",
+      "size_date": "2026-09-30",
+      "target": "上证科创板50成份指数"
+    },
+    "589950.SH": {
+      "assets_yi": 4.63,
+      "custody": 0.05,
+      "group": "科创100",
+      "management": 0.15,
+      "name": "科创100ETF富国",
+      "size_date": "2026-09-30",
+      "target": "上证科创板100指数"
+    },
+    "589980.SH": {
+      "assets_yi": 2.28,
+      "custody": 0.05,
+      "group": "科创100",
+      "management": 0.15,
+      "name": "科创100ETF汇添富",
+      "size_date": "2026-09-30",
+      "target": "上证科创板100指数"
+    }
+  }
+}

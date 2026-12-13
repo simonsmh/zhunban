@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, time
 from decimal import Decimal
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 from cachetools import TTLCache
 
@@ -45,7 +46,7 @@ class StockOrderbookTick:
     max_pullback_after_break_pct: float  # 首次炸板后最大回落幅度 (%)
     first_touch_time: Optional[time] = None
     sector: str = "主线题材"
-    sector_limit_up_count: int = 0
+    sector_limit_up_count: int | None = None
     trigger_mode: str = "MODE_B_SEAL"  # MODE_A_SWEEP / MODE_B_SEAL
     is_in_active_watchlist: bool = True
 
@@ -75,6 +76,8 @@ class RuleSignal:
     suppressed_by_p0: bool = False
     veto_reason: Optional[str] = None
     signal_type: str = ""
+    event_key: str = ""
+    important: bool = True
 
 
 class RuleEngine:
@@ -111,11 +114,11 @@ class RuleEngine:
         - 昨日涨停股当日跌幅 >= 5% 占比 > 25%
         缺数时标记 risk_data_anomaly=True，严禁以 0 兜底误判。
         """
-        if broken_rate is None or limit_down_count is None:
+        if broken_rate is None or limit_down_count is None or yesterday_lu_big_loss_ratio is None:
             return MarketRiskEvaluation(
                 risk_p0_veto=True,
                 risk_data_anomaly=True,
-                veto_reasons=["风控核心数据缺失（炸板率/跌停家数获取失败），暂停自动出手"],
+                veto_reasons=["风控核心数据缺失（炸板率、跌停数或昨日涨停大面占比），暂停信号"],
                 cycle_code="UNKNOWN",
                 cycle_label="数据暂缺",
                 total_pos_cap=0,
@@ -162,7 +165,7 @@ class RuleEngine:
                 title="【P0 熔断级】大盘总闸门触发 · 冻结全部出手信号",
                 body="；".join(risk.veto_reasons) + "。系统已锁定全部预案股「出手」按钮，仅允许持仓止损/平仓。",
                 source_footer=f"行情源：{source_label} · {now_str}",
-                target_url="/",
+                target_url="/market",
                 signal_type="P0_TRIGGERED",
             )
 
@@ -176,7 +179,7 @@ class RuleEngine:
                     title="【P0 持续警示】大盘防守否决仍在生效",
                     body="；".join(risk.veto_reasons) + "。请保持防守纪律，切勿逆势开仓。",
                     source_footer=f"行情源：{source_label} · {now_str}",
-                    target_url="/",
+                    target_url="/market",
                     signal_type="P0_REMINDER",
                 )
             return None
@@ -226,7 +229,7 @@ class RuleEngine:
         )
 
         reverse_veto = self.check_individual_reverse_veto(tick)
-        now_str = datetime.now().strftime("%H:%M:%S")
+        now_str = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%H:%M:%S")
 
         # 检查是否满足 P2 出手条件
         p2_matched = False
@@ -284,7 +287,8 @@ class RuleEngine:
                 status = "P2_TRIGGER"
                 cache_key = f"{tick.stock_code}:P2"
                 if (not use_debounce) or (cache_key not in self._p2_cache):
-                    self._p2_cache[cache_key] = True
+                    if use_debounce:
+                        self._p2_cache[cache_key] = True
                     br_text = f"{broken_rate:.1f}%" if broken_rate is not None else "—"
                     signal = RuleSignal(
                         level="P2",
@@ -303,7 +307,8 @@ class RuleEngine:
             status = "P3_PREPARE"
             cache_key = f"{tick.stock_code}:P3"
             if (not use_debounce) or (cache_key not in self._p3_cache):
-                self._p3_cache[cache_key] = True
+                if use_debounce:
+                    self._p3_cache[cache_key] = True
                 signal = RuleSignal(
                     level="P3",
                     stock_code=tick.stock_code,
@@ -312,7 +317,8 @@ class RuleEngine:
                     body=(
                         f"现价 {price:.2f}（+{tick.pct_change:.2f}%，距涨停 {dist_to_lu_pct:.2f}%）｜"
                         f"卖一至卖五 {tick.ask1_to_5_total_wan:,.0f}万｜均线乖离 {vwap_bias_pct:+.2f}%｜"
-                        f"换手 {tick.turnover_pct:.1f}%｜板块涨停 {tick.sector_limit_up_count} 家"
+                        f"换手 {tick.turnover_pct:.1f}%"
+                        + (f"｜板块涨停 {tick.sector_limit_up_count} 家" if tick.sector_limit_up_count is not None else "")
                     ),
                     source_footer=f"行情源：{source_label} · {now_str}｜题材归因：{tick.sector}",
                     target_url=f"/watchlist?code={tick.stock_code}",

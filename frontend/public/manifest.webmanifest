@@ -1,11 +1,11 @@
 {
-  "name": "短线台 · A股短线打板监控系统",
-  "short_name": "短线台",
-  "description": "高纪律性、可量化校验的 A 股主板（10cm）打板辅助监控与交易执行系统",
+  "name": "准板 · 长短期策略工作台",
+  "short_name": "准板",
+  "description": "长期 ETF 研究、短线风控与重要消息",
   "start_url": "/",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#F7F7F5",
+  "background_color": "#f4f6f9",
   "theme_color": "#DC2626",
   "icons": [
     {

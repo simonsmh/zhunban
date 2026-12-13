@@ -1,359 +1,319 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
-import {
-  Bell,
-  BellRing,
-  CheckCircle2,
-  Plus,
-  Send,
-  Share,
-  Smartphone,
-  Trash2,
-  Webhook,
-} from "lucide-react";
+import Link from "next/link";
+import { useEffect, useState, type FormEvent } from "react";
+import { Bell, Check, ChevronRight, Send, Smartphone, Trash2 } from "lucide-react";
+import { useMarket, useSession } from "@/components/MarketProvider";
+import { Heading, Message, Refresh, Segments } from "@/components/Investing";
 import { api } from "@/lib/api";
+import { readAlerts, useResource, refresh, useView } from "@/lib/resource";
 import { detectIosNonStandalone, subscribeBrowserWebPush } from "@/lib/push";
 import { fmtAlertTime } from "@/lib/format";
 import type { AlertHistoryItem, PushSubItem } from "@/lib/types";
+import type { News, Session } from "@/lib/investing";
 
-const LEVEL_LABELS: Array<{ key: string; label: string }> = [
-  { key: "P0", label: "P0 熔断级" },
-  { key: "P1", label: "P1 离场/风控" },
-  { key: "P2", label: "P2 出手确认" },
-  { key: "P3", label: "P3 准备预警" },
-  { key: "NEWS", label: "公告排雷" },
-];
+const choices = [
+  ["NEWS", "消息与公告"], ["FEED", "快讯采集状态"], ["ETF", "ETF 异动"], ["P0", "P0 市场熔断"], ["P1", "P1 持仓离场"],
+  ["P2", "P2 触发确认"], ["P3", "P3 准备预警"], ["RESEARCH", "年化跟踪"], ["FUND_RISK", "研究基金公告"],
+] as const;
+const channels: Record<string,string> = {
+  WECOM:"企业微信", DINGTALK:"钉钉", FEISHU:"飞书", BARK:"Bark", CUSTOM_WEBHOOK:"自定义 Webhook",
+};
+const delivery: Record<string,string> = {
+  INBOX:"站内已记录", PENDING:"等待投递", DELIVERED:"外部已送达", PARTIAL:"部分送达", EXPIRED:"已过期",
+  FAILED:"投递失败", SUPPRESSED:"已拦截",
+};
+const subscriptions = "/api/push/subscriptions";
+const history = "/api/alerts/history";
+type Scope = PushSubItem["strategy"];
+const scopeLabel = {long:"长期投资",short:"短线交易",both:"全部策略",shared:"公共消息"};
+const defaults = Object.fromEntries(choices.map(([key]) => [key,key !== "RESEARCH" && key !== "FUND_RISK" && key !== "FEED"]));
+const failure = (err: unknown) => err instanceof Error && err.message ? err.message : "请求未完成，请检查连接";
+const sync = () => Promise.all([refresh(subscriptions, true), refresh(history, true)]);
 
-export default function AlertsPage() {
-  const [subs, setSubs] = useState<PushSubItem[]>([]);
-  const [history, setHistory] = useState<AlertHistoryItem[]>([]);
-  const [isIosBrowser, setIsIosBrowser] = useState(false);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+function keywords(input: string) {
+  return [...new Set(input.split(/[,，、;；\n]+/).map(word => word.trim()).filter(Boolean))];
+}
 
-  const [webhookForm, setWebhookForm] = useState({
-    channel_type: "WECOM",
-    device_label: "企业微信打板群",
-    endpoint: "",
+function KeywordMatches({ terms, important }: { terms: string[]; important: boolean }) {
+  // Match the same public title and excerpt that would be sent. Keep all typing local.
+  const { data, error } = useResource<News>("/api/news");
+  if (error || !data) return <p className="footnote">{error || "正在读取最近的快讯…"}</p>;
+  const query = terms.map(word => word.normalize("NFKC").toLowerCase());
+  const available = data.items.filter(x => x.priority === 2);
+  const matched = available.filter(x => {
+    if (important && !x.important) return false;
+    const text = (Array.from(x.title).slice(0,240).join("") + "\n" +
+      Array.from(x.summary || x.title).slice(0,460).join("")).normalize("NFKC").toLowerCase();
+    return query.some(word => text.includes(word));
   });
+  return <div className="keyword-match" aria-live="polite">
+    <p>最近 {available.length} 条快讯中，{matched.length} 条符合筛选</p>
+    {matched.slice(0,2).map(x => <p key={x.id}>{x.title}</p>)}
+  </div>;
+}
 
-  const loadAll = useCallback(async () => {
-    const [sRes, hRes] = await Promise.all([api.getPushSubscriptions(), api.getAlertHistory()]);
-    setSubs(sRes.items);
-    setHistory(hRes.items);
-  }, []);
+function Preferences({ sub, session }: { sub?: PushSubItem; session: Session }) {
+  const scopes: Scope[] = session.strategies.length === 2 ? ["both","long","short"] : session.strategies;
+  const [scope, select] = useState<Scope>(sub && scopes.includes(sub.strategy) ? sub.strategy : scopes[0]);
+  const [levels, choose] = useState(sub?.sub_levels || defaults);
+  const [active, enable] = useState(sub?.is_active ?? true);
+  const [important, limit] = useState(sub?.important_only ?? true);
+  const [input, setInput] = useState(sub?.news_keywords?.join("，") || "");
+  const terms = keywords(input);
+  const invalid = terms.length > 12 || terms.some(word => Array.from(word).length > 32);
+  const [dnd, mute] = useState(sub?.dnd_enabled ?? false);
+  const [busy, pending] = useState(false);
+  const [removing, remove] = useState(false);
+  const [error, fail] = useState("");
+  const [status, note] = useState("");
+  const inbox = !sub || sub.channel_type === "INBOX";
+  const applicable = choices.filter(([code]) => code === "NEWS" || code === "FEED" || (code === "ETF" || code === "RESEARCH" || code === "FUND_RISK" ? scope !== "short" : scope !== "long"));
+  async function save(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const fields = new FormData(e.currentTarget);
+    const prefs = {strategy: scope, news_keywords: terms, sub_levels: levels, is_active: active, important_only: important, dnd_enabled:dnd,
+      dnd_start: String(fields.get("start") || "15:05"), dnd_end: String(fields.get("end") || "09:15")};
+    fail("");
+    note("");
+    if (invalid) { fail("最多可设 12 个关键词，每个词不超过 32 字"); return; }
+    if (dnd && prefs.dnd_start === prefs.dnd_end) { fail("免打扰的起止时间不能相同"); return; }
+    pending(true);
+    try {
+      if (sub) await api.updatePushSubscription(sub.id, prefs);
+      else await api.createPushSubscription({channel_type:"INBOX", endpoint:"", device_label:"站内收件箱", ...prefs});
+      note("偏好已保存");
+      await refresh(subscriptions, true);
+    } catch (err) { fail(failure(err)); }
+    finally { pending(false); }
+  }
+  async function unlink() {
+    if (!sub) return;
+    pending(true);
+    try { await api.deletePushSubscription(sub.id); await sync(); }
+    catch (err) { fail(failure(err)); }
+    finally { pending(false); }
+  }
+  return <form onSubmit={save} className="panel preferences" onChange={() => note("")}>
+    <div className="row-between wrap">
+      <h2>{inbox ? "站内提醒" : sub.device_label}</h2>
+      {sub && <label className="check"><input type="checkbox" checked={active} onChange={e => enable(e.target.checked)} />启用</label>}
+    </div>
+    {session.browser_workspace ? <p className="footnote">提醒和自选仅关联此浏览器。清除 Cookie 或换设备后会从空白记录开始。</p> :
+      !sub && <p className="footnote">默认接收策略信号与重要消息。保存后可随时更改或暂停。</p>}
+    {!inbox && <p className="footnote">{channels[sub.channel_type] || "浏览器通知"} · {sub.endpoint}</p>}
+    <label className="tools">策略范围
+      <select value={scope} onChange={e => select(e.target.value as Scope)}>{scopes.map(s => <option value={s} key={s}>{scopeLabel[s]}</option>)}</select>
+    </label>
+    <div className="choice-grid">
+      {applicable.map(([code, label]) => <label className="check" key={code}>
+        <input type="checkbox" checked={!!levels[code]} onChange={e => choose({...levels,[code]:e.target.checked})} />{label}
+      </label>)}
+    </div>
+    {scope !== "short" && levels.RESEARCH && <p className="footnote">
+      推送盘前模拟目标、双源开盘核验和当天收盘简报。跨市场模拟因缺少开盘证据而跳过调仓时也会提醒。免打扰期间不发送。
+      <Link className="fund-link" href="/research#forward"> 查看登记后跟踪</Link>
+    </p>}
+    {scope !== "short" && levels.FUND_RISK && <p className="footnote">
+      关注六只年化研究标的及四只标普500 ETF的停复牌、折溢价、清算与份额变动公告。开盘前也会提示上一交易日的公告。
+      按公告日汇总，生效日期以原文为准。<Link className="fund-link" href="/etf?code=513500.SH#disclosure">查看基金公告</Link>
+    </p>}
+    {levels.FEED && <p className="footnote">
+      快讯源连续采集失败或长时间未检查时提醒，恢复后再提示一次。默认间隔为 5 分钟，没有新稿不会触发。遵守免打扰设置。
+      <Link className="fund-link" href="/news"> 查看采集状态</Link>
+    </p>}
+    {levels.NEWS && <div className="keyword-options">
+      <label className="check"><input type="checkbox" checked={important} onChange={e => limit(e.target.checked)} />只接收重要消息和风险公告</label>
+      <label>快讯关键词
+        <input type="text" aria-label="快讯关键词" autoComplete="off" maxLength={780} value={input}
+          onChange={e => setInput(e.target.value)} placeholder="选填，多个词用逗号分隔" aria-invalid={invalid} />
+      </label>
+      <p className="footnote">填写后，快讯标题或推送摘要还需命中任一词。公告和策略信号不受关键词限制。最多 12 个词，每词限 32 字。</p>
+      {invalid ? <p className="warning">关键词过多或过长，请缩短后再保存。</p> :
+        terms.length > 0 && <KeywordMatches terms={terms} important={important} />}
+    </div>}
+    <hr />
+    <label className="check"><input type="checkbox" checked={dnd} onChange={e => mute(e.target.checked)} />免打扰（北京时间）</label>
+    <div className="tools" hidden={!dnd}>
+      <input type="time" name="start" aria-label="开始免打扰" required defaultValue={sub?.dnd_start || "15:05"}/>至
+      <input type="time" name="end" aria-label="结束免打扰" required defaultValue={sub?.dnd_end || "09:15"}/>
+    </div>
+    <p className="footnote">公共快讯适用于全部策略。个股公告仅匹配短线预案或持仓。P0 熔断提醒不受免打扰时段限制。</p>
+    <div className="tools">
+      <button className="button primary" type="submit" disabled={busy}><Check />{busy ? "处理中…" : "保存提醒设置"}</button>
+      {status && <span role="status" className="muted">{status}</span>}
+      {!inbox && !removing && <button type="button" className="text-btn" onClick={() => remove(true)}><Trash2 />解除绑定</button>}
+      {removing && <>
+        <button type="button" className="text-btn" onClick={unlink} disabled={busy}>确认解除</button>
+        <button type="button" className="text-btn" onClick={() => remove(false)}>取消</button>
+      </>}
+    </div>
+    {error && <div role="alert" className="warning">{error}</div>}
+  </form>;
+}
+
+function Destinations({ enabled }: {enabled: boolean}) {
+  const [busy, pending] = useState(false);
+  const [status, note] = useState("");
+  async function create(event?: FormEvent<HTMLFormElement>) {
+    event?.preventDefault();
+    const form = event?.currentTarget;
+    pending(true);
+    note("");
+    try {
+      if (form) {
+        const fields = new FormData(form);
+        await api.createPushSubscription({channel_type:String(fields.get("kind")), endpoint:String(fields.get("url")).trim(),
+          device_label:String(fields.get("label")).trim() || String(fields.get("kind"))});
+        form.reset();
+      } else {
+        if (detectIosNonStandalone()) throw new Error("请先将页面添加到 iOS 主屏幕，再打开订阅。");
+        await subscribeBrowserWebPush();
+      }
+      await refresh(subscriptions,true);
+      note("已绑定，请核对该通道的订阅设置。");
+    } catch(err) { note(failure(err)); }
+    finally { pending(false); }
+  }
+  return <section className="panel list-panel">
+    <div className="row-between wrap"><h2>外部推送</h2><span className="tag neutral">{enabled ? "已开放" : "未启用"}</span></div>
+    {enabled ? <>
+      <button className="button" disabled={busy} onClick={() => create()}><Smartphone />订阅浏览器通知</button>
+      <form className="destination" onSubmit={create}>
+        <select name="kind" aria-label="通道类型">{Object.entries(channels).map(([k,v]) => <option value={k} key={k}>{v}</option>)}</select>
+        <input name="label" placeholder="通道备注" aria-label="通道备注" maxLength={48} />
+        <input name="url" required type="password" autoComplete="off" aria-label="推送地址" placeholder="受信任的 HTTPS 地址" maxLength={1024}/>
+        <button className="button" disabled={busy}>绑定通道</button>
+      </form>
+      {status && <p role="status">{status}</p>}
+    </> : <p className="muted">当前仅使用站内提醒。浏览器通知和企业微信、钉钉、飞书等渠道需在服务端单独开启。</p>}
+  </section>;
+}
+
+type InboxPage = {items: AlertHistoryItem[]; before: number | null};
+const modes = [["all","全部"], ["unread","未读"]] as const;
+
+type ReceiptScope = AlertHistoryItem["strategy"] | "all";
+const pageSize = 8;
+
+function Receipts({ first, count, ready, session }: {
+  first?: InboxPage; count?: number; ready: boolean; session?: Session;
+}) {
+  const [busy, pending] = useState(false);
+  const [status, note] = useState("");
+  const [mode, filter] = useView<"all"|"unread">("inbox-mode", "all");
+  const [scope, choose] = useView<ReceiptScope>("inbox-scope", "all");
+  const [cursors, page] = useState<number[]>([]);
+  const before = cursors.at(-1);
+  // Use the first 50 rows immediately. If older matching records may be missing, query by
+  // scope and ID cursor so a stream of new arrivals never changes the next page boundary.
+  const matches = first?.items.filter(r => (!before || r.id < before) &&
+    (scope === "all" || r.strategy === scope) && (mode === "all" || r.unread));
+  const local = !first || !first.before || (matches?.length ?? 0) > pageSize ||
+    (mode === "unread" && count !== undefined && first.items.filter(r => r.unread).length === count);
+  const params = new URLSearchParams();
+  if (scope !== "all") params.set("strategy", scope);
+  if (before) params.set("before", String(before));
+  if (mode === "unread") params.set("unread", "true");
+  const other = useResource<InboxPage>(local ? "" : history + "?" + params, 30000);
+  const rows = local ? matches : other.data?.items;
+  const items = rows?.slice(0, pageSize);
+  const next = rows && rows.length > pageSize ? rows[pageSize - 1].id : null;
+  const ids = items?.filter(r => r.unread).map(r => r.id) || [];
+  const loaded = !!first && ready;
 
   useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      const ios = detectIosNonStandalone();
-      const [sRes, hRes] = await Promise.all([api.getPushSubscriptions(), api.getAlertHistory()]);
-      if (!cancelled) {
-        setIsIosBrowser(ios);
-        setSubs(sRes.items);
-        setHistory(hRes.items);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    if (!loaded || location.hash !== "#receipts") return;
+    const id = requestAnimationFrame(() => document.getElementById("receipts")?.scrollIntoView({block: "start"}));
+    return () => cancelAnimationFrame(id);
+  }, [loaded]);
 
-  const handleEnableWebPush = async () => {
-    setBusy(true);
-    setErrorMsg(null);
-    setStatusMsg(null);
+  function move(to: number[]) {
+    page(to);
+    note("");
+    document.getElementById("receipts")?.scrollIntoView({block: "start"});
+  }
+  async function check() {
+    pending(true);
+    note("");
     try {
-      await subscribeBrowserWebPush("当前浏览器 Web Push (VAPID)");
-      setStatusMsg("Web Push（VAPID）订阅成功！离线状态亦可接收 P0–P3 实时推送。");
-      await loadAll();
-    } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : "订阅失败");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleAddWebhook = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!webhookForm.endpoint.trim()) return;
-    setBusy(true);
-    setErrorMsg(null);
-    try {
-      await api.createPushSubscription({
-        channel_type: webhookForm.channel_type,
-        endpoint: webhookForm.endpoint.trim(),
-        device_label: webhookForm.device_label.trim() || webhookForm.channel_type,
-      });
-      setWebhookForm({ ...webhookForm, endpoint: "" });
-      setStatusMsg("Webhook 订阅通道已保存！");
-      await loadAll();
-    } catch {
-      setErrorMsg("保存 Webhook 失败，请检查 URL 是否有效");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleToggleLevel = async (sub: PushSubItem, levelKey: string) => {
-    const nextLevels = { ...sub.sub_levels, [levelKey]: !sub.sub_levels[levelKey] };
-    await api.updatePushSubscription(sub.id, { sub_levels: nextLevels });
-    await loadAll();
-  };
-
-  const handleDeleteSub = async (id: number) => {
-    await api.deletePushSubscription(id);
-    await loadAll();
-  };
-
-  const handleSendTest = async () => {
-    setBusy(true);
-    setErrorMsg(null);
-    setStatusMsg(null);
-    try {
-      const res = await api.sendTestPush();
-      setStatusMsg(
-        `测试通知已下发（状态：${res.status}）· 触达通道：${res.channels.join("、")}`
-      );
-      await loadAll();
-    } catch {
-      setErrorMsg("发送测试通知失败");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-extrabold tracking-tight text-slate-900">终端订阅与实时推送体系</h1>
-          <p className="text-xs text-slate-500 mt-1">
-            零成本原生 Web Push API（VAPID）+ 企微 / 钉钉 / 飞书 / Bark 多端 Webhook · P0 否决生效自动静默屏蔽 P2
-          </p>
-        </div>
-        <button
-          id="btn-send-test-push"
-          type="button"
-          disabled={busy}
-          onClick={handleSendTest}
-          className="btn-tactile inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700 cursor-pointer disabled:opacity-50 shadow-xs"
-        >
-          <Send className="w-3.5 h-3.5" /> 一键发送测试通知
-        </button>
-      </div>
-
-      {isIosBrowser && (
-        <div className="rounded-2xl bg-amber-50 border border-amber-200 p-4 text-xs text-amber-900 space-y-1.5">
-          <div className="flex items-center gap-2 font-bold text-sm">
-            <Smartphone className="w-4 h-4 text-amber-700" />
-            iOS Safari 离线推送前置步骤：请先添加到主屏幕
-          </div>
-          <p className="leading-relaxed">
-            iOS 16.4+ 要求 PWA 从主屏幕独立启动后方可使用 Web Push。请点击 Safari 底部分享图标{" "}
-            <Share className="inline w-3.5 h-3.5 mx-0.5" /> → 选择「添加到主屏幕」→
-            从桌面「短线台」图标重新打开，再点击下方「开启本机 Web Push」。
-          </p>
-        </div>
-      )}
-
-      {statusMsg && (
-        <div className="flex items-center gap-2 rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-2.5 text-xs font-semibold text-emerald-800 animate-enter">
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span>{statusMsg}</span>
-        </div>
-      )}
-      {errorMsg && (
-        <div className="rounded-xl bg-red-50 border border-red-200 px-4 py-2.5 text-xs font-semibold text-red-700 animate-enter">
-          {errorMsg}
-        </div>
-      )}
-
-      <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="card-surface p-5 flex flex-col justify-between space-y-4">
-          <div className="space-y-2">
-            <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-              <BellRing className="w-4 h-4 text-red-600" /> 浏览器原生 Web Push（VAPID 零成本直推）
-            </div>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              由 Northflank 后端使用 VAPID 私钥加密直推至 Apple / Google / Mozilla
-              推送网关，无需安装原生 App。支持锁屏弹窗、P0/P2 强提醒常驻及点击通知直达标的或公告原文。
-            </p>
-          </div>
-          <button
-            id="btn-subscribe-webpush"
-            type="button"
-            disabled={busy}
-            onClick={handleEnableWebPush}
-            className="btn-tactile w-full py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 cursor-pointer disabled:opacity-50"
-          >
-            开启 / 同步本机 Web Push 离线推送
-          </button>
-        </div>
-
-        <form onSubmit={handleAddWebhook} className="card-surface p-5 space-y-3">
-          <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-            <Webhook className="w-4 h-4 text-red-600" /> 开放 Webhook 订阅（企微 / 钉钉 / 飞书 / Bark）
-          </div>
-          <div className="grid grid-cols-2 gap-2.5">
-            <select
-              value={webhookForm.channel_type}
-              onChange={(e) => setWebhookForm({ ...webhookForm, channel_type: e.target.value })}
-              className="rounded-xl border border-slate-300 px-3 py-1.5 text-xs bg-white font-medium"
-            >
-              <option value="WECOM">企业微信机器人</option>
-              <option value="DINGTALK">钉钉机器人</option>
-              <option value="FEISHU">飞书机器人</option>
-              <option value="BARK">Bark（iOS 强提醒）</option>
-              <option value="CUSTOM_WEBHOOK">自定义 Webhook</option>
-            </select>
-            <input
-              placeholder="通道备注名"
-              value={webhookForm.device_label}
-              onChange={(e) => setWebhookForm({ ...webhookForm, device_label: e.target.value })}
-              className="rounded-xl border border-slate-300 px-3 py-1.5 text-xs"
-            />
-          </div>
-          <div className="flex flex-col sm:flex-row gap-2">
-            <input
-              required
-              type="url"
-              placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..."
-              value={webhookForm.endpoint}
-              onChange={(e) => setWebhookForm({ ...webhookForm, endpoint: e.target.value })}
-              className="flex-1 rounded-xl border border-slate-300 px-3 py-2 text-xs font-num"
-            />
-            <button
-              type="submit"
-              disabled={busy}
-              className="btn-tactile inline-flex items-center justify-center gap-1 px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700 cursor-pointer shrink-0"
-            >
-              <Plus className="w-3.5 h-3.5" /> 绑定
-            </button>
-          </div>
-        </form>
-      </section>
-
-      <section className="card-surface p-4 sm:p-5 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-bold text-slate-900">已绑定终端与分级订阅开关</h2>
-          <span className="text-[11px] text-slate-400">
-            实盘告警时段为交易日 09:15–15:05（北京时间）。P0 可跳过免打扰，测试通知可随时手动发送。
-          </span>
-        </div>
-
-        {subs.length === 0 ? (
-          <div className="py-6 text-center text-xs text-slate-400">
-            暂未绑定离线推送终端（前台 WebSocket 实时通道已自动生效）
-          </div>
-        ) : (
-          <div className="space-y-2.5">
-            {subs.map((sub) => (
-              <div
-                key={sub.id}
-                className="metric-well p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white text-[10px] font-bold">
-                      {sub.channel_type}
-                    </span>
-                    <span className="text-xs font-bold text-slate-900">{sub.device_label}</span>
-                  </div>
-                  <div className="mt-1 font-num text-[11px] text-slate-400 break-all sm:truncate sm:max-w-md">
-                    {sub.endpoint}
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {LEVEL_LABELS.map((lv) => {
-                    const active = sub.sub_levels[lv.key] !== false;
-                    return (
-                      <button
-                        key={lv.key}
-                        type="button"
-                        onClick={() => handleToggleLevel(sub, lv.key)}
-                        className={`btn-tactile px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
-                          active
-                            ? "bg-red-50 text-red-700 border-red-200/80"
-                            : "bg-white text-slate-400 border-slate-200"
-                        }`}
-                      >
-                        {lv.label}
-                      </button>
-                    );
-                  })}
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteSub(sub.id)}
-                    className="p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
-                    title="移除该通道"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
-      <section className="card-surface overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
-          <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-            <Bell className="w-4 h-4 text-red-600" /> 告警推送回执与历史审计
-          </h2>
-          <span className="text-[11px] text-slate-400">北京时间</span>
-        </div>
-
-        {history.length === 0 ? (
-          <div className="py-8 text-center text-xs text-slate-400">
-            暂无告警推送记录。点击「一键发送测试通知」验证推送通道。
-          </div>
-        ) : (
-          <div className="divide-y divide-slate-100">
-            {history.map((h) => (
-              <div key={h.id} className="p-4 sm:px-5 space-y-1.5 hover:bg-slate-50/50 transition-colors">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                        h.level === "P0"
-                          ? "bg-red-600 text-white"
-                          : h.level === "P1"
-                            ? "bg-amber-600 text-white"
-                            : "bg-slate-900 text-white"
-                      }`}
-                    >
-                      {h.level}
-                    </span>
-                    <span className="text-xs font-bold text-slate-900">{h.title}</span>
-                  </div>
-                  <div className="flex items-center gap-2 text-[11px]">
-                    <span
-                      className={`px-2 py-0.5 rounded-full font-semibold ${
-                        h.delivery_status === "DELIVERED"
-                          ? "bg-emerald-50 text-emerald-700"
-                          : "bg-red-50 text-red-700"
-                      }`}
-                    >
-                      {h.delivery_status === "DELIVERED" ? "已送达" : h.delivery_status}
-                    </span>
-                    <span className="font-num text-slate-400">{fmtAlertTime(h.created_at)}</span>
-                  </div>
-                </div>
-                <p className="text-xs text-slate-600 leading-relaxed">{h.body}</p>
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
-                  <span>{h.source_footer}</span>
-                  <span>通道：{h.channel_summary}</span>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
+      const result = await api.sendTestPush();
+      note(result.status === "DUPLICATE" ? "最新快讯已核验过，未重复投递" :
+        result.status === "INBOX" ? "已将最新快讯送入本人的站内收件箱" : "本次未送达");
+      await refresh(history,true);
+    } catch(err) { note(failure(err)); }
+    finally { pending(false); }
+  }
+  async function mark(selected: number[]) {
+    pending(true);
+    note("");
+    try { await readAlerts(selected); }
+    catch (err) { note(failure(err)); }
+    finally { pending(false); }
+  }
+  return <section id="receipts" className="panel list-panel receipts">
+    <div className="row-between wrap"><h2>提醒记录</h2>
+      <button type="button" className="button" onClick={check} disabled={busy}><Send />核验站内提醒</button></div>
+    <p className="footnote">核验只使用最新真实快讯，仅发给本人，不发往外部渠道。同一条快讯只核验一次。</p>
+    <div className="row-between wrap inbox-tools">
+      <Segments label="提醒筛选" items={modes} value={mode} set={m => { filter(m); page([]); note(""); }} />
+      <select aria-label="按策略筛选提醒" value={scope} onChange={e => {
+        choose(e.target.value as ReceiptScope); page([]); note("");
+      }}>
+        <option value="all">全部策略</option>
+        {session?.strategies.map(item => <option key={item} value={item}>{scopeLabel[item]}</option>)}
+        <option value="shared">{scopeLabel.shared}</option>
+      </select>
     </div>
-  );
+    <div className="row-between wrap inbox-tools">
+      {count !== undefined && <span className="muted">共 {count} 条未读</span>}
+      {ids.length > 0 && <button className="text-btn" disabled={busy} onClick={() => void mark(ids)}>本页标为已读</button>}
+    </div>
+    {(status || other.error) && <p role="status" className="muted">{status || other.error}</p>}
+    {items?.length ? <ol>{items.map(r => <li key={r.id} data-unread={r.unread}>
+      <div className="row-between wrap"><span className="story-meta"><span className="tag neutral">{scopeLabel[r.strategy]}</span>
+        {r.level === "RESEARCH" ? "年化跟踪" : r.level === "FUND_RISK" ? "研究基金公告" : r.level === "FEED" ? "快讯采集状态" : r.level} · {fmtAlertTime(r.created_at)}</span>
+        <span className="muted">{delivery[r.delivery_status] || r.delivery_status}</span>
+      </div>
+      <Link href={r.target_url || "/news"} onClick={() => { if (r.unread) void mark([r.id]); }}>{r.title}<ChevronRight /></Link>
+      {r.body && <p>{r.body}</p>}
+      <div className="row-between wrap"><p className="footnote">{r.source_footer} {r.error_detail}</p>
+        {r.unread && <button className="text-btn" disabled={busy} onClick={() => void mark([r.id])}>标为已读</button>}
+      </div>
+    </li>)}</ol> : <Message text={items ? mode === "unread" ? "本页没有未读提醒" : "暂无提醒记录" : "读取本人收件箱…"} />}
+    {(next || before) && <div className="tools wrap">
+      {before && <button className="button" onClick={() => move(cursors.slice(0,-1))}>上一页</button>}
+      <span className="muted">第 {cursors.length + 1} 页</span>
+      {next && <button className="button" onClick={() => move([...cursors,next])}>更早记录</button>}
+    </div>}
+  </section>;
+}
+
+export default function AlertsPage() {
+  const { data: session } = useSession();
+  const { wsConnected } = useMarket();
+  const subs = useResource<{items:PushSubItem[]}>(subscriptions,60000);
+  const inbox = useResource<InboxPage>(history,30000);
+  const unread = useResource<{count:number}>("/api/alerts/unread");
+  const local = subs.data?.items.find(s => s.channel_type === "INBOX");
+  const external = subs.data?.items.filter(s => s.channel_type !== "INBOX");
+  return <div className="stack alerts">
+    <Heading title="提醒订阅" subtitle={wsConnected ? "消息通道已连接" : "消息通道重连中"}>
+      <div className="tools">
+        <a className="text-btn" href="#receipts">提醒记录<ChevronRight /></a>
+        <Refresh run={() => Promise.all([sync(), unread.refresh()])} busy={subs.busy || inbox.busy} />
+      </div>
+    </Heading>
+    {(subs.error || inbox.error) && <p className="warning" role="alert">{subs.error || inbox.error}</p>}
+    <div className="split-panels alert-columns">
+      <div className="stack">
+        {session && subs.data ? <Preferences session={session} sub={local} /> :
+          <Message text={subs.error || "读取提醒设置…"} />}
+        {session && external?.map(s => <Preferences key={s.id} session={session} sub={s} />)}
+        {session?.strategies.includes("long") && <Link className="text-btn" href="/etf"><Bell />在 ETF 自选中设置异动阈值<ChevronRight /></Link>}
+        {session && !session.browser_workspace && <Destinations enabled={session.external_push} />}
+      </div>
+      <Receipts session={session} first={inbox.data} count={unread.data?.count} ready={!!subs.data} />
+    </div>
+  </div>;
 }

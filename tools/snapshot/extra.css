@@ -1,0 +1,18 @@
+.frozen {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: #465976;
+  background: #edf1f7;
+  border-radius: 6px;
+  padding: 4px 9px;
+}
+.rail footer p { font-variant-numeric: tabular-nums; font-size: 13px; color: var(--muted); padding-left: 4px; }
+.list-panel > p:not([class]) { line-height: 1.8; }
+.page-heading .tools { max-width: 100%; }
+@media (max-width: 680px) {
+  .frozen { font-size: 12px; padding: 3px 6px; }
+}

@@ -36,16 +36,13 @@ const nextConfig: NextConfig = {
     ];
   },
   async rewrites() {
-    // Local dev convenience: proxy /api/* to FastAPI when NEXT_PUBLIC_API_BASE_URL is not explicitly set
-    if (!process.env.NEXT_PUBLIC_API_BASE_URL) {
-      return [
-        {
-          source: "/api/:path*",
-          destination: "http://127.0.0.1:8000/api/:path*",
-        },
-      ];
-    }
-    return [];
+    // Keep the HttpOnly workspace cookie first-party on Vercel, even with a separate FastAPI host.
+    const target = (process.env.API_PROXY_TARGET || process.env.NEXT_PUBLIC_API_BASE_URL ||
+      "http://127.0.0.1:8000").replace(/\/+$/, "");
+    return [
+      { source: "/api/:path*", destination: `${target}/api/:path*` },
+      { source: "/ws", destination: `${target}/ws` },
+    ];
   },
 };
 

@@ -1,0 +1,375 @@
+"use client";
+
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import Link from "@/components/WorkspaceLink";
+import Attribution from "@/components/Attribution";
+import AllocationStudy from "@/components/AllocationStudy";
+import PairedStudy from "@/components/PairedObservation";
+import ReplicationStudy from "@/components/Replication";
+import DiversificationStudy from "@/components/Diversification";
+import EntryMonths from "@/components/EntryMonths";
+import { Bell, CalendarCheck2, ChevronDown, Download, Info } from "lucide-react";
+import { Heading, Message, Refresh, Segments, SeriesChart } from "@/components/Investing";
+import { API_BASE } from "@/lib/api";
+import { researchURL } from "@/lib/research";
+import { direction, localTime, number, percent, type Period, type Point, type Report, type Research, type Result, type Rule } from "@/lib/investing";
+import { useResource, useView } from "@/lib/resource";
+
+const periods = [["validation", "2023 至今"], ["development", "2017–2022"], ["early", "2014–2016"],
+  ["since2017", "2017 至今"], ["full", "全区间"]] as const;
+const strategies: Rule[] = ["balanced", "trend", "momentum", "defensive", "hive", "benchmark"];
+const explanations: Record<Rule, string> = {
+  balanced: "沪深300 ETF 占 40%，黄金 ETF 和国债 ETF 各占 30%，每月恢复目标比例。",
+  trend: "六只基金各分配 1/6 仓位。月末总回报指数高于过去 200 日均线时持有，否则对应份额留作现金。",
+  momentum: "月末取过去 126 个交易日总回报最高的两只基金，各占 50%。回报不为正时保留该份现金。",
+  defensive: "在股债金均衡基础上，沪深300 或黄金低于各自 200 日均线时，将该项配置的一半转入国债。此规则在查看后段数据后加入，仅供探索。",
+  hive: "沪深300 或黄金低于 60 日均线，且 10 日累计下跌、考夫曼效率比 ≥ 0.3 时，该项仓位减半并转入国债。沿用 Hive 的趋势指标，按日线计算、月末判断。此项为事后探索。",
+  benchmark: "以全部可用资金买入沪深300 ETF（510300），每月用已到账现金按整手追加，全程不卖出。",
+};
+const displays = [["nav", "净值"], ["drawdown", "回撤"]] as const;
+
+function drawdown(values: Point[]): Point[] {
+  let peak = 0;
+  return values.map(([day, nav]) => {
+    peak = Math.max(peak, nav);
+    return [day, 100 * (nav / peak - 1)];
+  });
+}
+
+function metric(value: number, suffix = "%") {
+  return <span className={direction(value)}>{suffix === "%" ? percent(value) : (value > 0 ? "+" : "") + number(value) + suffix}</span>;
+}
+
+function Chart({ run, benchmark }: { run: Result; benchmark: Result }) {
+  const [display, set] = useView<"nav" | "drawdown">("research-chart", "nav");
+  const dd = display === "drawdown";
+  const line = useMemo(() => dd ? drawdown(run.curve) : run.curve, [dd, run]);
+  const comparison = useMemo(() => run === benchmark ? undefined :
+    dd ? drawdown(benchmark.curve) : benchmark.curve, [benchmark, run, dd]);
+  return <section className="panel chart-panel">
+    <div className="row-between wrap">
+      <h2>{run.label}</h2>
+      <Segments value={display} set={set} items={displays} label="回测曲线" />
+    </div>
+    <div className="legend"><span>{run.label}</span>{comparison && <span>{benchmark.label} · 基准</span>}</div>
+    <SeriesChart key={run.id + run.start + display} points={line} comparison={comparison} axis digits={dd ? 1 : 3}
+      unit={dd ? "%" : ""} label={run.label + (dd ? "每日回撤" : "每日净值") + "，方向键查看交易日"} />
+    <p className="chart-caption">{explanations[run.id]}</p>
+  </section>;
+}
+
+function Ledger({ run, report, period }: { run: Result; report: Report; period: Period }) {
+  const latest = run.executions.slice(-3).reverse();
+  return <section id="ledger" className="panel list-panel">
+    <div className="row-between wrap"><h2>最近调仓</h2>
+      <a download className="button" href={API_BASE + "/api/research/ledger?period=" + period + "&rule=" + run.id}>
+        <Download />全部 {run.trades} 笔 CSV</a></div>
+    <div className="table-scroll"><table className="clean-table numeric">
+      <thead><tr><th>成交日 / 信号日</th><th>基金</th><th>方向</th><th>份额</th><th>开盘价</th><th>含滑点成交价</th><th>佣金</th></tr></thead>
+      <tbody>{latest.flatMap(r => r.trades.map(trade => <tr key={r.date + trade.symbol}>
+        <td>{r.date}<small>{r.signal}</small></td>
+        <td><Link className="fund-link" prefetch={false} href={"/etf?code=" + trade.symbol}>{report.universe[trade.symbol]}</Link><small>{trade.symbol}</small></td>
+        <td>{trade.units > 0 ? "买入" : "卖出"}</td><td>{number(Math.abs(trade.units), 0)}</td>
+        <td>{number(trade.open,3)}</td><td>{number(trade.fill,6)}</td><td>{number(trade.commission)}</td>
+      </tr>))}</tbody>
+    </table></div>
+    <p className="footnote">本区间佣金共 ¥{number(run.commission)}，滑点成本 ¥{number(run.slippage)}，分红 ¥{number(run.dividends)}。
+      期末资产 ¥{number(run.ending_value)}，其中现金 ¥{number(run.cash)}。以上为历史回放。</p>
+  </section>;
+}
+
+function Targets({ report, selected, choose }: { report: Report; selected: Rule; choose: (id: Rule) => void }) {
+  const [chosenDate, selectDate] = useState("");
+  const plans = report.plans;
+  const date = plans?.find(p => p.session === chosenDate) || plans?.at(-1);
+  const download = useMemo(() => "data:application/json;charset=utf-8," +
+    encodeURIComponent(JSON.stringify(plans, null, 2)), [plans]);
+  if (!date || !plans || !report.forward) return null;
+  const evidence = report.openings?.find(r => r.target_hash === date.hash);
+  const weights = date.weights[selected];
+  const cash = Math.max(0, 1 - Object.values(weights).reduce((a,b) => a+b,0));
+  const pieces = Object.entries(report.universe).map(([symbol, name], i) =>
+    ({ symbol, name, weight: weights[symbol] || 0, color: ["#2453cd","#7548a7","#00857a","#c03f65","#b36e09","#54718e"][i] }));
+  if (cash > .000001) pieces.push({ symbol: "cash", name: "现金", weight: cash, color: "#94a3b8" });
+  const visible = pieces.filter(p => p.weight > 0);
+  return <section className="target-book" aria-label="开盘前登记的模型配置">
+    <div className="row-between wrap">
+      <h3>{date.session} 模拟目标<span className="tag neutral">
+        {date.session <= report.forward.through ? "收盘已核算" : "等待收盘核对"}</span></h3>
+      <div className="tools">
+        {plans.length > 1 && <select aria-label="查看过往登记" value={date.session} onChange={e => selectDate(e.target.value)}>
+          {plans.slice().reverse().map(p => <option key={p.session} value={p.session}>{p.session}</option>)}
+        </select>}
+        <select aria-label="跟踪策略" value={selected} onChange={e => choose(e.target.value as Rule)}>
+          {strategies.map(r => <option key={r} value={r}>{report.periods.full.runs[r].label}
+            {r === "defensive" || r === "hive" ? "（探索）" : ""}</option>)}
+        </select>
+      </div>
+    </div>
+    <div aria-hidden className="target-bar">{visible.map(p => <i key={p.symbol} style={{width: p.weight * 100 + "%",background:p.color}} />)}</div>
+    <ul className="target-legend" aria-live="polite">{visible.map(p => <li key={p.symbol}>
+      <i style={{background:p.color}} />
+      {p.symbol === "cash" ? p.name :
+        <Link className="fund-link" prefetch={false} href={"/etf?code=" + p.symbol}>{p.name}</Link>} <b>{number(100*p.weight,Number.isInteger(p.weight*100) ? 0 : 2)}%</b>
+    </li>)}</ul>
+    <div className="row-between wrap">
+      <p className="footnote">用 {date.signal} 收盘数据计算，{localTime(date.recorded_at,true)} 留档。只表示模型比例，实际模拟仓位还受开盘价、整手和费用影响。</p>
+      <Link className="text-btn" href="/etf?group=research">查看全部研究标的</Link>
+      <a className="text-btn" href={download} download={"model-targets-" + plans.at(-1)!.session + ".json"}>
+        <Download />登记记录 JSON</a>
+    </div>
+    {evidence ? <details className="opening-check" key={evidence.hash}>
+      <summary>{localTime(evidence.observed_at)} 核对开盘价 · {Object.keys(evidence.quotes).length} 只 ETF 双源一致</summary>
+      <div className="table-scroll"><table className="clean-table numeric">
+        <thead><tr><th>研究标的</th><th>同花顺扶摇</th><th>腾讯</th></tr></thead>
+        <tbody>{Object.entries(evidence.quotes).map(([symbol, q]) =>
+          <tr key={symbol}><td><Link className="fund-link" href={"/etf?code=" + symbol} prefetch={false}>{report.universe[symbol]}</Link>
+            <small>{symbol}</small></td>
+            <td>{number(q.fuyao,3)}<small>{localTime(q.fuyao_at)}</small></td>
+            <td>{number(q.tencent,3)}<small>{localTime(q.tencent_at)}</small></td>
+          </tr>)}</tbody>
+      </table></div>
+      <div className="row-between wrap">
+        <p className="footnote">价格下方显示行情快照时间。这里只核对开盘价，模拟调仓和净值以收盘后核算为准。</p>
+        <a className="text-btn" download={"opening-" + evidence.session + ".json"}
+          href={"data:application/json;charset=utf-8," + encodeURIComponent(JSON.stringify(evidence, null, 2))}>
+          <Download />开盘核验 JSON</a>
+      </div>
+    </details> : <p className="footnote">{date.session <= report.forward.through ?
+      "该日未留存盘中开盘价核验记录。" : "盘中将核对同花顺与腾讯的开盘价，六只 ETF 均一致后留档。"}</p>}
+  </section>;
+}
+
+function FollowUp({ report, selected, choose }: { report: Report; selected: Rule; choose: (id: Rule) => void }) {
+  const track = report.forward;
+  if (!track) return report.forward_warning ? <div className="warning" role="status">{report.forward_warning}</div> : null;
+  const current = track.runs[selected];
+  return <section id="forward" className="panel list-panel forward">
+    <div className="row-between wrap">
+      <h2><CalendarCheck2 />登记后跟踪</h2>
+      <span className="muted">{track.registered_at.slice(0,10)} 登记 · 已观察 {track.sessions} 个交易日</span>
+    </div>
+    {report.forward_warning && <div className="warning" role="status">{report.forward_warning}</div>}
+    <p>{!current ? "从 " + track.not_before + " 起，等待首个有效交易日收盘。" :
+      current.start + " 至 " + current.end + "，使用登记时的规则逐日核算。"}
+      每条策略和基准各从 {number(report.capital/10000,0)} 万元现金开始，按实际行情模拟交易。满一年后才显示年化。</p>
+    <Targets report={report} selected={selected} choose={choose} />
+    {current && <>
+      <div className="table-scroll"><table className="clean-table numeric">
+        <thead><tr><th>策略</th><th>累计收益</th><th>扣费年化</th><th>最大回撤</th><th>期末资产（元）</th><th>调仓流水</th></tr></thead>
+        <tbody>{strategies.map(rule => {
+          const r = track.runs[rule];
+          if (!r) return null;
+          return <tr key={rule} data-selected={rule === selected}>
+            <td>{r.label}</td><td>{metric(r.return_pct)}</td>
+            <td>{r.annual_pct == null ? "—" : metric(r.annual_pct)}</td><td>{metric(r.drawdown_pct)}</td>
+            <td>{number(r.ending_value)}</td><td><a className="text-btn" download
+              href={API_BASE + "/api/research/ledger?period=forward&rule=" + rule}>{r.trades} 笔 CSV<Download /></a></td>
+          </tr>;
+        })}</tbody>
+      </table></div>
+    </>}
+    <div className="tools"><Link className="text-btn" href="/alerts"><Bell />订阅年化跟踪提醒</Link>
+      {report.paired && <a className="text-btn" href="#paired">跨市场登记后观察<ChevronDown /></a>}</div>
+    <p className="footnote">独立于历史回测，按收盘数据回放。仅在开盘日 09:15 前记录首日和月初目标，错过后不补写目标时间。行情、分红折算、目标或规则有变时暂停追加。无实盘下单。</p>
+  </section>;
+}
+
+function Results({ report }: { report: Report }) {
+  const [period, setPeriod] = useView<Period>("research-period", "validation");
+  const [rule, setRule] = useView<Rule>("research-rule", "balanced");
+  const data = report.periods[period];
+  const runs = data.runs;
+  const run = runs[rule], base = runs.benchmark;
+  const years = Object.keys(run.yearly).reverse();
+  const latestYear = years[0];
+  const firstYear = years.at(-1);
+  const ongoing = period !== "development" && period !== "early";
+  const partialFirst = run.start.slice(5, 7) !== "01";
+  return <>
+    <div className="tools report-controls">
+      <Segments items={periods} value={period} set={setPeriod} label="研究区间" />
+      <select aria-label="研究策略" value={rule} onChange={e => setRule(e.target.value as Rule)}>
+        {strategies.map(s => <option key={s} value={s}>{runs[s].label}{s === "defensive" || s === "hive" ? "（探索）" : ""}</option>)}
+      </select>
+      <span className="muted">{run.start} 至 {run.end} · {run.sessions} 个交易日</span>
+    </div>
+    <section className="panel strip performance">
+      <div><span>扣费年化</span><b>{metric(run.annual_pct)}</b><small>基准 {percent(base.annual_pct)}</small></div>
+      <div><span>最大回撤</span><b>{metric(run.drawdown_pct)}</b><small>基准 {percent(base.drawdown_pct)}</small></div>
+      <div><span>累计收益</span><b>{metric(run.return_pct)}</b><small>初始 {number(report.capital/10000,0)} 万元</small></div>
+      <div><span>{latestYear} 年{ongoing && "至今"}</span><b>{metric(run.yearly[latestYear])}</b>
+        <small>基准 {percent(base.yearly[latestYear])}</small></div>
+    </section>
+    <div className="overview-grid research-grid">
+      <Chart run={run} benchmark={base} />
+      <section className="panel analysis-panel">
+        <h2>风险与成本</h2>
+        <dl className="stat-list">
+          <div><dt>年化波动率</dt><dd>{number(run.volatility_pct)}%</dd></div>
+          <div><dt>夏普比率（无风险利率为零）</dt><dd>{number(run.sharpe)}</dd></div>
+          <div><dt>单边费用升至 15 bp 后年化</dt><dd>{metric(run.stress_annual_pct)}</dd></div>
+          {rule !== "benchmark" && <>
+            <div><dt>滚动一年跑赢基准</dt><dd>{run.rolling_wins} / {run.rolling_count} 次</dd></div>
+            <div><dt>最差一年超额</dt><dd>{metric(run.rolling_worst_pct," 个百分点")}</dd></div>
+          </>}
+          {rule === "balanced" && <div><dt>黄金换成国债后年化</dt><dd>{metric(data.no_gold_annual_pct)}</dd></div>}
+        </dl>
+        <p className="footnote">按月末及区间末收盘回看一年，窗口彼此重叠。费用压力情景计入单边 5 bp 佣金和 10 bp 滑点。</p>
+      </section>
+    </div>
+    <section id="comparison" className="panel list-panel">
+      <div className="row-between wrap"><h2>同区间对照</h2><span className="muted">选择策略查看曲线与流水</span></div>
+      <div className="table-scroll"><table className="clean-table numeric">
+        <thead><tr><th>策略</th><th>年化</th><th>最大回撤</th><th>年化波动</th><th>夏普</th><th>成交笔数</th><th>期末资产（元）</th></tr></thead>
+        <tbody>{strategies.map(key => {
+          const r = runs[key];
+          return <tr key={key} data-selected={rule === key}>
+            <td><button aria-pressed={rule === key} className="table-link" onClick={() => setRule(key)}>{r.label}
+              {(key === "defensive" || key === "hive") && <span className="tag neutral">探索</span>}{key === "benchmark" && <span className="tag neutral">基准</span>}</button></td>
+            <td>{metric(r.annual_pct)}</td><td>{metric(r.drawdown_pct)}</td><td>{number(r.volatility_pct)}%</td>
+            <td>{number(r.sharpe)}</td><td>{r.trades}</td><td>{number(r.ending_value)}</td>
+          </tr>;
+        })}</tbody>
+      </table></div>
+    </section>
+    <section className="panel recovery">
+      <div><h2>最大回撤区间</h2>
+        <p>{run.drawdown_peak} 至 {run.drawdown_bottom}</p></div>
+      <div><h2>重返前高</h2><p>{run.recovered || "区间结束时仍未收复"}</p></div>
+      <div><h2>期末回撤</h2><p>{metric(run.current_drawdown_pct)}<small>距最近高点 {run.underwater_days} 天</small></p></div>
+    </section>
+    <Attribution run={run} report={report} />
+    <FollowUp report={report} selected={rule} choose={setRule} />
+    <PairedStudy report={report} />
+    <EntryMonths report={report} period={period} run={run} />
+    {report.diversification && <DiversificationStudy study={report.diversification} />}
+    {report.diversification?.replication && <ReplicationStudy study={report.diversification.replication} />}
+    {report.allocation && <AllocationStudy study={report.allocation} />}
+    <div id="years" className="split-panels">
+      <section className="panel list-panel">
+        <h2>逐年收益</h2>
+        <div className="table-scroll"><table className="clean-table numeric compact">
+          <thead><tr><th>年份</th><th>{run.label}</th><th>沪深300持有</th><th>差值（百分点）</th></tr></thead>
+          <tbody>{years.map(y => <tr key={y}><td>{y}{((y === latestYear && ongoing) || (y === firstYear && partialFirst)) && "*"}</td>
+            <td>{metric(run.yearly[y])}</td><td>{metric(base.yearly[y])}</td><td>{number(run.yearly[y]-base.yearly[y])}</td></tr>)}</tbody>
+        </table></div>
+        {(ongoing || partialFirst) && <p className="footnote">* 统计自 {run.start} 至 {run.end}，首尾不足整年时仅列当期收益。</p>}
+      </section>
+      <section className="panel list-panel">
+        <h2>动量参数敏感性</h2>
+        <div className="table-scroll"><table className="clean-table numeric compact">
+          <thead><tr><th>回看天数</th><th>单边成本</th><th>年化</th><th>最大回撤</th></tr></thead>
+          <tbody>{data.stress.map(s => <tr key={s.lookback + "/" + s.cost_bp}>
+            <td>{s.lookback} 日</td><td>{s.cost_bp} bp</td><td>{metric(s.annual_pct)}</td><td>{metric(s.drawdown_pct)}</td>
+          </tr>)}</tbody>
+        </table></div>
+        <p className="footnote">仅改变双 ETF 动量的回看期或费用。不同参数的结果可能大幅分化，事后最优参数不能代表未来表现。</p>
+      </section>
+    </div>
+    <Ledger run={run} report={report} period={period} />
+    <details id="method" className="panel methodology">
+      <summary><Info />数据、假设与局限<ChevronDown /></summary>
+      <p>按固定标的回看历史。每段以 ¥{number(report.capital,0)} 单独起步，区间首日前一交易日收盘净值为 1。用上一交易日收盘数据确定每月目标，下个交易日开盘先卖后买。每手 100 份，不做空、不融资，现金不计息。单边佣金 2.5 bp、最低 5 元，滑点 2.5 bp，1 bp 为 0.01%。假设开盘能成交，未模拟排队与额外市场冲击。</p>
+      <p>东方财富不复权开盘价及收盘价、天天基金分红拆分记录。含预热期共核对 {report.dividend_count} 次分红、{report.split_count} 次折算。除息日确认应收款，到账后才可使用。最近交易日与同花顺扶摇核验了 {report.checked.length} 只收盘价和 {report.checked_open.length} 只开盘价。</p>
+      <p>{Object.entries(report.universe).map(([code,name]) => name + " " + code).join("、")}。</p>
+      <p>全区间自 2014-09-01 开始，使用 2013-08 起的行情预热。2014–2016 年作为补充历史压力区间，2017–2022 年为开发区间。2023 年后数据已用于研究，无法替代登记后的观察。</p>
+      {report.actions?.splits.map(e => <p key={e.date}>{e.date}，{e.symbol} 每份变为 {e.ratio} 份，零碎份额{e.rounding === "ceil" ? "向上取整" : "舍去"}。<a className="source-link" href={e.url} target="_blank" rel="noopener noreferrer">{e.source} ↗</a></p>)}
+      {report.actions?.suspensions.map(e => <p key={e.symbol}>{e.symbol} 于 {e.dates.join("、")} 停牌，仅沿用前收估值。<a className="source-link" href={e.url} target="_blank" rel="noopener noreferrer">{e.source} ↗</a></p>)}
+      <p>年化按实际自然日复合计算，波动率及夏普使用每日收益和 252 个交易日。所有区间均为历史研究，样本选择和事后观察存在偏差。策略间的超额也受资产类别差异影响。</p>
+      <p>Hive 趋势防守使用 10 个交易日首尾总回报指数的变化绝对值，除以 10 次每日变化绝对值之和。效率比越高，走势越接近单向。均衡加趋势过滤和 Hive 趋势防守均在查看后段数据后加入。</p>
+      {report.forward && <p>跟踪起点参考 {report.forward.base_date} 收盘，登记于 {localTime(report.forward.registered_at,true)}。规则摘要 <code>{report.forward.definition}</code>。登记数据摘要 <code>{report.forward.base_hash}</code>。</p>}
+      {report.prior_registration && <p>旧版于 {localTime(report.prior_registration.registered_at, true)} 登记，已有 {report.prior_registration.sessions} 个观察日。补充早期行情并按公告核定拆分比例和取整方法后另行登记，保留原登记。原规则摘要 <code>{report.prior_registration.definition}</code>。</p>}
+      <p>数据提取于北京时间 {localTime(report.fetched_at,true)} · SHA-256 <code>{report.hash}</code></p>
+    </details>
+  </>;
+}
+
+function Index({ report }: { report: Report }) {
+  function reveal(id: string) {
+    const target = document.getElementById(id);
+    if (!target) return;
+    if (target instanceof HTMLDetailsElement) target.open = true;
+    target.tabIndex = -1;
+    target.focus({preventScroll: true});
+    if (id === "research-start") window.scrollTo({top: 0, behavior: "instant"});
+    else target.scrollIntoView({block: "start", behavior: "instant"});
+  }
+  const cross = report.diversification;
+  return <label className="text-btn research-index">研究目录<ChevronDown aria-hidden />
+    <select aria-label="跳至研究章节" value="" onChange={event => reveal(event.target.value)}>
+      <option value="" disabled>研究目录</option>
+      <optgroup label="回测与风险">
+        <option value="research-start">回到顶部 · 选择策略</option>
+        <option value="comparison">同区间对照与回撤</option>
+        <option value="attribution">收益归因</option>
+        {report.entries && <option value="entries">不同月份入场</option>}
+        <option value="years">逐年收益与动量</option>
+        <option value="ledger">调仓流水</option>
+        <option value="method">数据、假设与局限</option>
+      </optgroup>
+      {(report.forward || report.paired) && <optgroup label="登记后跟踪">
+        {report.forward && <option value="forward">模型目标与开盘核验</option>}
+        {report.paired && <option value="paired">跨市场登记与开盘核验</option>}
+      </optgroup>}
+      {(cross || report.allocation) && <optgroup label="独立研究">
+        {cross && <option value="diversification">跨市场分散</option>}
+        {cross?.capital && <option value="capital">本金与调仓频率</option>}
+        {cross?.execution && <option value="execution">执行时点与溢价公告</option>}
+        {cross?.replication && <option value="replication">换用同指数基金</option>}
+        {report.allocation && <option value="allocation">股、金、债配置对照</option>}
+      </optgroup>}
+    </select>
+  </label>;
+}
+
+export default function ResearchPage() {
+  const { data, error, refresh, busy } = useResource<Research>(researchURL, 600000);
+  const report = data?.report;
+  const available = Boolean(report);
+  const root = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const page = root.current;
+    const header = page?.querySelector<HTMLElement>(".page-heading");
+    const tools = header?.querySelector<HTMLElement>(".tools");
+    if (!page || !header || !tools) return;
+    // Keep only the controls pinned when the phone layout has a separate title row.
+    const resize = () => {
+      const skip = tools.offsetTop > 25 ? tools.offsetTop - 6 : 0;
+      page.style.setProperty("--skip-title", skip + "px");
+      page.style.setProperty("--pinned", (header.offsetHeight - skip) + "px");
+    };
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(header);
+    observer.observe(tools);
+    return () => observer.disconnect();
+  }, []);
+  useEffect(() => {
+    const target = location.hash.slice(1);
+    if (!available || !["forward","allocation","diversification","replication","paired","execution","capital"].includes(target)) return;
+    const frame = requestAnimationFrame(() => {
+      const item = document.getElementById(target);
+      if (item instanceof HTMLDetailsElement) item.open = true;
+      item?.scrollIntoView({ block: "start", behavior: "instant" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [available]);
+  const behind = report && data?.expected_date && report.as_of < data.expected_date;
+  return <div className="stack research" id="research-start" ref={root}>
+    <Heading title="年化研究" subtitle={report ? "历史回测 · 截至 " + report.as_of : "同步历史数据"}>
+      <div className="tools">
+        {report?.forward && <a className="text-btn" href="#forward">登记后跟踪<ChevronDown /></a>}
+        {report?.diversification && <a className="text-btn" href="#diversification">跨市场<ChevronDown /></a>}
+        {report && <Index report={report} />}
+        <Refresh run={refresh} busy={busy} />
+      </div>
+    </Heading>
+    {(error || data?.error || behind) && <div className="warning" role="status">
+      {error || data?.error || "等待最新交易日核验"}{report && "，保留上次结果"}
+    </div>}
+    {report ? <Results report={report} /> : <section className="panel">
+      <Message text={error || data?.error || "正在核验日线、分红和折算，请稍候…"} action={refresh} />
+    </section>}
+  </div>;
+}

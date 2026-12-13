@@ -1,0 +1,8 @@
+{
+  "name": "zhunban-snapshot",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "dependencies": { "esbuild": "0.28.2" }
+}

@@ -2,9 +2,13 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { preload } from "react-dom";
-import { api, getWsUrl, marketOverviewUrl } from "@/lib/api";
-import { registerServiceWorker, syncExistingPushSubscription } from "@/lib/push";
+import { usePathname } from "next/navigation";
+import { api, API_BASE, getWsUrl, request } from "@/lib/api";
+import { researchURL } from "@/lib/research";
+import { registerServiceWorker } from "@/lib/push";
+import { applyNews, invalidate, invalidateInbox, invalidateNews, sessionEntry, updateSources, useResource } from "@/lib/resource";
 import type { MarketOverview } from "@/lib/types";
+import type { Session } from "@/lib/investing";
 
 export interface LiveToast {
   id: string;
@@ -21,169 +25,214 @@ interface MarketContextValue {
   apiError: string | null;
   wsConnected: boolean;
   refreshOverview: () => Promise<void>;
-  switchScenario: (scenario: string) => Promise<void>;
   toasts: LiveToast[];
   dismissToast: (id: string) => void;
 }
 
 const MarketContext = createContext<MarketContextValue | null>(null);
+export function useSession() {
+  return useResource<Session>("/api/session", 60000);
+}
+
+function newer(next: MarketOverview, prev: MarketOverview | null) {
+  return !prev?.observed_at || next.observed_at >= prev.observed_at;
+}
 
 export function MarketProvider({ children }: { children: React.ReactNode }) {
-  if (typeof window === "undefined") {
-    preload(marketOverviewUrl, { as: "fetch", crossOrigin: "anonymous" });
-  }
+  // Fetch identity and, on the overview route, only the permitted first-paint fields.
+  const [entry] = useState(sessionEntry(usePathname()));
+  preload(API_BASE + entry, { as: "fetch", crossOrigin: "use-credentials" });
   const [overview, setOverview] = useState<MarketOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [apiError, setApiError] = useState<string | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
   const [toasts, setToasts] = useState<LiveToast[]>([]);
-  const retryDelayRef = useRef(1000);
-  const overviewRequest = useRef({ latest: 0 });
+  const currentRequest = useRef<Promise<void> | null>(null);
+  const initialIdentity = useRef<string | null>(null);
+  const currentMarket = useRef<MarketOverview | null>(null);
+  const apply = useCallback((data: MarketOverview) => {
+    currentMarket.current = data;
+    setOverview(data);
+  }, []);
+  const { data: session } = useSession();
+  const canView = Boolean(session?.public_market || session?.account);
 
   const dismissToast = useCallback((id: string) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
+    setToasts(prev => prev.filter(t => t.id !== id));
   }, []);
 
-  const refreshOverview = useCallback(async () => {
-    const requests = overviewRequest.current;
-    const request = ++requests.latest;
-    try {
-      const data = await api.getMarketOverview();
-      if (request !== requests.latest) return;
-      setOverview(data);
-      setApiError(null);
-    } catch (err) {
-      if (request === requests.latest) {
-        setApiError(err instanceof Error ? err.message : "无法连接到行情规则后端服务");
+  const refreshOverview = useCallback(() => {
+    if (currentRequest.current) return currentRequest.current;
+    const startedAt = currentMarket.current?.version;
+    const pending = api.getMarketOverview().then(data => {
+      const last = currentMarket.current;
+      if (!last || (newer(data,last) && (startedAt === last.version || data.observed_at > last.observed_at))) {
+        apply(data);
+      } else {
+        // A newer WS frame arrived while this request was pending. Only merge user attributes.
+        const { private_account, account, trade_summary, auction_valid_count, auction_total_count, plan_date } = data;
+        apply({ ...last, private_account, account, trade_summary, auction_valid_count, auction_total_count, plan_date });
       }
-    } finally {
-      if (request === requests.latest) setLoading(false);
-    }
-  }, []);
-
-  const switchScenario = useCallback(
-    async (scenario: string) => {
-      await api.switchScenario(scenario);
-      await refreshOverview();
-    },
-    [refreshOverview]
-  );
+      setApiError(null);
+    }).catch(() => {
+      setApiError("行情连接中断，快照可能已过期");
+    }).finally(() => {
+      setLoading(false);
+      currentRequest.current = null;
+    });
+    currentRequest.current = pending;
+    return pending;
+  }, [apply]);
 
   useEffect(() => {
-    const requests = overviewRequest.current;
-    let disposed = false;
-    let polling = false;
-    let lastPollAt = -Infinity;
-    let lastMarketFrameAt = -Infinity;
-    let lastMarketCaps: string | undefined;
+    if (!session) return;
+    const id = [session.user, session.account, session.actions, session.strategies, session.public_market].join("/");
+    if (initialIdentity.current !== null && initialIdentity.current !== id) location.reload();
+    initialIdentity.current = id;
+  }, [session]);
 
-    const pollOverview = async () => {
-      if (disposed || polling) return;
-      polling = true;
-      lastPollAt = performance.now();
-      try {
-        await refreshOverview();
-      } finally {
-        polling = false;
-      }
+  useEffect(() => {
+    void registerServiceWorker();
+    const reload = (e: StorageEvent) => { if (e.key === "zb:session") location.reload(); };
+    const resume = (e: PageTransitionEvent) => { if (e.persisted) location.reload(); };
+    window.addEventListener("storage", reload);
+    window.addEventListener("pageshow", resume);
+    return () => {
+      window.removeEventListener("storage", reload);
+      window.removeEventListener("pageshow", resume);
     };
+  }, []);
 
-    void pollOverview();
-
-    registerServiceWorker().then(() => {
-      syncExistingPushSubscription();
-    });
-
-    const pollTimer = setInterval(() => {
-      const now = performance.now();
-      const hasFreshMarketFrames = now - lastMarketFrameAt < 10000;
-      // Account and trade summaries are delivered over HTTP.
-      if (now - lastPollAt >= (hasFreshMarketFrames ? 15000 : 5000)) {
-        void pollOverview();
-      }
-    }, 5000);
-
-    let ws: WebSocket | null = null;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const connectWs = () => {
+  useEffect(() => {
+    if (!canView) return;
+    let disposed = false;
+    let ws: WebSocket | undefined;
+    let reconnect: number | undefined;
+    let delay = 1000;
+    let connectedBefore = false;
+    let lastFullCheck = Date.now();
+    const timers = new Set<number>();
+    const refresh = () => { if (!document.hidden) void refreshOverview(); };
+    const disconnected = () => setApiError("网络已断开，快照可能已过期");
+    const onReconnect = () => {
+      refresh();
+      invalidateNews();
+      invalidateInbox();
+      for (const key of ["/api/session", "/api/etfs", researchURL, "/api/etf-watch",
+        "/api/push/subscriptions", "/api/positions", "/api/watchlist", "/api/trades", "/api/trades/analytics", "/api/backtests/overnight"]) invalidate(key);
+    };
+    const retry = () => {
+      if (disposed) return;
+      setWsConnected(false);
+      reconnect = window.setTimeout(connect, delay);
+      delay = Math.min(delay * 2, 30000);
+    };
+    const connect = async () => {
       if (disposed) return;
       try {
-        ws = new WebSocket(getWsUrl());
-        ws.onopen = () => {
-          setWsConnected(true);
-          retryDelayRef.current = 1000;
-        };
-        ws.onmessage = (evt) => {
-          try {
-            const msg = JSON.parse(evt.data);
-            if (msg.type === "market_overview" && msg.data) {
-              lastMarketFrameAt = performance.now();
-              const risk = msg.data.risk;
-              const caps = `${msg.data.scenario}:${risk?.total_pos_cap}:${risk?.single_pos_cap}`;
-              if (lastMarketCaps !== undefined && caps !== lastMarketCaps) void pollOverview();
-              lastMarketCaps = caps;
-              setOverview((prev) => (prev ? { ...prev, ...msg.data } : prev));
-            } else if (msg.type === "alert" && msg.data) {
-              const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-              const toast: LiveToast = {
-                id,
-                level: msg.data.level || "P2",
-                title: msg.data.title || "实时信号",
-                body: msg.data.body || "",
-                source_footer: msg.data.source_footer || "",
-                target_url: msg.data.target_url || "/",
-              };
-              setToasts((prev) => [toast, ...prev].slice(0, 4));
-              setTimeout(() => {
-                setToasts((prev) => prev.filter((x) => x.id !== id));
-              }, 8000);
-            }
-          } catch {
-            // ignore malformed frame
-          }
-        };
-        ws.onclose = () => {
-          lastMarketFrameAt = -Infinity;
-          setWsConnected(false);
-          if (!disposed) {
-            const delay = retryDelayRef.current;
-            retryDelayRef.current = Math.min(delay * 2, 16000);
-            reconnectTimer = setTimeout(connectWs, delay);
-          }
-        };
-        ws.onerror = () => {
-          ws?.close();
-        };
+        const url = new URL(getWsUrl(), location.href);
+        if (url.host !== location.host) {
+          const access = await request<{ticket: string}>("/api/session/socket", {method: "POST"});
+          if (disposed) return;
+          ws = new WebSocket(url, ["zhunban.v1", "ticket." + access.ticket]);
+        } else {
+          ws = new WebSocket(url);
+        }
       } catch {
-        setWsConnected(false);
+        retry();
+        return;
       }
+      ws.onopen = () => {
+        if (disposed) return;
+        setWsConnected(true);
+        if (connectedBefore) onReconnect();
+        connectedBefore = true;
+        delay = 1000;
+      };
+      ws.onmessage = evt => {
+        if (disposed) return;
+        try {
+          const { type, data } = JSON.parse(evt.data);
+          if (type === "market_overview" && data) {
+            const current = currentMarket.current;
+            if (newer(data, current)) apply({private_account:false, ...current, ...data});
+          } else if (type === "market_patch" && data) {
+            const current = currentMarket.current;
+            if (current && current.version === data.base) {
+              const updated = { ...current, ...data.fields };
+              if (data.series) {
+                if (data.series.keep > current.intraday_series.length) { refresh(); return; }
+                updated.intraday_series = current.intraday_series.slice(0, data.series.keep).concat(data.series.append);
+              }
+              apply(updated);
+            } else if (!current || data.fields?.version !== current.version) {
+              refresh();
+            }
+          } else if (type === "account_changed" && data) {
+            if (data.topic === "funds") invalidate("/api/etf-watch");
+            if (data.topic === "watchlist" || data.topic === "portfolio") {
+              invalidate("/api/watchlist");
+              invalidateNews();
+              if (data.topic === "portfolio") {
+                for (const key of ["/api/positions", "/api/trades", "/api/trades/analytics"]) invalidate(key);
+              }
+              if (currentRequest.current) void currentRequest.current.then(() => { if (!disposed) refresh(); });
+              else refresh();
+            }
+          } else if (type === "news_changed") applyNews(data);
+          else if (type === "news_sources") updateSources(data);
+          else if (type === "etf_changed") invalidate("/api/etfs");
+          else if (type === "research_changed") invalidate(researchURL);
+          else if (type === "inbox_changed" && Array.isArray(data?.ids)) {
+            const read = new Set(data.ids.map(String));
+            setToasts(prev => prev.filter(t => !read.has(t.id)));
+            invalidateInbox();
+          } else if (type === "alert" && data) {
+            const id = String(data.id);
+            const toast: LiveToast = { ...data, id };
+            const urgency = (t: LiveToast) => t.level === "P0" ? 0 : t.level === "P1" ? 1 : 2;
+            setToasts(prev => [toast, ...prev.filter(t => t.id !== id)]
+              .sort((a,b) => urgency(a) - urgency(b)));
+            invalidateInbox();
+            const timer = window.setTimeout(() => { dismissToast(id); timers.delete(timer); }, 8000);
+            timers.add(timer);
+          }
+        } catch { /* Ignore malformed frames. HTTP refresh remains active. */ }
+      };
+      ws.onclose = event => {
+        if (disposed) return;
+        if (event.code === 1008) invalidate("/api/session");
+        retry();
+      };
     };
-
-    connectWs();
-
+    refresh();
+    connect();
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      const open = ws?.readyState === WebSocket.OPEN;
+      if (open) ws?.send("ping");
+      if (!open || Date.now() - lastFullCheck >= 60000) {
+        lastFullCheck = Date.now();
+        refresh();
+      }
+    }, 15000);
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("offline", disconnected);
+    window.addEventListener("online", onReconnect);
     return () => {
       disposed = true;
-      requests.latest++;
-      clearInterval(pollTimer);
-      if (reconnectTimer) clearTimeout(reconnectTimer);
+      window.clearTimeout(reconnect);
+      clearInterval(timer);
+      timers.forEach(id => clearTimeout(id));
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("offline", disconnected);
+      window.removeEventListener("online", onReconnect);
       ws?.close();
     };
-  }, [refreshOverview]);
+  }, [refreshOverview, canView, dismissToast, apply]);
 
   return (
-    <MarketContext.Provider
-      value={{
-        overview,
-        loading,
-        apiError,
-        wsConnected,
-        refreshOverview,
-        switchScenario,
-        toasts,
-        dismissToast,
-      }}
-    >
+    <MarketContext.Provider value={{ overview, loading, apiError, wsConnected, refreshOverview, toasts, dismissToast }}>
       {children}
     </MarketContext.Provider>
   );

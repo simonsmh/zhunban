@@ -18,7 +18,22 @@ export interface MarketRisk {
   strategy_advice: string;
 }
 
+export interface MarketBreadth {
+  date: string;
+  close: boolean;
+  source: string;
+  captured_at: string;
+  pages: number;
+  checked: string[];
+  markets: Record<string, { total:number; up:number; down:number; flat:number; unknown:number; bins:number[] }>;
+}
+
 export interface MarketOverview {
+  version: string;
+  breadth?: MarketBreadth | null;
+  plan_date?: string | null;
+  observed_at: string;
+  private_account: boolean;
   trade_date: string;
   updated_at: string;
   freshness_tag: string;
@@ -67,9 +82,9 @@ export interface MarketOverview {
   }>;
   intraday_source?: string | null;
   intraday_prev_close?: number | null;
-  auction_valid_count: number;
-  auction_total_count: number;
-  account: {
+  auction_valid_count?: number;
+  auction_total_count?: number;
+  account?: {
     capital: number;
     used_position_pct: number;
     available_position_cap: number;
@@ -77,7 +92,7 @@ export interface MarketOverview {
     cooling_off_active: boolean;
     cooling_off_reason: string | null;
   };
-  trade_summary: {
+  trade_summary?: {
     total_trades: number;
     win_rate: number | null;
     sample_warning: boolean;
@@ -113,6 +128,7 @@ export interface KlineResponse {
   name: string;
   period: "day" | "intraday";
   source: string;
+  trade_date?: string;
   status: "OK" | "MISSING";
   prev_close: number | null;
   limit_up_price: number | null;
@@ -137,7 +153,7 @@ export interface LiveQuoteLookup {
   pct_change: number;
   vwap: number;
   turnover_pct: number;
-  float_cap_yi: number;
+  float_cap_yi: number | null;
   vol_ratio: number | null;
   bids: OrderbookLevel[];
   asks: OrderbookLevel[];
@@ -186,18 +202,20 @@ export interface WatchlistItem {
     sealed_seconds: number;
     broken_count: number;
     max_pullback_after_break_pct: number;
-    status: "WATCHING" | "P3_PREPARE" | "P2_TRIGGER" | "P0_BLOCKED" | "REVERSE_VETO";
+    stale: boolean;
+    status: "STALE" | "WATCHING" | "P3_PREPARE" | "P2_TRIGGER" | "P0_BLOCKED" | "REVERSE_VETO";
     reverse_veto_reason: string | null;
     p0_blocked: boolean;
     bids?: OrderbookLevel[];
     asks?: OrderbookLevel[];
     orderbook_source?: string;
     quote_time?: string;
-  };
+  } | null;
 }
 
 export interface WatchlistResponse {
-  trade_date?: string;
+  trade_date: string | null;
+  auction_ready: boolean;
   risk: MarketRisk;
   effective_single_cap: number;
   cooling_off_active: boolean;
@@ -242,18 +260,19 @@ export interface OpenPosition {
   trigger_mode: string;
   is_disciplined: boolean;
   violation_reason: string | null;
-  current_price: number;
-  open_price: number;
-  vwap: number;
-  market_value: number;
-  float_pnl: number;
-  float_pnl_pct: number;
+  quote_time?: string | null;
+  current_price: number | null;
+  open_price: number | null;
+  vwap: number | null;
+  market_value: number | null;
+  float_pnl: number | null;
+  float_pnl_pct: number | null;
   exit_discipline: {
     tier: string;
     action: string;
-    open_pct: number;
-    current_pct: number;
-    below_vwap: boolean;
+    open_pct: number | null;
+    current_pct: number | null;
+    below_vwap: boolean | null;
     guidance: string;
   };
 }
@@ -346,6 +365,7 @@ interface FixedBacktestExit {
 }
 
 interface LimitUpSelection {
+  include_broken?: boolean;
   min_streak: number;
   max_streak: number | null;
   shares: number;
@@ -409,13 +429,17 @@ export interface ExitBacktestCoverage {
   available_entry_dates?: string[];
   archived_sessions?: string[];
   archived_samples?: number;
+  include_broken?: boolean;
+  broken_samples?: number;
   requested_start_date?: string | null;
   requested_end_date?: string | null;
   entry_days?: Array<{
     buy_date: string;
     session_date: string | null;
     source: "fuyao" | "eastmoney" | null;
-    status: "loaded" | "missing_pool" | "unavailable_session";
+    status: "loaded" | "missing_pool" | "missing_break_pool" | "unavailable_session";
+    break_source?: "fuyao" | "eastmoney" | null;
+    broken_matches?: number;
     matched: number | null;
     missing_minutes?: "entry" | "exit" | "pending_exit" | null;
   }>;
@@ -425,7 +449,7 @@ export interface ExitBacktestCoverage {
     stock_name: string;
     buy_date: string;
     session_date: string;
-    reason: "demo" | "invalid_entry" | "unavailable_session" | "missing_market" | "incomplete_window"
+    reason: "demo" | "invalid_entry" | "ambiguous_close" | "unavailable_session" | "missing_market" | "incomplete_window"
       | "missing_entry_market" | "unfilled_entry" | "outside_price_range" | "outside_market_cap_range" | "missing_market_cap";
   }>;
 }
@@ -441,6 +465,7 @@ export interface ExitBacktestResult {
   comparison: ExitBacktestWindow;
   training: ExitBacktestWindow | null;
   trials: number;
+  by_close?: Array<{ sealed: boolean; samples: number; baseline: ExitBacktestMetrics; experiment: ExitBacktestMetrics }>;
   baseline: ExitBacktestMetrics;
   experiment: ExitBacktestMetrics;
   optimized: ExitBacktestMetrics | null;
@@ -456,6 +481,7 @@ export interface TimelineSample {
   buy_date: string;
   session_date: string;
   filled: boolean;
+  closed_sealed?: boolean;
 }
 
 export interface TimelineProfit {
@@ -507,7 +533,9 @@ export interface NewsEventItem {
   id: number;
   stock_code: string | null;
   stock_name: string | null;
-  event_type: "ANNOUNCEMENT_RISK" | "CATALYST_NEWS" | "LIMIT_UP_REASON";
+  important: boolean;
+  origins: Array<{ name: string; url: string; id: string; published_at: string; observed_at?: string }>;
+  event_type: "ANNOUNCEMENT" | "ANNOUNCEMENT_RISK" | "CATALYST_NEWS" | "LIMIT_UP_REASON";
   risk_tags: string[];
   source_name: string;
   published_at: string;
@@ -518,6 +546,9 @@ export interface NewsEventItem {
 }
 
 export interface PushSubItem {
+  strategy: "long" | "short" | "both";
+  important_only: boolean;
+  news_keywords: string[];
   id: number;
   channel_type: string;
   endpoint: string;
@@ -532,6 +563,8 @@ export interface PushSubItem {
 
 export interface AlertHistoryItem {
   id: number;
+  unread: boolean;
+  strategy: "shared" | "long" | "short";
   level: string;
   stock_code: string | null;
   stock_name: string | null;

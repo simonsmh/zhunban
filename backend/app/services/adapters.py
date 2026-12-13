@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time as pytime
 import uuid
 from collections import deque
@@ -79,8 +80,9 @@ def _safe_float(val: Any) -> Optional[float]:
     if val in (None, "", "-", "--"):
         return None
     try:
-        return float(val)
-    except (TypeError, ValueError):
+        value = float(val)
+        return value if math.isfinite(value) else None
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -120,8 +122,8 @@ class LiveOrderbookSnapshot:
     low_price: Decimal
     pct_change: float
     vwap: Decimal
-    turnover_pct: float
-    float_cap_yi: float
+    turnover_pct: float | None
+    float_cap_yi: float | None
     vol_ratio: Optional[float]
     amount_wan: float
     bids: list[OrderbookLevel] = field(default_factory=list)  # Bid1 .. Bid5
@@ -139,13 +141,14 @@ class LiveOrderbookSnapshot:
 
 def _quote_timestamp(value: str, fmt: str) -> datetime | None:
     try:
-        return datetime.strptime(value, fmt)
+        return datetime.strptime(value, fmt).replace(tzinfo=ZoneInfo("Asia/Shanghai"))
     except ValueError:
         return None
 
 
 @dataclass
 class IntradayStockState:
+    last_quote: float | None = None
     ask1_history: deque[tuple[float, float]] = field(default_factory=lambda: deque(maxlen=40))
     sealed_since: Optional[float] = None
     was_sealed: bool = False
@@ -164,10 +167,10 @@ class OrderbookStateTracker:
 
     def __init__(self) -> None:
         self._states: dict[str, IntradayStockState] = {}
-        self._trade_date: date = date.today()
+        self._trade_date: date = datetime.now(ZoneInfo("Asia/Shanghai")).date()
 
     def _ensure_today(self) -> None:
-        today = date.today()
+        today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
         if today != self._trade_date:
             self._states.clear()
             self._trade_date = today
@@ -178,8 +181,16 @@ class OrderbookStateTracker:
         pool_meta: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
         self._ensure_today()
-        now_mono = pytime.monotonic()
+        if ob.quote_at is None:
+            return {}
+        # Re-reading the very same exchange tick must not extend a seal.
+        now_mono = ob.quote_at.timestamp()
         st = self._states.setdefault(ob.stock_code, IntradayStockState())
+        if st.last_quote is not None and now_mono - st.last_quote > 10:
+            st.sealed_since = None
+            st.was_sealed = False
+            st.ask1_history.clear()
+        st.last_quote = now_mono
         lu_price = calc_limit_up_price(ob.prev_close)
 
         # 1. Track Ask1 history & 3-second decay percentage
@@ -187,7 +198,7 @@ class OrderbookStateTracker:
         ask1_decay_3s_pct = 0.0
         ref_amt: Optional[float] = None
         for ts, amt in st.ask1_history:
-            if now_mono - ts <= 4.5:
+            if 2.0 <= now_mono - ts <= 4.5:
                 ref_amt = amt
                 break
         if ref_amt is not None and ref_amt > 0 and ob.ask1_amount_wan < ref_amt:
@@ -198,7 +209,7 @@ class OrderbookStateTracker:
         touched_lu = ob.current_price >= lu_price or ob.high_price >= lu_price
 
         if touched_lu and st.first_touch_time is None:
-            st.first_touch_time = datetime.now().time()
+            st.first_touch_time = ob.quote_at.time()
 
         if is_sealed_now:
             if st.sealed_since is None:
@@ -233,8 +244,8 @@ class OrderbookStateTracker:
             if is_sealed_now and sealed_seconds < 30:
                 pool_lbt = _parse_hhmmss_int(pool_meta.get("lbt"))
                 if pool_lbt is not None:
-                    now_dt = datetime.now()
-                    lbt_dt = datetime.combine(now_dt.date(), pool_lbt)
+                    now_dt = ob.quote_at
+                    lbt_dt = datetime.combine(now_dt.date(), pool_lbt, now_dt.tzinfo)
                     diff = int((now_dt - lbt_dt).total_seconds())
                     if diff > sealed_seconds:
                         sealed_seconds = min(diff, 14400)
@@ -313,19 +324,22 @@ async def fetch_eastmoney_orderbook_single(
             return None
 
         cur = to_decimal(d["f43"])
-        prev = to_decimal(d.get("f60") or d["f43"])
-        open_p = to_decimal(d.get("f46") or d["f43"])
         source_open = _safe_float(d.get("f46"))
         source_prev = _safe_float(d.get("f60"))
+        avg = _safe_float(d.get("f71"))
+        if cur <= 0 or not source_prev or source_prev <= 0 or not source_open or source_open <= 0 or not avg or avg <= 0:
+            return None
+        prev = to_decimal(source_prev)
+        open_p = to_decimal(source_open)
         source_float_cap = _safe_float(d.get("f117"))
         float_cap_yi = round(source_float_cap / 1e8, 2) if source_float_cap is not None else None
         quote_at = None
         epoch = _safe_int(d.get("f86"))
         if 1_000_000_000 <= epoch < 5_000_000_000:
-            quote_at = datetime.fromtimestamp(epoch, ZoneInfo("Asia/Shanghai")).replace(tzinfo=None)
+            quote_at = datetime.fromtimestamp(epoch, ZoneInfo("Asia/Shanghai"))
         high_p = to_decimal(d.get("f44") or d["f43"])
         low_p = to_decimal(d.get("f45") or d["f43"])
-        vwap = to_decimal(d.get("f71") or d["f43"])
+        vwap = to_decimal(avg)
         lu_price = calc_limit_up_price(prev)
 
         bid_pairs = [("f19", "f20"), ("f17", "f18"), ("f15", "f16"), ("f13", "f14"), ("f11", "f12")]
@@ -355,10 +369,10 @@ async def fetch_eastmoney_orderbook_single(
             current_price=cur,
             high_price=high_p,
             low_price=low_p,
-            pct_change=round(_safe_float(d.get("f170")) or 0.0, 2),
+            pct_change=round(float(cur / prev - 1) * 100, 2),
             vwap=vwap,
-            turnover_pct=round(_safe_float(d.get("f168")) or 0.0, 2),
-            float_cap_yi=float_cap_yi or 0.0,
+            turnover_pct=_safe_float(d.get("f168")),
+            float_cap_yi=float_cap_yi,
             vol_ratio=_safe_float(d.get("f50")),
             amount_wan=round((_safe_float(d.get("f48")) or 0.0) / 10000.0, 1),
             bids=bids,
@@ -366,7 +380,7 @@ async def fetch_eastmoney_orderbook_single(
             seal_amount_wan=seal_wan,
             ask1_amount_wan=ask1_wan,
             ask1_to_5_total_wan=ask1_5_wan,
-            quote_time=(quote_at or datetime.now()).strftime("%H:%M:%S"),
+            quote_time=quote_at.strftime("%H:%M:%S") if quote_at else "",
             source="eastmoney_l5",
             quote_at=quote_at,
             reported_open_price=to_decimal(source_open) if source_open and source_prev and source_prev > 0 else None,
@@ -405,7 +419,7 @@ async def fetch_tencent_orderbooks_batch(
                 continue
             cur_f = _safe_float(parts[3])
             prev_f = _safe_float(parts[4])
-            if cur_f is None or prev_f is None or prev_f <= 0:
+            if not cur_f or cur_f <= 0 or prev_f is None or prev_f <= 0:
                 continue
 
             code_norm = normalize_stock_code(parts[2])
@@ -413,7 +427,9 @@ async def fetch_tencent_orderbooks_batch(
             prev = to_decimal(f"{prev_f:.2f}")
             source_open = _safe_float(parts[5])
             source_float_cap = _safe_float(parts[44])
-            open_f = source_open or cur_f
+            if not source_open or source_open <= 0:
+                continue
+            open_f = source_open
             high_f = _safe_float(parts[33]) or cur_f
             low_f = _safe_float(parts[34]) or cur_f
             lu_price = calc_limit_up_price(prev)
@@ -438,13 +454,15 @@ async def fetch_tencent_orderbooks_batch(
             if not vwap_f or vwap_f <= 0:
                 vol_hands = _safe_float(parts[6]) or 0.0
                 amt_wan = _safe_float(parts[37]) or 0.0
-                vwap_f = (amt_wan * 10000.0) / (vol_hands * 100.0) if vol_hands > 0 else cur_f
+                if vol_hands <= 0 or amt_wan <= 0:
+                    continue
+                vwap_f = (amt_wan * 10000.0) / (vol_hands * 100.0)
 
             qtime_raw = parts[30] if len(parts) > 30 else ""
             qtime = (
                 f"{qtime_raw[8:10]}:{qtime_raw[10:12]}:{qtime_raw[12:14]}"
                 if len(qtime_raw) >= 14
-                else datetime.now().strftime("%H:%M:%S")
+                else ""
             )
 
             results[code_norm] = LiveOrderbookSnapshot(
@@ -455,10 +473,10 @@ async def fetch_tencent_orderbooks_batch(
                 current_price=cur,
                 high_price=to_decimal(f"{high_f:.2f}"),
                 low_price=to_decimal(f"{low_f:.2f}"),
-                pct_change=round(_safe_float(parts[32]) or 0.0, 2),
+                pct_change=round((cur_f / prev_f - 1) * 100, 2),
                 vwap=to_decimal(f"{vwap_f:.2f}"),
-                turnover_pct=round(_safe_float(parts[38]) or 0.0, 2),
-                float_cap_yi=round(source_float_cap or 50.0, 2),
+                turnover_pct=_safe_float(parts[38]),
+                float_cap_yi=source_float_cap,
                 vol_ratio=_safe_float(parts[49]) if len(parts) > 49 else None,
                 amount_wan=round(_safe_float(parts[37]) or 0.0, 1),
                 bids=bids,
@@ -504,18 +522,22 @@ async def fetch_sina_orderbooks_batch(
                 continue
             cur_f = _safe_float(parts[3])
             prev_f = _safe_float(parts[2])
-            if cur_f is None or prev_f is None or prev_f <= 0:
+            if not cur_f or cur_f <= 0 or prev_f is None or prev_f <= 0:
                 continue
 
             cur = to_decimal(f"{cur_f:.2f}")
             prev = to_decimal(f"{prev_f:.2f}")
             source_open = _safe_float(parts[1])
-            open_f = source_open or cur_f
+            if not source_open or source_open <= 0:
+                continue
+            open_f = source_open
             high_f = _safe_float(parts[4]) or cur_f
             low_f = _safe_float(parts[5]) or cur_f
             vol_shares = _safe_float(parts[8]) or 0.0
             amt_yuan = _safe_float(parts[9]) or 0.0
-            vwap_f = (amt_yuan / vol_shares) if vol_shares > 0 else cur_f
+            if vol_shares <= 0 or amt_yuan <= 0:
+                continue
+            vwap_f = amt_yuan / vol_shares
             lu_price = calc_limit_up_price(prev)
 
             bids: list[OrderbookLevel] = []
@@ -547,8 +569,8 @@ async def fetch_sina_orderbooks_batch(
                 low_price=to_decimal(f"{low_f:.2f}"),
                 pct_change=pct,
                 vwap=to_decimal(f"{vwap_f:.2f}"),
-                turnover_pct=0.0,
-                float_cap_yi=50.0,
+                turnover_pct=None,
+                float_cap_yi=None,
                 vol_ratio=None,
                 amount_wan=round(amt_yuan / 10000.0, 1),
                 bids=bids,
@@ -556,7 +578,7 @@ async def fetch_sina_orderbooks_batch(
                 seal_amount_wan=seal_wan,
                 ask1_amount_wan=ask1_wan,
                 ask1_to_5_total_wan=ask1_5_wan,
-                quote_time=parts[31] if len(parts) > 31 else datetime.now().strftime("%H:%M:%S"),
+                quote_time=parts[31] if len(parts) > 31 else "",
                 source="sina_l5",
                 quote_at=_quote_timestamp(f"{parts[30]} {parts[31]}", "%Y-%m-%d %H:%M:%S"),
                 reported_open_price=to_decimal(source_open) if source_open else None,
@@ -743,7 +765,7 @@ async def fetch_eastmoney_topic_pool(
         return None
 
 
-async def fetch_eastmoney_closing_limit_ups(client: httpx.AsyncClient, day: date) -> list[dict[str, Any]] | None:
+async def fetch_eastmoney_closing_limit_ups(client: httpx.AsyncClient, day: date, *, broken: bool = False) -> list[dict[str, Any]] | None:
     day_str = day.strftime("%Y%m%d")
     page_size = 500
     rows: dict[str, dict[str, Any]] = {}
@@ -751,7 +773,8 @@ async def fetch_eastmoney_closing_limit_ups(client: httpx.AsyncClient, day: date
     total = None
     page = 0
     while True:
-        data = await fetch_eastmoney_topic_pool(client, "getTopicZTPool", day_str, page_size, page)
+        endpoint = "getTopicZBPool" if broken else "getTopicZTPool"
+        data = await fetch_eastmoney_topic_pool(client, endpoint, day_str, page_size, page)
         if data is None:
             return None
         count, items = data.get("tc"), data.get("pool")
@@ -765,7 +788,7 @@ async def fetch_eastmoney_closing_limit_ups(client: httpx.AsyncClient, day: date
             if not isinstance(code, str) or not code.isascii() or not code.isdigit() or len(code) != 6:
                 return None
             existing = rows.setdefault(code, item)
-            if any(existing.get(field) != item.get(field) for field in ("n", "p", "lbc")):
+            if any(existing.get(field) != item.get(field) for field in ("n", "p", "lbc", "ztp")):
                 # Conflicting entries for the same symbol cannot supply a backtest entry.
                 rows[code] = {**existing, "p": None, "lbc": None}
         received += len(items)
@@ -868,7 +891,7 @@ def summarize_limit_pools(
 
     # Ladder (连板天梯) & Sector ranking (最强主线)
     streak_map: dict[int, list[dict[str, str]]] = {}
-    sector_map: dict[str, list[float]] = {}
+    sector_map: dict[str, list[float | None]] = {}
     pool_by_code: dict[str, dict[str, Any]] = {}
 
     max_streak = 0
@@ -878,7 +901,7 @@ def summarize_limit_pools(
         name = str(item.get("n", ""))
         lbc = max(1, _safe_int(item.get("lbc")))
         hybk = str(item.get("hybk") or ("综合" if source == "eastmoney_pools" else ""))
-        zdp = _safe_float(item.get("zdp")) or 10.0
+        zdp = _safe_float(item.get("zdp"))
 
         pool_by_code[code] = item
         if lbc > max_streak:
@@ -904,11 +927,12 @@ def summarize_limit_pools(
             {
                 "name": name,
                 "limit_up_count": len(pcts),
-                "avg_pct": round(sum(pcts) / len(pcts), 2),
+                "avg_pct": (round(sum(x for x in pcts if x is not None) / len(pcts), 2)
+                            if all(x is not None for x in pcts) else None),
             }
             for name, pcts in sector_map.items()
         ],
-        key=lambda x: (x["limit_up_count"], x["avg_pct"]),
+        key=lambda x: (x["limit_up_count"], x["avg_pct"] if x["avg_pct"] is not None else -math.inf),
         reverse=True,
     )
     top_sector = sectors_sorted[0]["name"] if sectors_sorted else None
@@ -1343,7 +1367,7 @@ async def fetch_eastmoney_stock_announcements(
         for item in rows:
             art_code = str(item.get("art_code") or "")
             title = str(item.get("title") or "").strip()
-            if not art_code or not title:
+            if not art_code.isalnum() or not title:
                 continue
             code_info = (item.get("codes") or [{}])[0]
             scode = normalize_stock_code(str(code_info.get("stock_code") or ""))
@@ -1353,7 +1377,7 @@ async def fetch_eastmoney_stock_announcements(
             try:
                 pub_dt = datetime.strptime(disp_time, "%Y-%m-%d %H:%M:%S")
             except ValueError:
-                pub_dt = datetime.now()
+                continue
             out.append(
                 {
                     "stock_code": scode or None,
@@ -1361,6 +1385,7 @@ async def fetch_eastmoney_stock_announcements(
                     "title": f"{sname}：{title}" if sname and sname not in title else title,
                     "summary": f"公告分类：{col_name}（东方财富公告中心法定披露同步）",
                     "source_name": "东方财富公告中心",
+                    "external_id": art_code,
                     "published_at": pub_dt,
                     "origin_url": f"https://data.eastmoney.com/notices/detail/{scode}/{art_code}.html",
                     "priority": 1,
@@ -1395,13 +1420,13 @@ async def fetch_eastmoney_fast_news(
             title = str(item.get("title") or "").strip()
             summary = str(item.get("summary") or "").strip()
             news_code = str(item.get("code") or "")
-            if not title:
+            if not title or not news_code.isalnum():
                 continue
             show_time = str(item.get("showTime") or "")[:19]
             try:
                 pub_dt = datetime.strptime(show_time, "%Y-%m-%d %H:%M:%S")
             except ValueError:
-                pub_dt = datetime.now()
+                continue
 
             stock_list = item.get("stockList") or []
             scode = None
@@ -1417,6 +1442,8 @@ async def fetch_eastmoney_fast_news(
                     "title": title,
                     "summary": summary or title,
                     "source_name": "东方财富 7×24 快讯",
+                    "external_id": news_code,
+                    "important": item.get("type") == "important" or item.get("isImportant") in (1, True),
                     "published_at": pub_dt,
                     "origin_url": (
                         f"https://finance.eastmoney.com/a/{news_code}.html"

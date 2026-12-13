@@ -21,7 +21,8 @@ import type {
   WatchlistResponse,
 } from "./types";
 
-const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || "").replace(/\/$/, "");
+// HTTP, including CSV downloads, always uses the same-origin Next rewrite.
+export const API_BASE = "";
 const MARKET_OVERVIEW_PATH = "/api/market/overview";
 const BACKTEST_TIMELINE_PATH = "/api/backtests/exit/timeline";
 export const marketOverviewUrl = `${API_BASE}${MARKET_OVERVIEW_PATH}`;
@@ -32,35 +33,38 @@ export function getWsUrl(): string {
   }
   if (typeof window !== "undefined") {
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const host = window.location.hostname;
-    return `${proto}//${host}:8000/ws`;
+    const url = new URL(process.env.NEXT_PUBLIC_API_BASE_URL || window.location.origin, window.location.origin);
+    return `${url.protocol === "https:" ? "wss:" : proto}//${url.host}/ws`;
   }
   return "ws://localhost:8000/ws";
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function request<T>(path: string, init?: RequestInit, prior?: { value?: T; tag?: string }): Promise<T> {
   const headers = new Headers(init?.headers);
+  if (prior?.tag && prior.value !== undefined) headers.set("If-None-Match", prior.tag);
   if (typeof init?.body === "string" && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
   const res = await fetch(`${API_BASE}${path}`, {
     cache: "no-store",
+    credentials: "include",
+    signal: AbortSignal.timeout(path.includes("backtests/") ? 120000 : 20000),
     ...init,
     headers,
   });
 
+  if (res.status === 304 && prior?.tag && prior.value !== undefined) return prior.value;
   if (!res.ok) {
-    let errBody: unknown = null;
-    try {
-      errBody = await res.json();
-    } catch {
-      errBody = await res.text();
-    }
-    const err = new Error(`HTTP ${res.status}`) as Error & { status: number; detail: unknown };
+    const body = await res.text();
+    let errBody: unknown;
+    try { errBody = JSON.parse(body); } catch { errBody = body; }
+    const detail = (errBody as { detail?: unknown })?.detail;
+    const err = new Error(typeof detail === "string" ? detail : `HTTP ${res.status}`) as Error & { status: number; detail: unknown };
     err.status = res.status;
     err.detail = (errBody as { detail?: unknown })?.detail ?? errBody;
     throw err;
   }
+  if (prior) prior.tag = res.headers.get("ETag") ?? undefined;
   return (await res.json()) as T;
 }
 
@@ -108,14 +112,6 @@ export const api = {
     })}`, { signal }),
   getMarketOverview: () => request<MarketOverview>(MARKET_OVERVIEW_PATH, { cache: "default" }),
   getMarketKline,
-  switchScenario: async (scenario: string) => {
-    const result = await request<{ scenario: string }>("/api/sim/scenario", {
-      method: "POST",
-      body: JSON.stringify({ scenario }),
-    });
-    chartResponses.clear();
-    return result;
-  },
   lookupQuote: (code: string) =>
     request<LiveQuoteLookup>(`/api/quotes/lookup?code=${encodeURIComponent(code)}`),
   searchQuotes: (query: string) =>
@@ -168,7 +164,7 @@ export const api = {
     }),
 
   getPositions: () =>
-    request<{ total_market_value: number; total_float_pnl: number; items: OpenPosition[] }>(
+    request<{ total_market_value: number | null; total_float_pnl: number | null; items: OpenPosition[] }>(
       "/api/positions"
     ),
   openPosition: (payload: {
@@ -207,6 +203,7 @@ export const api = {
     ),
   syncLiveNews: () =>
     request<{
+      status?: string;
       codes_checked: string[];
       fetched_announcements: number;
       fetched_fast_news: number;
@@ -220,6 +217,9 @@ export const api = {
   createPushSubscription: (payload: {
     channel_type: string;
     endpoint: string;
+    strategy?: string;
+    important_only?: boolean;
+    news_keywords?: string[];
     p256dh?: string;
     auth?: string;
     device_label: string;
@@ -237,6 +237,11 @@ export const api = {
     payload: {
       sub_levels?: Record<string, boolean>;
       dnd_enabled?: boolean;
+      dnd_start?: string;
+      dnd_end?: string;
+      strategy?: string;
+      important_only?: boolean;
+      news_keywords?: string[];
       is_active?: boolean;
     }
   ) =>
@@ -249,7 +254,7 @@ export const api = {
       method: "DELETE",
     }),
   sendTestPush: () =>
-    request<{ alert_id: number; channels: string[]; errors: string[]; status: string }>(
+    request<{ alert_id?: number; channels: string[]; errors?: string[]; status: string }>(
       "/api/push/test",
       { method: "POST" }
     ),

@@ -143,7 +143,7 @@ export function LocalKlineChart({
       ctx.fillStyle = "#94A3B8";
       ctx.font = "12px Inter, sans-serif";
       ctx.textAlign = "center";
-      ctx.fillText("—（行情数据获取失败）", width / 2, height / 2);
+      ctx.fillText(loading ? "加载行情中…" : "暂无可核验的行情", width / 2, height / 2);
       return;
     }
 
@@ -450,7 +450,7 @@ export function LocalKlineChart({
       ctx.stroke();
       ctx.restore();
     }
-  }, [payload, period, allIntraday, visibleBars, hoverIdx, height, limitUpPrice]);
+  }, [payload, period, allIntraday, visibleBars, hoverIdx, height, limitUpPrice, loading]);
 
   // Redraw via requestAnimationFrame whenever local state or container width changes
   useEffect(() => {
@@ -530,7 +530,7 @@ export function LocalKlineChart({
           </div>
           {payload?.source && (
             <span className="text-[10px] text-slate-400">
-              {SOURCE_TEXT[payload.source] || payload.source}
+              {SOURCE_TEXT[payload.source] || payload.source}{payload.trade_date && " · " + payload.trade_date}
             </span>
           )}
         </div>
@@ -571,7 +571,7 @@ export function LocalKlineChart({
       {/* Live OHLCV / MA / VWAP Readout Strip */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-num bg-slate-50/90 border border-slate-100 rounded-lg px-2.5 py-1.5 min-h-[28px]">
         {loading ? (
-          <span className="text-slate-400">加载服务端行情序列...</span>
+          <span className="text-slate-400">正在获取行情…</span>
         ) : period === "intraday" && activeIntraday ? (
           <>
             <span className="text-slate-500">{activeIntraday.time}</span>

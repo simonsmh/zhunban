@@ -4,194 +4,159 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, time, timedelta
+from functools import lru_cache
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from sqlalchemy import select
 
-from app.api.routes import market_service, router, rule_engine
+from app.access import Access, attach_workspace, auth_router, authorize, grants, public_workspace
+from app.api.investing import router as investing_router
+from app.api.routes import _get_analytics_summary, _get_used_position_pct, market_service, public_overview, router, rule_engine
 from app.config import get_settings
+from app.db.datasets import read_dataset, save_dataset
 from app.db.models import Position, WatchlistPlan
 from app.db.position_tracking import get_exit_tracking_parameters
-from app.db.session import AsyncSessionLocal, init_db
-from app.engine.rules import PositionExitTick
+from app.db.session import AsyncSessionLocal, init_db, scoped_session
+from app.engine.calculator import calc_effective_single_pos_cap
 from app.engine.position_tracking import exit_tracking_blocker, is_exit_tracking_time
+from app.engine.rules import PositionExitTick, RuleEngine
 from app.services.adapters import normalize_stock_code
+from app.services.breadth import breadth
 from app.services.chart_cache import SharedChartCache
+from app.services.etf_board import etf_board
+from app.services import feed_health
+from app.services.fund_disclosures import disclosures
+from app.services.model_updates import model_updates
 from app.services.limit_up_archive import archive_recent_limit_ups
 from app.services.market_data import (
-    MARKET_TIMEZONE, OFFHOURS_REFRESH_SECONDS, evaluate_snapshot_risk, is_current_position_quote, poll_mode_for,
+    MARKET_TIMEZONE, OFFHOURS_REFRESH_SECONDS, IndexQuote, MarketOverviewSnapshot, evaluate_snapshot_risk,
+    is_current_position_quote, is_recent_book, poll_mode_for,
 )
-from app.services.news_service import sync_live_news_and_announcements
+from app.services.news_service import sync_live_news_and_announcements, watched_codes
 from app.services.push_service import push_service
-from app.services.seed_data import seed_demo_data_if_empty
+from app.services.research import research
+from app.services.overnight import overnight
 from app.services.ws_manager import ws_manager
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-)
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)  # Never log destinations containing subscription secrets.
+logging.getLogger("apscheduler").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
+MARKET_KEY = "overview.v2"
 
 
-async def _scheduled_market_tick() -> None:
-    """Single-flight periodic market refresh (5s) + P0 gate transition check + WS broadcast."""
-    if market_service.scenario == "live_feed":
-        # 交易时段守门：盘中 5 秒高频，收盘后每 5 分钟一次，周末停。
-        now = datetime.now(MARKET_TIMEZONE)
-        mode = poll_mode_for(now)
-        if mode == "off":
-            return
-        if mode == "slow":
-            last = market_service.last_snapshot_at
-            if last is not None and (now - last).total_seconds() < OFFHOURS_REFRESH_SECONDS:
-                return
-    try:
-        snap = await market_service.refresh_market_snapshot()
-        now = datetime.now(MARKET_TIMEZONE)
-        if (
-            market_service.scenario == "live_feed"
-            and snap.scenario == "live_feed"
-            and poll_mode_for(now) == "fast"
-            and snap.trade_date == now.date().isoformat()
-        ):
-            risk = evaluate_snapshot_risk(rule_engine, snap, now)
-            p0_sig = rule_engine.check_p0_transition_signal(
-                risk=risk,
-                source_label=snap.data_source_label,
-                now_str=snap.updated_at,
-            )
-            if p0_sig:
-                await push_service.enqueue(p0_sig)
+def short_accounts() -> dict[str, Access]:
+    return {g.account: Access(g) for g in grants() if "short" in g.strategies}
 
-        if ws_manager.active_count > 0:
-            await ws_manager.broadcast("market_overview", asdict(snap))
-    except Exception as exc:
-        logger.exception("Scheduled market tick failed: %s", exc)
+
+@lru_cache(maxsize=256)
+def _account_rules(account: str) -> RuleEngine:
+    return RuleEngine()
+
+
+async def _scheduled_market_tick(*, force: bool = False) -> None:
+    now = datetime.now(MARKET_TIMEZONE)
+    mode = poll_mode_for(now)
+    last = market_service.last_snapshot_at
+    if not force and last is not None and (
+        mode == "off" or (mode == "slow" and (now - last).total_seconds() < OFFHOURS_REFRESH_SECONDS)
+    ):
+        return
+    snap = await market_service.refresh_market_snapshot()
+    now = datetime.now(MARKET_TIMEZONE)
+    if (mode == "fast" and snap.trade_date == now.date().isoformat() and not snap.is_snapshot_delayed
+            and time(9, 25) <= now.time() < time(15)):
+        risk = evaluate_snapshot_risk(rule_engine, snap, now)
+        signal = rule_engine.check_p0_transition_signal(
+            risk=risk, source_label=snap.data_source_label, now_str=snap.updated_at,
+        )
+        if signal:
+            await push_service.enqueue(signal)
+    await ws_manager.market_update(public_overview)
+    if snap.observed_at and snap.trade_date and snap.data_source != "missing" and (mode != "fast" or force):
+        await save_dataset(MARKET_KEY, asdict(snap))
 
 
 async def _scheduled_orderbook_tick() -> None:
-    """
-    High-frequency (2s) 5-level orderbook poll strictly scoped to active watchlist (<=5)
-    and open positions when `scenario == 'live_feed'`.
-    Evaluates P2/P3 entry & P1 next-day exit rules and dispatches alerts.
-    """
-    if market_service.scenario != "live_feed":
+    now = datetime.now(MARKET_TIMEZONE)
+    if poll_mode_for(now) != "fast" or not time(9, 25) <= now.time() < time(15):
         return
-    # 盘口只在盘中有实时意义：收盘后/周末直接停，不再每 2 秒扫源站。
-    if poll_mode_for(datetime.now(MARKET_TIMEZONE)) != "fast":
+    scopes, codes = [], set()
+    for account, access in short_accounts().items():
+        async with scoped_session(access) as db:
+            plans = (await db.scalars(select(WatchlistPlan).where(
+                WatchlistPlan.trade_date == now.date(), WatchlistPlan.is_active.is_(True),
+                WatchlistPlan.auction_status.in_(("VALID", "WARN_HIGH_OPEN")),
+            ))).all()
+            positions = (await db.scalars(select(Position).where(Position.status == "OPEN"))).all()
+            if not plans and not positions:
+                continue
+            analytics = await _get_analytics_summary(db)
+            used = await _get_used_position_pct(db)
+            settings = await get_exit_tracking_parameters(db)
+            scopes.append((account, plans, positions, analytics, used, settings))
+            codes.update(p.stock_code for p in [*plans, *positions])
+    if not codes:
         return
-    try:
-        today = datetime.now(MARKET_TIMEZONE).date()
-        async with AsyncSessionLocal() as session:
-            wl_res = await session.execute(
-                select(WatchlistPlan).where(
-                    WatchlistPlan.trade_date == today,
-                    WatchlistPlan.is_active.is_(True),
+    books = await market_service.refresh_live_orderbooks(list(codes))
+    now = datetime.now(MARKET_TIMEZONE)
+    snap = market_service.latest_snapshot
+    if poll_mode_for(now) != "fast" or now.date().isoformat() != snap.trade_date:
+        return
+    risk = evaluate_snapshot_risk(rule_engine, snap, now)
+    for account, plans, positions, analytics, used, tracking in scopes:
+        rules = _account_rules(account)
+        cap = calc_effective_single_pos_cap(risk.single_pos_cap, max(0, risk.total_pos_cap - int(used)),
+                                            analytics["cooling_off_active"])
+        for p in plans:
+            if risk.risk_p0_veto or cap <= 0 or not is_recent_book(books.get(normalize_stock_code(p.stock_code)), now):
+                continue
+            live_tick = market_service.build_watchlist_live_tick(
+                p.stock_code, p.stock_name, p.prev_close, p.float_cap_yi, p.sector, p.trigger_mode, p.is_active,
+            )
+            if live_tick:
+                result = rules.evaluate_watchlist_tick(
+                    tick=live_tick[0], risk=risk, broken_rate=snap.broken_rate, effective_single_cap=cap,
+                    source_label=snap.data_source_label, use_debounce=True,
                 )
-            )
-            plans = list(wl_res.scalars().all())
-            pos_res = await session.execute(select(Position).where(Position.status == "OPEN"))
-            positions = list(pos_res.scalars().all())
-
-        codes = list({p.stock_code for p in plans} | {p.stock_code for p in positions})
-        if not codes:
-            return
-
-        now = datetime.now(MARKET_TIMEZONE)
-        tracking_codes = {
-            normalize_stock_code(pos.stock_code) for pos in positions
-            if pos.buy_date < now.date() and is_exit_tracking_time(now)
-        }
-        books = await market_service.refresh_live_orderbooks(
-            codes, quote_filter=lambda book: book.stock_code not in tracking_codes
-            or is_current_position_quote(book, datetime.now(MARKET_TIMEZONE)),
-        )
-        now = datetime.now(MARKET_TIMEZONE)
-        if market_service.scenario != "live_feed" or poll_mode_for(now) != "fast":
-            return
-
-        snap = market_service.latest_snapshot
-        risk = evaluate_snapshot_risk(rule_engine, snap, now)
-
-        # Evaluate P2 / P3 on active watchlist
-        for idx, p in enumerate(plans):
-            if p.auction_status == "PENDING":
+                if result["signal"]:
+                    await push_service.enqueue(result["signal"], account)
+        if not is_exit_tracking_time(now):
+            continue
+        for p in positions:
+            book = books.get(normalize_stock_code(p.stock_code))
+            if exit_tracking_blocker(now, p.buy_date, is_current_position_quote(book, now)):
                 continue
-            tick, _extra = market_service.build_watchlist_live_tick(
-                stock_code=p.stock_code,
-                stock_name=p.stock_name,
-                prev_close=p.prev_close,
-                float_cap_yi=p.float_cap_yi,
-                sector=p.sector,
-                trigger_mode=p.trigger_mode,
-                is_active=p.is_active,
-                index_in_list=idx,
-            )
-            res = rule_engine.evaluate_watchlist_tick(
-                tick=tick,
-                risk=risk,
-                broken_rate=snap.broken_rate,
-                effective_single_cap=risk.single_pos_cap,
-                source_label=snap.data_source_label,
-                use_debounce=True,
-            )
-            if res["signal"]:
-                await push_service.enqueue(res["signal"])
-
-        if not positions or not is_exit_tracking_time(now):
-            return
-        async with AsyncSessionLocal() as session:
-            tracking_parameters = await get_exit_tracking_parameters(session)
-
-        # Evaluate P1 after T+1 using the same parameters as the portfolio and replay.
-        now_t = now.time()
-        for pos in positions:
-            book = books.get(normalize_stock_code(pos.stock_code))
-            if exit_tracking_blocker(now, pos.buy_date, is_current_position_quote(book, now)):
+            live = market_service.get_position_live_price(p.stock_code, p.prev_close, p.was_sealed_yesterday)
+            if not live:
                 continue
-            live = market_service.get_position_live_price(
-                pos.stock_code, pos.prev_close, pos.was_sealed_yesterday
-            )
-            ex = rule_engine.evaluate_next_day_exit(
+            result = rules.evaluate_next_day_exit(
                 PositionExitTick(
-                    stock_code=pos.stock_code,
-                    stock_name=pos.stock_name,
-                    prev_close=live.get("prev_close", pos.prev_close),
-                    open_price=live["open_price"],
-                    current_price=live["current_price"],
-                    vwap=live["vwap"],
-                    limit_up_price=live.get("limit_up_price", pos.limit_up_price),
-                    was_sealed_yesterday=pos.was_sealed_yesterday,
-                    current_time=now_t,
+                    stock_code=p.stock_code, stock_name=p.stock_name, prev_close=live["prev_close"],
+                    open_price=live["open_price"], current_price=live["current_price"], vwap=live["vwap"],
+                    limit_up_price=live["limit_up_price"], was_sealed_yesterday=p.was_sealed_yesterday,
+                    current_time=now.time(),
                 ),
-                source_label=snap.data_source_label,
-                use_debounce=True,
-                parameters=tracking_parameters,
+                source_label=live["source"], use_debounce=True, parameters=tracking,
             )
-            if ex["signal"]:
-                await push_service.enqueue(ex["signal"])
-    except Exception as exc:
-        logger.debug("Scheduled orderbook tick error: %s", exc)
+            if result["signal"]:
+                await push_service.enqueue(result["signal"], account)
 
 
 async def _scheduled_news_sync() -> None:
-    """Periodic (120s) sync of real EastMoney announcements & 7x24 fast news in live_feed mode."""
-    if market_service.scenario != "live_feed":
-        return
-    try:
-        today = datetime.now(MARKET_TIMEZONE).date()
-        async with AsyncSessionLocal() as session:
-            wl_res = await session.execute(select(WatchlistPlan.stock_code).where(WatchlistPlan.trade_date == today))
-            pos_res = await session.execute(select(Position.stock_code).where(Position.status == "OPEN"))
-            codes = list({c for c in list(wl_res.scalars().all()) + list(pos_res.scalars().all()) if c})
-            if codes:
-                await sync_live_news_and_announcements(session, codes)
-    except Exception as exc:
-        logger.debug("Scheduled news sync error: %s", exc)
+    codes = set()
+    for access in short_accounts().values():
+        async with scoped_session(access) as db:
+            codes.update(await watched_codes(db))
+    async with AsyncSessionLocal() as session:
+        await sync_live_news_and_announcements(session, sorted(codes))
 
 
 async def _scheduled_limit_up_archive() -> None:
@@ -201,111 +166,138 @@ async def _scheduled_limit_up_archive() -> None:
         if saved:
             logger.info("Archived %d completed stock minute sessions", saved)
     except Exception as exc:
-        logger.warning("Limit-up minute archive sync failed (will retry): %s", exc)
+        logger.warning("Minute archive unavailable, will retry: %s", type(exc).__name__)
 
 
-async def _warm_live_market() -> None:
-    try:
-        snap = await market_service.refresh_market_snapshot()
-        if market_service.scenario != "live_feed":
-            return
-        if ws_manager.active_count:
-            await ws_manager.broadcast("market_overview", asdict(snap))
-        today = datetime.now(MARKET_TIMEZONE).date()
-        async with AsyncSessionLocal() as session:
-            wl_res = await session.execute(select(WatchlistPlan.stock_code).where(WatchlistPlan.trade_date == today))
-            pos_res = await session.execute(select(Position.stock_code).where(Position.status == "OPEN"))
-            codes = list({code for code in (*wl_res.scalars(), *pos_res.scalars()) if code})
-        if codes and market_service.scenario == "live_feed":
-            await market_service.refresh_live_orderbooks(codes)
-    except Exception as exc:
-        logger.warning("Initial live_feed warmup failed (will retry on schedule): %s", exc)
+async def _scheduled_breadth() -> None:
+    today = datetime.now(MARKET_TIMEZONE).date()
+    known = etf_board.verified_calendar(today)
+    if await breadth.refresh(known):
+        await ws_manager.market_update(public_overview)
+
+
+async def _scheduled_investing() -> None:
+    last = etf_board.board["updated_at"]
+    await etf_board.refresh()
+    if last != etf_board.board["updated_at"]:
+        await ws_manager.broadcast("etf_changed", {"version": etf_board.board["updated_at"]})
+        await push_service.funds(etf_board.view())
+    await research.update(etf_board.archive)
+    await research.freeze_targets()
+
+
+async def _scheduled_turnover() -> None:
+    # Minute archives may take many upstream calls. They must not block the live board or open check.
+    if await etf_board.refresh_turnover():
+        await ws_manager.broadcast("etf_changed", {"version": etf_board.turnover["as_of"]})
+
+
+async def _scheduled_disclosures() -> None:
+    calendar = etf_board.verified_calendar(datetime.now(MARKET_TIMEZONE).date())
+    if await disclosures.refresh(calendar):
+        await ws_manager.broadcast("etf_changed", {"version": datetime.now(MARKET_TIMEZONE).isoformat()})
+
+
+async def _scheduled_research_notices() -> None:
+    calendar = etf_board.verified_calendar(datetime.now(MARKET_TIMEZONE).date())
+    events = disclosures.updates(calendar)
+    if not research.error:
+        events.extend(model_updates(research.report))
+    await push_service.opt_in_updates(events, "long")
+
+
+async def _scheduled_feed_alerts() -> None:
+    await feed_health.publish_changes()
+    await push_service.opt_in_updates(feed_health.updates(), "")
+
+
+async def _scheduled_overnight() -> None:
+    await overnight.refresh(etf_board.archive.get("board", {}).get("date"))
+
+
+async def _restore() -> None:
+    prior = await read_dataset(MARKET_KEY)
+    if prior:
+        prior["indices"] = [IndexQuote(**q) for q in prior["indices"]]
+        prior["is_snapshot_delayed"] = True
+        prior["freshness_tag"] = "上次快照"
+        snap = MarketOverviewSnapshot(**prior)
+        snap.risk = asdict(evaluate_snapshot_risk(rule_engine, snap, datetime.now(MARKET_TIMEZONE)))
+        market_service.latest_snapshot = snap
+    await asyncio.gather(etf_board.restore(), disclosures.restore(), research.restore(), breadth.restore(),
+                         overnight.restore(), feed_health.restore())
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     settings = get_settings()
+    grants()
     await init_db()
-    async with AsyncSessionLocal() as session:
-        await seed_demo_data_if_empty(session)
-
-    push_service.start()
-
-    # Redis 缓存必须在预热之前挂好：预热要读 Redis 里的涨停池、写涨跌家数；
-    # 挂晚了，每次重启后的第一份快照都只能现拉上游，收盘后常缺字段导致 UNKNOWN。
+    await _restore()
     if settings.redis_url:
         market_service.shared_chart_cache = SharedChartCache(settings.redis_url)
-
-    scheduler = AsyncIOScheduler()
-    scheduler.add_job(
-        _scheduled_market_tick,
-        "interval",
-        seconds=settings.market_poll_seconds,
-        id="market_poll",
-        max_instances=1,
-        coalesce=True,
-    )
-    scheduler.add_job(
-        _scheduled_orderbook_tick,
-        "interval",
-        seconds=settings.watchlist_poll_seconds,
-        id="orderbook_poll",
-        max_instances=1,
-        coalesce=True,
-    )
-    scheduler.add_job(
-        _scheduled_news_sync,
-        "interval",
-        seconds=max(60, settings.news_poll_seconds),
-        id="news_sync",
-        max_instances=1,
-        coalesce=True,
-    )
-    scheduler.add_job(
-        _scheduled_limit_up_archive, "interval", hours=1, next_run_time=datetime.now(MARKET_TIMEZONE),
-        id="limit_up_archive", max_instances=1, coalesce=True, misfire_grace_time=None,
-    )
-    logger.info("Zhunban backend started (single-worker async monolith + real L5 orderbook scheduler)")
-
-    scheduler_started = False
-
-    async def start_market_jobs() -> None:
-        nonlocal scheduler_started
-        if market_service.scenario == "live_feed":
-            await _warm_live_market()
-        scheduler.start()
-        scheduler_started = True
-
-    startup_task = asyncio.create_task(start_market_jobs(), name="market-warmup")
+    # Worker tasks do all upstream IO, independent of the initial page and of each other.
+    scheduler = AsyncIOScheduler(timezone=MARKET_TIMEZONE,
+                                 job_defaults={"max_instances": 1, "coalesce": True, "misfire_grace_time": 30})
+    first = datetime.now(MARKET_TIMEZONE)
+    if settings.enable_live_upstream:
+        scheduler.add_job(_scheduled_market_tick, "interval", seconds=max(5, settings.market_poll_seconds),
+                          id="market", next_run_time=first)
+        scheduler.add_job(_scheduled_orderbook_tick, "interval", seconds=max(2, settings.watchlist_poll_seconds),
+                          id="orderbook")
+        scheduler.add_job(_scheduled_news_sync, "interval", seconds=max(30, settings.news_poll_seconds),
+                          id="news", next_run_time=first)
+        scheduler.add_job(_scheduled_feed_alerts, "interval", seconds=30, id="feed_alerts")
+        scheduler.add_job(_scheduled_limit_up_archive, "interval", hours=1, id="archive", next_run_time=first)
+        scheduler.add_job(_scheduled_investing, "interval", seconds=30, id="investing", next_run_time=first)
+        scheduler.add_job(_scheduled_turnover, "interval", seconds=120, id="turnover", next_run_time=first)
+        scheduler.add_job(research.observe_open, "interval", args=[etf_board.api], seconds=30, id="open", next_run_time=first)
+        # The paired open has a 14-minute window. Never queue it behind full-catalogue collection.
+        scheduler.add_job(research.refresh_pair, "interval", args=[etf_board.api], seconds=30, id="paired",
+                          next_run_time=first + timedelta(seconds=15))
+        scheduler.add_job(_scheduled_disclosures, "interval", minutes=5, id="disclosures", next_run_time=first)
+        scheduler.add_job(_scheduled_research_notices, "interval", seconds=30, id="research_notices")
+        scheduler.add_job(_scheduled_breadth, "interval", seconds=60, id="breadth", next_run_time=first)
+        if settings.hithink_finance_api_key.get_secret_value():
+            scheduler.add_job(_scheduled_overnight, "interval", minutes=5, id="overnight", next_run_time=first)
+        if settings.external_push_enabled and not public_workspace():
+            scheduler.add_job(push_service.drain, "interval", seconds=5, id="deliveries")
+    scheduler.start()
     try:
         yield
     finally:
-        startup_task.cancel()
-        await asyncio.gather(startup_task, return_exceptions=True)
-        if scheduler_started:
-            scheduler.shutdown(wait=False)
-        await push_service.stop()
-        if market_service.shared_chart_cache is not None:
+        scheduler.shutdown(wait=False)
+        await market_service.stop()
+        if market_service.shared_chart_cache:
             await market_service.shared_chart_cache.close()
             market_service.shared_chart_cache = None
 
 
 def create_app() -> FastAPI:
     settings = get_settings()
-    app = FastAPI(
-        title=settings.app_name,
-        version="1.3.0",
-        lifespan=lifespan,
-    )
+    app = FastAPI(title=settings.app_name, version="2.0.0", lifespan=lifespan)
     app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=3)
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=settings.cors_origin_list + ["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
-    app.include_router(router)
+    app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origin_list, allow_credentials=True,
+                       allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"], allow_headers=["Content-Type", "If-None-Match"],
+                       expose_headers=["ETag"])
+    @app.middleware("http")
+    async def no_shared_api_cache(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path.startswith("/api/"):
+            attach_workspace(request, response)
+            response.headers["Cache-Control"] = "private, no-store"
+            response.headers.add_vary_header("Cookie")
+        return response
+
+    @app.exception_handler(RequestValidationError)
+    async def protect_secrets(request: Request, exc: RequestValidationError):
+        if request.url.path.startswith(("/api/session", "/api/push/")):
+            return JSONResponse({"detail": "请检查授权或订阅参数"}, status_code=422)
+        return await request_validation_exception_handler(request, exc)
+
+    app.include_router(auth_router)
+    app.include_router(router, dependencies=[Depends(authorize)])
+    app.include_router(investing_router, dependencies=[Depends(authorize)])
     return app
 
 

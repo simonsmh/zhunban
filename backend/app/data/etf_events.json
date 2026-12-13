@@ -1,0 +1,43 @@
+{
+  "splits": [
+    {
+      "symbol": "510500.SH",
+      "date": "2015-04-14",
+      "ratio": 0.28032483,
+      "rounding": "floor",
+      "source": "南方基金份额折算结果及恢复交易公告",
+      "url": "https://pdf.dfcfw.com/pdf/H2_AN201504150009203406_1.pdf"
+    },
+    {
+      "symbol": "510500.SH",
+      "date": "2022-08-26",
+      "ratio": 1.14539,
+      "rounding": "ceil",
+      "source": "南方基金份额拆分结果公告",
+      "url": "https://pdf.dfcfw.com/pdf/H2_AN202208291577764682_1.pdf"
+    }
+  ],
+  "suspensions": [
+    {
+      "symbol": "510500.SH",
+      "dates": ["2015-04-13", "2015-04-14"],
+      "source": "南方基金实施份额折算及相关业务安排公告",
+      "url": "https://pdf.dfcfw.com/pdf/H2_AN201504030009077186_1.pdf"
+    },
+    {
+      "symbol": "159915.SZ",
+      "dates": ["2021-02-08"],
+      "source": "易方达创业板 ETF 持有人大会计票日停牌公告",
+      "url": "https://pdf.dfcfw.com/pdf/H2_AN202102081459963456_1.pdf"
+    }
+  ],
+  "retired": [
+    {
+      "symbol": "530080.SH",
+      "halted": "2026-11-13",
+      "liquidation": "2026-11-16",
+      "source": "天弘上证180 ETF 持有人大会表决结果暨决议生效公告",
+      "url": "https://pdf.dfcfw.com/pdf/H2_AN202611141831712627_1.pdf"
+    }
+  ]
+}

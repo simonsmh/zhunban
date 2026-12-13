@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import math
-import random
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time, timedelta
@@ -19,16 +17,13 @@ from app.engine.calculator import (
     calc_emotion_temperature,
     calc_exact_limit_up_pct,
     calc_limit_up_price,
-    to_decimal,
 )
 from app.engine.rules import MarketRiskEvaluation, RuleEngine, StockOrderbookTick
 from app.engine.position_tracking import EXIT_START
 from app.services.adapters import (
     LiveOrderbookSnapshot,
-    OrderbookLevel,
     OrderbookStateTracker,
     UpstreamCircuitBreaker,
-    _enrich_kline_indicators,
     fetch_daily_kline_bars,
     fetch_eastmoney_indices_and_breadth,
     fetch_eastmoney_orderbook_single,
@@ -77,14 +72,21 @@ def poll_mode_for(now: datetime) -> str:
     if now.weekday() >= 5:
         return "off"
     t = now.time()
-    if MARKET_OPEN <= t < MARKET_CLOSE:
+    if MARKET_OPEN <= t < time(11, 31) or time(13) <= t < MARKET_CLOSE:
         return "fast"
     return "slow"
 
 
+def is_recent_book(book: LiveOrderbookSnapshot | None, now: datetime) -> bool:
+    if not book or not book.quote_at:
+        return False
+    stamp = book.quote_at.replace(tzinfo=MARKET_TIMEZONE) if book.quote_at.tzinfo is None else book.quote_at
+    return stamp.date() == now.date() and timedelta(0) <= now - stamp <= timedelta(seconds=45)
+
+
 def is_current_position_quote(book: LiveOrderbookSnapshot | None, now: datetime) -> bool:
     return (
-        book is not None and book.quote_at is not None
+        book is not None and book.quote_at is not None and is_recent_book(book, now)
         and book.quote_at.date() == now.date() and EXIT_START <= book.quote_at.time() <= now.time()
         and book.reported_open_price is not None and book.reported_open_price.is_finite()
         and book.reported_open_price > 0 and book.reported_prev_close is not None
@@ -107,11 +109,12 @@ class MarketOverviewSnapshot:
     trade_date: str
     updated_at: str
     freshness_tag: str  # 盘中实时 / 收盘定稿 / 非今日快照
-    data_source: str  # eastmoney_live / tencent_fallback / fuyao_index / simulated_replay / missing
+    data_source: str  # eastmoney_live / tencent_fallback / fuyao_index / missing
     data_source_label: str
     is_snapshot_delayed: bool
     scenario: str
     pools_source: str | None = None
+    observed_at: str = ""
 
     # 1. 顶部指数区
     indices: list[IndexQuote] = field(default_factory=list)
@@ -152,8 +155,17 @@ class MarketOverviewSnapshot:
 def evaluate_snapshot_risk(
     rule_engine: RuleEngine, snapshot: MarketOverviewSnapshot, now: datetime,
 ) -> MarketRiskEvaluation:
-    if snapshot.scenario == "live_feed" and snapshot.trade_date != now.date().isoformat():
-        return rule_engine.evaluate_market_p0(None, None, None, None)
+    if snapshot.scenario == "live_feed":
+        inactive = poll_mode_for(now) != "fast" or not (AUCTION_END <= now.time() < time(15))
+        expired = (snapshot.is_snapshot_delayed or snapshot.trade_date != now.date().isoformat()
+                   or not snapshot.observed_at
+                   or not timedelta(0) <= now - datetime.fromisoformat(snapshot.observed_at) <= timedelta(seconds=90))
+        if inactive or expired:
+            risk = rule_engine.evaluate_market_p0(None, None, None, None)
+            risk.cycle_label = "非交易时段" if inactive else "等待当日行情"
+            risk.veto_reasons = ["非交易时段，暂停信号" if inactive else "行情过期或缺失，暂停信号"]
+            risk.strategy_advice = risk.veto_reasons[0]
+            return risk
     return rule_engine.evaluate_market_p0(
         snapshot.broken_rate, snapshot.limit_down_count,
         snapshot.yesterday_lu_big_loss_ratio, snapshot.emotion_temp,
@@ -189,12 +201,14 @@ class MarketDataService:
 
     def __init__(self, rule_engine: RuleEngine) -> None:
         self.rule_engine = rule_engine
-        self.scenario: str = "live_feed"  # live_feed | launch_window | climax_p0_veto | ebb_nuclear | data_missing
+        self.scenario = "live_feed"
         self.em_breaker = UpstreamCircuitBreaker(fail_threshold=3, open_seconds=60.0)
         self.orderbook_tracker = OrderbookStateTracker()
         self._fuyao = FuyaoMarketData()
         self.shared_chart_cache: SharedChartCache | None = None
-        self._tick_counter: int = 0
+        self._book_requests: TTLCache[str, bool] = TTLCache(maxsize=512, ttl=30)
+        self._book_queue: set[str] = set()
+        self._book_worker: asyncio.Task | None = None
         self._locks: dict = {}
         self._kline_locks: WeakValueDictionary[tuple[asyncio.AbstractEventLoop, str], asyncio.Lock] = (
             WeakValueDictionary()
@@ -210,8 +224,7 @@ class MarketDataService:
         self._kline_cache: TTLCache[str, dict[str, Any]] = TTLCache(maxsize=128, ttl=120)
         self._intraday_cache: TTLCache[str, dict[str, Any]] = TTLCache(maxsize=128, ttl=20)
         self._upstream_chart_misses: TTLCache[str, bool] = TTLCache(maxsize=128, ttl=2)
-        self.latest_snapshot: MarketOverviewSnapshot = self._build_scenario_snapshot("data_missing")
-        self.latest_snapshot.scenario = "live_feed"
+        self.latest_snapshot: MarketOverviewSnapshot = self._missing_snapshot()
         self.latest_snapshot.freshness_tag = "初始化中"
         self.latest_snapshot.data_source_label = "正在获取首份实盘行情"
 
@@ -223,269 +236,21 @@ class MarketDataService:
         if now.weekday() >= 5:
             return "非今日快照"
         t = now.time()
+        if time(11, 31) <= t < time(13):
+            return "午间休市"
         if time(9, 15) <= t <= time(15, 0):
             return "盘中实时"
         if t >= time(15, 35):
             return "收盘定稿"
         return "非今日快照"
 
-    def _build_intraday_series(self, base_price: float, drift_pct: float) -> list[dict[str, Any]]:
-        today = date.today()
-        start_dt = datetime.combine(today, time(9, 30))
-        points: list[dict[str, Any]] = []
-        price = base_price
-        rng = random.Random(int(today.strftime("%Y%m%d")) + int(drift_pct * 100))
-        steps = 80
-        cum_pv = 0.0
-        for i in range(steps):
-            dt = start_dt + timedelta(minutes=i)
-            ts = int(dt.timestamp())
-            step_drift = (base_price * (drift_pct / 100.0)) / steps
-            noise = rng.uniform(-base_price * 0.0012, base_price * 0.0012)
-            wave = math.sin(i / 8.0) * base_price * 0.0018
-            price = round(price + step_drift + noise + wave * 0.08, 2)
-            cum_pv += price
-            vwap = round(cum_pv / (i + 1), 2)
-            vol = round(rng.uniform(1200, 9600) * (1.5 if i < 15 else 1.0), 0)
-            points.append(
-                {
-                    "time": ts,
-                    "label": dt.strftime("%H:%M"),
-                    "value": price,
-                    "price": price,
-                    "vwap": vwap,
-                    "volume": vol,
-                }
-            )
-        return points
-
-    def _build_scenario_snapshot(self, scenario: str) -> MarketOverviewSnapshot:
-        now = datetime.now(MARKET_TIMEZONE)
-        now_str = now.strftime("%H:%M:%S")
-        today_str = now.date().isoformat()
-        jitter = (self._tick_counter % 5 - 2) * 0.04
-
-        if scenario == "data_missing":
-            risk_eval = self.rule_engine.evaluate_market_p0(None, None, None, None)
-            return MarketOverviewSnapshot(
-                trade_date=today_str,
-                updated_at=now_str,
-                freshness_tag="盘中实时",
-                data_source="missing",
-                data_source_label="主备行情源均不可用（数据缺失）",
-                is_snapshot_delayed=True,
-                scenario=scenario,
-                indices=[
-                    IndexQuote("000001", "上证指数", None, None, None, "MISSING"),
-                    IndexQuote("399001", "深证成指", None, None, None, "MISSING"),
-                    IndexQuote("399006", "创业板指", None, None, None, "MISSING"),
-                ],
-                turnover_trillion=None,
-                emotion_temp=None,
-                up_count=None,
-                down_count=None,
-                flat_count=None,
-                limit_up_count=None,
-                limit_down_count=None,
-                broken_board_count=None,
-                seal_rate=None,
-                broken_rate=None,
-                yesterday_lu_avg_pct=None,
-                yesterday_lu_big_loss_ratio=None,
-                max_streak=None,
-                streak_2plus_count=None,
-                top_sector=None,
-                top_sector_count=None,
-                big_loss_count=None,
-                risk=asdict(risk_eval),
-                ladder=[],
-                sectors=[],
-                intraday_series=[],
-            )
-
-        if scenario == "climax_p0_veto":
-            limit_up = 45
-            broken = 63
-            seal_rate = round((limit_up / (limit_up + broken)) * 100.0, 1)
-            broken_rate = round(100.0 - seal_rate, 1)
-            limit_down = 9
-            big_loss = 21
-            up_count = 3420
-            down_count = 1580
-            ylu_big_loss_ratio = 28.4
-            temp = 87.0
-            risk_eval = self.rule_engine.evaluate_market_p0(
-                broken_rate=broken_rate,
-                limit_down_count=limit_down,
-                yesterday_lu_big_loss_ratio=ylu_big_loss_ratio,
-                emotion_temp=temp,
-            )
-            return MarketOverviewSnapshot(
-                trade_date=today_str,
-                updated_at=now_str,
-                freshness_tag="盘中实时",
-                data_source="eastmoney_live",
-                data_source_label="东方财富实时（演练：高潮分歧P0熔断）",
-                is_snapshot_delayed=True,
-                scenario=scenario,
-                indices=[
-                    IndexQuote("000001", "上证指数", round(3392.45 + jitter, 2), round(0.84 + jitter * 0.1, 2), 28.26),
-                    IndexQuote("399001", "深证成指", round(10812.30 + jitter, 2), round(1.12 + jitter * 0.1, 2), 119.75),
-                    IndexQuote("399006", "创业板指", round(2265.18 + jitter, 2), round(1.45 + jitter * 0.1, 2), 32.38),
-                ],
-                turnover_trillion=1.86,
-                emotion_temp=temp,
-                up_count=up_count,
-                down_count=down_count,
-                flat_count=112,
-                limit_up_count=limit_up,
-                limit_down_count=limit_down,
-                broken_board_count=broken,
-                seal_rate=seal_rate,
-                broken_rate=broken_rate,
-                yesterday_lu_avg_pct=1.82,
-                yesterday_lu_big_loss_ratio=ylu_big_loss_ratio,
-                max_streak=6,
-                streak_2plus_count=16,
-                top_sector="AI算力",
-                top_sector_count=11,
-                big_loss_count=big_loss,
-                risk=asdict(risk_eval),
-                ladder=[
-                    {"streak": 6, "stocks": [{"code": "002261", "name": "拓维信息", "sector": "AI算力"}]},
-                    {"streak": 4, "stocks": [{"code": "600410", "name": "华胜天成", "sector": "AI算力"}, {"code": "000603", "name": "盛达资源", "sector": "有色金属"}]},
-                    {"streak": 3, "stocks": [{"code": "002195", "name": "岩山科技", "sector": "AI应用"}, {"code": "603019", "name": "中科曙光", "sector": "AI算力"}]},
-                    {"streak": 2, "stocks": [{"code": "000977", "name": "浪潮信息", "sector": "AI算力"}, {"code": "600536", "name": "中国软件", "sector": "信创"}]},
-                ],
-                sectors=[
-                    {"name": "AI算力", "limit_up_count": 11, "avg_pct": 4.26},
-                    {"name": "有色金属", "limit_up_count": 8, "avg_pct": 3.18},
-                    {"name": "人形机器人", "limit_up_count": 6, "avg_pct": 2.41},
-                    {"name": "低空经济", "limit_up_count": 5, "avg_pct": 1.95},
-                ],
-                intraday_series=self._build_intraday_series(3364.19, 0.84),
-            )
-
-        if scenario == "ebb_nuclear":
-            limit_up = 22
-            broken = 29
-            seal_rate = round((limit_up / (limit_up + broken)) * 100.0, 1)
-            broken_rate = round(100.0 - seal_rate, 1)
-            limit_down = 18
-            big_loss = 34
-            up_count = 980
-            down_count = 4010
-            ylu_big_loss_ratio = 42.5
-            temp = calc_emotion_temperature(up_count, down_count, seal_rate, 3, 4, -2.6, limit_down, big_loss)
-            risk_eval = self.rule_engine.evaluate_market_p0(
-                broken_rate=broken_rate,
-                limit_down_count=limit_down,
-                yesterday_lu_big_loss_ratio=ylu_big_loss_ratio,
-                emotion_temp=temp,
-            )
-            return MarketOverviewSnapshot(
-                trade_date=today_str,
-                updated_at=now_str,
-                freshness_tag="盘中实时",
-                data_source="tencent_fallback",
-                data_source_label="腾讯备源快照（演练：退潮核按钮）",
-                is_snapshot_delayed=True,
-                scenario=scenario,
-                indices=[
-                    IndexQuote("000001", "上证指数", round(3258.12 + jitter, 2), round(-1.62 + jitter * 0.1, 2), -53.65),
-                    IndexQuote("399001", "深证成指", round(10218.40 + jitter, 2), round(-2.14 + jitter * 0.1, 2), -223.45),
-                    IndexQuote("399006", "创业板指", round(2102.85 + jitter, 2), round(-2.68 + jitter * 0.1, 2), -57.90),
-                ],
-                turnover_trillion=1.24,
-                emotion_temp=temp,
-                up_count=up_count,
-                down_count=down_count,
-                flat_count=122,
-                limit_up_count=limit_up,
-                limit_down_count=limit_down,
-                broken_board_count=broken,
-                seal_rate=seal_rate,
-                broken_rate=broken_rate,
-                yesterday_lu_avg_pct=-2.6,
-                yesterday_lu_big_loss_ratio=ylu_big_loss_ratio,
-                max_streak=3,
-                streak_2plus_count=4,
-                top_sector="黄金概念",
-                top_sector_count=4,
-                big_loss_count=big_loss,
-                risk=asdict(risk_eval),
-                ladder=[
-                    {"streak": 3, "stocks": [{"code": "600547", "name": "山东黄金", "sector": "黄金概念"}]},
-                    {"streak": 2, "stocks": [{"code": "002155", "name": "湖南黄金", "sector": "黄金概念"}]},
-                ],
-                sectors=[
-                    {"name": "黄金概念", "limit_up_count": 4, "avg_pct": 2.12},
-                    {"name": "电力", "limit_up_count": 3, "avg_pct": 0.85},
-                ],
-                intraday_series=self._build_intraday_series(3311.77, -1.62),
-            )
-
-        # Default: launch_window
-        limit_up = 64
-        broken = 20
-        seal_rate = round((limit_up / (limit_up + broken)) * 100.0, 1)
-        broken_rate = round(100.0 - seal_rate, 1)
-        limit_down = 3
-        big_loss = 6
-        up_count = 3680
-        down_count = 1320
-        ylu_big_loss_ratio = 8.5
-        temp = calc_emotion_temperature(up_count, down_count, seal_rate, 5, 14, 2.85, limit_down, big_loss)
-        risk_eval = self.rule_engine.evaluate_market_p0(
-            broken_rate=broken_rate,
-            limit_down_count=limit_down,
-            yesterday_lu_big_loss_ratio=ylu_big_loss_ratio,
-            emotion_temp=temp,
-        )
+    def _missing_snapshot(self) -> MarketOverviewSnapshot:
         return MarketOverviewSnapshot(
-            trade_date=today_str,
-            updated_at=now_str,
-            freshness_tag="盘中实时",
-            data_source="eastmoney_live",
-            data_source_label="演练快照（启动发酵）",
-            is_snapshot_delayed=True,
-            scenario=scenario,
-            indices=[
-                IndexQuote("000001", "上证指数", round(3356.82 + jitter, 2), round(0.76 + jitter * 0.08, 2), 25.32),
-                IndexQuote("399001", "深证成指", round(10684.55 + jitter, 2), round(1.18 + jitter * 0.08, 2), 124.60),
-                IndexQuote("399006", "创业板指", round(2238.40 + jitter, 2), round(1.52 + jitter * 0.08, 2), 33.51),
-            ],
-            turnover_trillion=1.58,
-            emotion_temp=temp,
-            up_count=up_count,
-            down_count=down_count,
-            flat_count=115,
-            limit_up_count=limit_up,
-            limit_down_count=limit_down,
-            broken_board_count=broken,
-            seal_rate=seal_rate,
-            broken_rate=broken_rate,
-            yesterday_lu_avg_pct=2.85,
-            yesterday_lu_big_loss_ratio=ylu_big_loss_ratio,
-            max_streak=5,
-            streak_2plus_count=14,
-            top_sector="人形机器人",
-            top_sector_count=13,
-            big_loss_count=big_loss,
-            risk=asdict(risk_eval),
-            ladder=[
-                {"streak": 5, "stocks": [{"code": "002472", "name": "双环传动", "sector": "人形机器人"}]},
-                {"streak": 4, "stocks": [{"code": "603728", "name": "鸣志电器", "sector": "人形机器人"}]},
-                {"streak": 3, "stocks": [{"code": "000603", "name": "盛达资源", "sector": "有色金属"}, {"code": "002896", "name": "中大力德", "sector": "人形机器人"}]},
-                {"streak": 2, "stocks": [{"code": "601100", "name": "恒立液压", "sector": "人形机器人"}, {"code": "002261", "name": "拓维信息", "sector": "AI算力"}, {"code": "600580", "name": "卧龙电驱", "sector": "人形机器人"}]},
-            ],
-            sectors=[
-                {"name": "人形机器人", "limit_up_count": 13, "avg_pct": 4.82},
-                {"name": "AI算力", "limit_up_count": 9, "avg_pct": 3.65},
-                {"name": "有色金属", "limit_up_count": 7, "avg_pct": 2.94},
-                {"name": "低空经济", "limit_up_count": 5, "avg_pct": 2.31},
-            ],
-            intraday_series=self._build_intraday_series(3331.50, 0.76),
+            trade_date="", updated_at="", freshness_tag="行情缺失", data_source="missing",
+            data_source_label="暂无可核验行情", is_snapshot_delayed=True, scenario="live_feed",
+            indices=[IndexQuote(c, name, None, None, None, "MISSING") for c, name in
+                     [("000001", "上证指数"), ("399001", "深证成指"), ("399006", "创业板指")]],
+            risk=asdict(self.rule_engine.evaluate_market_p0(None, None, None, None)),
         )
 
     async def _fetch_indices_and_breadth(
@@ -546,11 +311,6 @@ class MarketDataService:
         with 3-strike circuit breaker and strict MISSING sentinels (no zero-fill).
         """
         async with self._get_lock('main'):
-            self._tick_counter += 1
-            if self.scenario != "live_feed":
-                self.latest_snapshot = self._build_scenario_snapshot(self.scenario)
-                return self.latest_snapshot
-
             now_dt = datetime.now(MARKET_TIMEZONE)
             shared = self.shared_chart_cache
             pools_key = f"{POOLS_CACHE_KEY}:fuyao" if self._fuyao.enabled else POOLS_CACHE_KEY
@@ -603,19 +363,18 @@ class MarketDataService:
                     self._pools_cache = pools
                     self._pools_cache_date = now_dt.date()
 
-            if self.scenario != "live_feed":
-                return self.latest_snapshot
-
             if idx_payload is None and pools is None:
-                snap = self._build_scenario_snapshot("data_missing")
-                snap.scenario = "live_feed"
+                # Retain the last timestamp for display, never let it authorize a new signal.
+                snap = self.latest_snapshot if self.latest_snapshot.observed_at else self._missing_snapshot()
+                snap.is_snapshot_delayed = True
+                snap.freshness_tag = "上游不可用"
+                snap.risk = asdict(evaluate_snapshot_risk(self.rule_engine, snap, now_dt))
                 self.latest_snapshot = snap
                 self._pool_by_code = {}
-                self.last_snapshot_at = datetime.now(MARKET_TIMEZONE)
                 return snap
 
             now_str = datetime.now(MARKET_TIMEZONE).strftime("%H:%M:%S")
-            trade_date_str = (pools or {}).get("trade_date") or now_dt.date().isoformat()
+            trade_date_str = (pools or {}).get("trade_date") or (chart or {}).get("trade_date") or ""
             is_today = trade_date_str == now_dt.date().isoformat()
             self._pool_by_code = ((pools or {}).get("pool_by_code") or {}) if is_today else {}
 
@@ -700,7 +459,7 @@ class MarketDataService:
                 labels.append("扶摇涨跌停池" if pool_source == "fuyao_pools" else "东财涨跌停池")
 
             series = []
-            if chart:
+            if chart and chart.get("trade_date") == trade_date_str:
                 try:
                     series_date = date.fromisoformat(str(chart["trade_date"]))
                     for point in chart["intraday"]:
@@ -719,10 +478,11 @@ class MarketDataService:
             self.latest_snapshot = MarketOverviewSnapshot(
                 trade_date=trade_date_str,
                 updated_at=now_str,
-                freshness_tag=self._get_freshness_tag(trade_date_str),
+                observed_at=now_dt.isoformat(timespec="microseconds"),
+                freshness_tag=self._get_freshness_tag(trade_date_str) if trade_date_str else "交易日待核实",
                 data_source=index_source or pool_source or "missing",
-                data_source_label="实盘·" + "+".join(labels),
-                is_snapshot_delayed=not is_today or pools is None,
+                data_source_label=" + ".join(labels),
+                is_snapshot_delayed=not is_today or not _is_complete_pools_bundle(pools) or idx_payload is None,
                 scenario="live_feed",
                 pools_source=pool_source,
                 indices=indices,
@@ -771,6 +531,8 @@ class MarketDataService:
             return {}
 
         def accepts_quote(book: LiveOrderbookSnapshot) -> bool:
+            if book.stock_code not in norm_codes or book.quote_at is None:
+                return False
             if quote_filter is not None and not quote_filter(book):
                 return False
             if auction_date is None:
@@ -808,11 +570,15 @@ class MarketDataService:
                         result = await fetch_batch(client, missing_codes[offset:offset + batch_size])
                         fetched.update({code: book for code, book in result.items() if accepts_quote(book)})
 
-            for code, ob in fetched.items():
+            for code, ob in list(fetched.items()):
+                prior = self.live_orderbooks.get(code)
+                if prior and prior.quote_at and (not ob.quote_at or ob.quote_at < prior.quote_at):
+                    fetched.pop(code)
+                    continue
                 self.live_orderbooks[code] = ob
-                self.live_orderbook_meta[code] = self.orderbook_tracker.update(
+                self.live_orderbook_meta[code] = (self.orderbook_tracker.update(
                     ob, pool_meta=self._pool_by_code.get(code)
-                )
+                ) if is_recent_book(ob, datetime.now(MARKET_TIMEZONE)) else {})
 
             return fetched
 
@@ -839,53 +605,36 @@ class MarketDataService:
             "pct_change": ob.pct_change,
             "vwap": float(ob.vwap),
             "turnover_pct": ob.turnover_pct,
-            "float_cap_yi": ob.float_cap_yi,
+            "float_cap_yi": ob.reported_float_cap_yi,
             "vol_ratio": ob.vol_ratio,
             "bids": [asdict(b) for b in ob.bids],
             "asks": [asdict(a) for a in ob.asks],
             "source": ob.source,
-            "quote_time": ob.quote_time,
+            "quote_time": ob.quote_at.replace(tzinfo=MARKET_TIMEZONE).isoformat() if ob.quote_at else None,
         }
 
-    def _build_demo_daily_bars(
-        self, code: str, base_close: float, count: int = 60, drift_bias: float = 0.0015
-    ) -> list[dict[str, Any]]:
-        """Deterministic OHLCV daily K-line bars for simulated demo scenarios."""
-        rng = random.Random(f"kline:{code}:{self.scenario}")
-        today = date.today()
-        trading_days: list[date] = []
-        cursor = today
-        while len(trading_days) < count:
-            if cursor.weekday() < 5:
-                trading_days.append(cursor)
-            cursor -= timedelta(days=1)
-        trading_days.reverse()
+    def request_orderbooks(self, codes: list[str]) -> None:
+        """A GET never waits for provider IO. Concurrent misses coalesce into one background batch."""
+        for raw in codes:
+            code = normalize_stock_code(raw)
+            if code not in self._book_requests:
+                self._book_requests[code] = True
+                self._book_queue.add(code)
+        if self._book_queue and (not self._book_worker or self._book_worker.done()):
+            self._book_worker = asyncio.create_task(self._load_orderbooks())
 
-        closes_rev = [base_close]
-        for _ in range(count - 1):
-            prev = closes_rev[-1] / (1.0 + rng.uniform(-0.025, 0.028) + drift_bias)
-            closes_rev.append(max(1.0, prev))
-        closes = list(reversed(closes_rev))
+    async def _load_orderbooks(self) -> None:
+        while self._book_queue:
+            codes, self._book_queue = list(self._book_queue), set()
+            try:
+                await self.refresh_live_orderbooks(codes)
+            except Exception:
+                logger.exception("Order book refresh failed")
 
-        bars: list[dict[str, Any]] = []
-        for idx, d in enumerate(trading_days):
-            c = round(closes[idx], 2)
-            prev_c = closes[idx - 1] if idx > 0 else c * 0.99
-            o = round(prev_c * (1.0 + rng.uniform(-0.014, 0.014)), 2)
-            hi = round(max(o, c) * (1.0 + rng.uniform(0.002, 0.024)), 2)
-            lo = round(min(o, c) * (1.0 - rng.uniform(0.002, 0.022)), 2)
-            vol = round(rng.uniform(180000, 820000) * (1.4 if abs(c - o) / max(0.01, o) > 0.03 else 1.0), 0)
-            bars.append(
-                {
-                    "date": d.isoformat(),
-                    "open": o,
-                    "close": c,
-                    "high": hi,
-                    "low": lo,
-                    "volume": vol,
-                }
-            )
-        return _enrich_kline_indicators(bars)
+    async def stop(self) -> None:
+        if self._book_worker and not self._book_worker.done():
+            self._book_worker.cancel()
+            await asyncio.gather(self._book_worker, return_exceptions=True)
 
     async def get_kline_data(
         self,
@@ -900,23 +649,10 @@ class MarketDataService:
         Unified server-side K-line & Intraday data service (with TTLCache).
         In `live_feed` mode pulls Fuyao/EastMoney/Tencent daily bars and
         EastMoney/Tencent minute bars;
-        in `data_missing` returns MISSING status (no zero-fill).
+        unavailable charts are explicitly MISSING.
         """
         c_norm = normalize_stock_code(code)
         scenario = self.scenario
-        if scenario == "data_missing":
-            return {
-                "code": c_norm,
-                "name": fallback_name or c_norm,
-                "period": period,
-                "source": "missing",
-                "status": "MISSING",
-                "prev_close": None,
-                "limit_up_price": None,
-                "bars": [],
-                "intraday": [],
-            }
-
         cache = self._kline_cache if period == "day" else self._intraday_cache
         cache_code = code.strip().upper() if period == "day" else c_norm
         market_date = datetime.now(MARKET_TIMEZONE).date()
@@ -925,84 +661,32 @@ class MarketDataService:
         if cached is not None:
             return cached
 
-        if scenario == "live_feed":
-            lock_key = (asyncio.get_running_loop(), cache_key)
-            # Waiters hold the lock alive until the last request finishes.
-            lock = self._kline_locks.setdefault(lock_key, asyncio.Lock())
-            async with lock:
-                cached = cache.get(cache_key)
+        lock_key = (asyncio.get_running_loop(), cache_key)
+        # Waiters hold the lock alive until the last request finishes.
+        lock = self._kline_locks.setdefault(lock_key, asyncio.Lock())
+        async with lock:
+            cached = cache.get(cache_key)
+            if cached is not None:
+                return cached
+            shared = self.shared_chart_cache
+            shared_key = f"zhunban:kline:v2:{self._fuyao.enabled}:{cache_key}"
+            if shared is not None:
+                cached = await shared.get(shared_key)
                 if cached is not None:
                     return cached
-                shared = self.shared_chart_cache
-                shared_key = f"zhunban:kline:v1:{self._fuyao.enabled}:{cache_key}"
-                if shared is not None:
-                    cached = await shared.get(shared_key)
-                    if cached is not None:
-                        return cached
-                if cache_key not in self._upstream_chart_misses:
-                    payload = await self._fetch_live_kline(code, c_norm, period, limit, is_index)
-                    if payload is not None:
-                        cache[cache_key] = payload
-                        if shared is not None:
-                            await shared.set(shared_key, payload, int(cache.ttl))
-                        return payload
-                    self._upstream_chart_misses[cache_key] = True
+            if cache_key not in self._upstream_chart_misses:
+                payload = await self._fetch_live_kline(code, c_norm, period, limit, is_index)
+                if payload is not None:
+                    cache[cache_key] = payload
+                    if shared is not None:
+                        await shared.set(shared_key, payload, int(cache.ttl))
+                    return payload
+                self._upstream_chart_misses[cache_key] = True
 
-        # Scenario-aligned server-provided series for simulated/offline modes
-        idx_map = {q.code: q for q in self.latest_snapshot.indices}
-        if is_index and c_norm in idx_map and idx_map[c_norm].price is not None:
-            base_price = float(idx_map[c_norm].price or 3350.0)
-            pct = float(idx_map[c_norm].pct_change or 0.7)
-            name = idx_map[c_norm].name
-        else:
-            base_price = float(fallback_prev_close or 15.0)
-            pct = 4.5 if scenario != "ebb_nuclear" else -2.2
-            name = fallback_name or c_norm
-
-        lu_price = float(calc_limit_up_price(base_price)) if not is_index else None
-        if period == "intraday":
-            prev_c = round(base_price / (1.0 + pct / 100.0), 2) if is_index else base_price
-            pts = self._build_intraday_series(prev_c, pct)
-            intraday_pts = [
-                {
-                    "time": pt["label"],
-                    "price": pt["price"],
-                    "vwap": pt["vwap"],
-                    "volume": pt["volume"],
-                }
-                for pt in pts
-            ]
-            payload = {
-                "code": c_norm,
-                "name": name,
-                "period": "intraday",
-                "source": "server_snapshot",
-                "status": "OK",
-                "prev_close": prev_c,
-                "limit_up_price": lu_price,
-                "bars": [],
-                "intraday": intraday_pts,
-            }
-            if scenario != "live_feed":
-                cache[cache_key] = payload
-            return payload
-
-        drift = -0.002 if scenario == "ebb_nuclear" else 0.0018
-        bars = self._build_demo_daily_bars(c_norm, base_price, count=limit, drift_bias=drift)
-        payload = {
-            "code": c_norm,
-            "name": name,
-            "period": "day",
-            "source": "server_snapshot",
-            "status": "OK",
-            "prev_close": bars[-2]["close"] if len(bars) >= 2 else base_price,
-            "limit_up_price": lu_price,
-            "bars": bars,
-            "intraday": [],
+        return {
+            "code": c_norm, "name": fallback_name or c_norm, "period": period, "source": "missing",
+            "status": "MISSING", "prev_close": None, "limit_up_price": None, "bars": [], "intraday": [],
         }
-        if scenario != "live_feed":
-            cache[cache_key] = payload
-        return payload
 
     async def _fetch_live_kline(
         self, code: str, c_norm: str, period: str, limit: int, is_index: bool
@@ -1023,6 +707,7 @@ class MarketDataService:
                         "limit_up_price": lu,
                         "bars": [],
                         "intraday": res["intraday"],
+                        "trade_date": res.get("trade_date"),
                     }
             else:
                 res = await self._fuyao.daily_kline(client, code, count=limit, is_index=is_index)
@@ -1030,7 +715,7 @@ class MarketDataService:
                     res = await fetch_daily_kline_bars(client, c_norm, count=limit, is_index=is_index)
                 if res:
                     bars = res["bars"]
-                    pc = bars[-2]["close"] if len(bars) >= 2 else bars[-1]["open"]
+                    pc = bars[-2]["close"] if len(bars) >= 2 else None
                     lu = float(calc_limit_up_price(pc)) if (not is_index and pc) else None
                     return {
                         "code": c_norm,
@@ -1041,48 +726,10 @@ class MarketDataService:
                         "prev_close": pc,
                         "limit_up_price": lu,
                         "bars": bars,
+                        "trade_date": bars[-1]["date"],
                         "intraday": [],
                     }
         return None
-
-    def set_scenario(self, scenario: str) -> MarketOverviewSnapshot:
-        valid = {"launch_window", "climax_p0_veto", "ebb_nuclear", "data_missing", "live_feed"}
-        if scenario not in valid:
-            raise ValueError(f"Unsupported scenario: {scenario}")
-        self.scenario = scenario
-        if scenario != "live_feed":
-            self.latest_snapshot = self._build_scenario_snapshot(scenario)
-        else:
-            self.latest_snapshot.scenario = "live_feed"
-        return self.latest_snapshot
-
-    def _synthesize_l5_levels(
-        self, cur_price: Decimal, lu_price: Decimal, seal_wan: float, ask1_wan: float
-    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """Build clean 5-level Bid/Ask ladder for demo scenarios."""
-        cp = float(cur_price)
-        bids: list[dict[str, Any]] = []
-        asks: list[dict[str, Any]] = []
-        if cur_price >= lu_price and seal_wan > 0:
-            for i in range(5):
-                p = round(cp - i * 0.01, 2)
-                amt = round(seal_wan if i == 0 else max(80.0, seal_wan * (0.14 / (i + 1))), 1)
-                hands = int((amt * 10000.0) / (p * 100.0)) if p > 0 else 0
-                bids.append({"price": p, "hands": hands, "amount_wan": amt})
-                asks.append({"price": 0.0, "hands": 0, "amount_wan": 0.0})
-        else:
-            for i in range(5):
-                bp = round(cp - i * 0.01, 2)
-                b_amt = round(max(65.0, 260.0 - i * 35.0), 1)
-                bids.append(
-                    {"price": bp, "hands": int((b_amt * 10000.0) / (bp * 100.0)), "amount_wan": b_amt}
-                )
-                ap = round(min(float(lu_price), cp + (i + 1) * 0.01), 2)
-                a_amt = round(ask1_wan if i == 0 else max(90.0, ask1_wan * (0.65 + i * 0.12)), 1)
-                asks.append(
-                    {"price": ap, "hands": int((a_amt * 10000.0) / (ap * 100.0)), "amount_wan": a_amt}
-                )
-        return bids, asks
 
     def build_watchlist_live_tick(
         self,
@@ -1094,14 +741,16 @@ class MarketDataService:
         trigger_mode: str,
         is_active: bool,
         index_in_list: int = 0,
-    ) -> tuple[StockOrderbookTick, dict[str, Any]]:
+    ) -> tuple[StockOrderbookTick, dict[str, Any]] | None:
         """
         Return (StockOrderbookTick, extra_orderbook_payload).
         In `live_feed` mode uses real Tencent/EastMoney/Sina L5 orderbook + OrderbookStateTracker.
         """
         code_norm = normalize_stock_code(stock_code)
-        if self.scenario == "live_feed" and code_norm in self.live_orderbooks:
+        if code_norm in self.live_orderbooks and self.live_orderbooks[code_norm].quote_at:
             ob = self.live_orderbooks[code_norm]
+            if ob.turnover_pct is None or ob.turnover_pct < 0 or not (ob.reported_prev_close and ob.vwap > 0):
+                return None
             meta = self.live_orderbook_meta.get(code_norm, {})
             lu_price = calc_limit_up_price(ob.prev_close)
             tick = StockOrderbookTick(
@@ -1117,13 +766,14 @@ class MarketDataService:
                 ask1_decay_3s_pct=meta.get("ask1_decay_3s_pct", 0.0),
                 ask1_to_5_total_wan=ob.ask1_to_5_total_wan,
                 seal_amount_wan=meta.get("seal_amount_wan", ob.seal_amount_wan),
-                float_cap_yi=ob.float_cap_yi or float_cap_yi,
+                float_cap_yi=ob.reported_float_cap_yi or float_cap_yi,
                 sealed_seconds=meta.get("sealed_seconds", 0),
                 broken_count=meta.get("broken_count", 0),
                 max_pullback_after_break_pct=meta.get("max_pullback_after_break_pct", 0.0),
                 first_touch_time=meta.get("first_touch_time"),
                 sector=sector,
-                sector_limit_up_count=self.latest_snapshot.top_sector_count or 0,
+                sector_limit_up_count=next((row.get("limit_up_count") for row in self.latest_snapshot.sectors
+                                            if sector and row.get("name") == sector), None),
                 trigger_mode=trigger_mode,
                 is_in_active_watchlist=is_active,
             )
@@ -1131,116 +781,17 @@ class MarketDataService:
                 "bids": [asdict(b) for b in ob.bids],
                 "asks": [asdict(a) for a in ob.asks],
                 "orderbook_source": ob.source,
-                "quote_time": ob.quote_time,
+                "quote_time": ob.quote_at.replace(tzinfo=MARKET_TIMEZONE).isoformat() if ob.quote_at else None,
             }
             return tick, extra
 
-        # Deterministic demo scenario states
-        lu_price = calc_limit_up_price(prev_close)
-        slot = index_in_list % 5
-        wobble = Decimal(str(((self._tick_counter + index_in_list) % 3 - 1) * 0.01))
-
-        if slot == 0:
-            cur_price = lu_price
-            vwap = (prev_close * Decimal("1.062")).quantize(Decimal("0.01"))
-            ask1_wan = 0.0
-            ask1_decay = 100.0
-            ask1_5_wan = 0.0
-            seal_wan = 4280.0 + (self._tick_counter % 7) * 65.0
-            sealed_sec = 48 + (self._tick_counter * 2) % 90
-            broken_cnt = 0
-            pullback = 0.0
-            turnover = 14.2
-            first_touch = time(9, 42)
-        elif slot == 1:
-            cur_price = lu_price - Decimal("0.01")
-            vwap = (prev_close * Decimal("1.055")).quantize(Decimal("0.01"))
-            ask1_wan = 320.0
-            ask1_decay = 68.5
-            ask1_5_wan = 980.0
-            seal_wan = 0.0
-            sealed_sec = 0
-            broken_cnt = 0
-            pullback = 0.0
-            turnover = 18.6
-            first_touch = time(9, 54)
-        elif slot == 2:
-            cur_price = (prev_close * Decimal("1.0865") + wobble).quantize(Decimal("0.01"))
-            if cur_price >= lu_price:
-                cur_price = lu_price - Decimal("0.05")
-            vwap = (prev_close * Decimal("1.048")).quantize(Decimal("0.01"))
-            ask1_wan = 640.0
-            ask1_decay = 22.0
-            ask1_5_wan = 2460.0
-            seal_wan = 0.0
-            sealed_sec = 0
-            broken_cnt = 0
-            pullback = 0.0
-            turnover = 11.8
-            first_touch = None
-        elif slot == 3:
-            cur_price = lu_price
-            vwap = (prev_close * Decimal("1.071")).quantize(Decimal("0.01"))
-            ask1_wan = 0.0
-            ask1_decay = 95.0
-            ask1_5_wan = 0.0
-            seal_wan = 2950.0
-            sealed_sec = 25
-            broken_cnt = 1
-            pullback = 1.42
-            turnover = 22.4
-            first_touch = time(10, 12)
-        else:
-            cur_price = lu_price
-            vwap = (prev_close * Decimal("1.068")).quantize(Decimal("0.01"))
-            ask1_wan = 0.0
-            ask1_decay = 80.0
-            ask1_5_wan = 0.0
-            seal_wan = 1120.0
-            sealed_sec = 18
-            broken_cnt = 3
-            pullback = 3.8
-            turnover = 37.8
-            first_touch = time(10, 35)
-
-        pct = float(((cur_price - prev_close) / prev_close) * Decimal("100"))
-        tick = StockOrderbookTick(
-            stock_code=stock_code,
-            stock_name=stock_name,
-            prev_close=prev_close,
-            limit_up_price=lu_price,
-            current_price=cur_price,
-            pct_change=round(pct, 2),
-            vwap=vwap,
-            turnover_pct=turnover,
-            ask1_amount_wan=ask1_wan,
-            ask1_decay_3s_pct=ask1_decay,
-            ask1_to_5_total_wan=ask1_5_wan,
-            seal_amount_wan=seal_wan,
-            float_cap_yi=float_cap_yi,
-            sealed_seconds=sealed_sec,
-            broken_count=broken_cnt,
-            max_pullback_after_break_pct=pullback,
-            first_touch_time=first_touch,
-            sector=sector,
-            sector_limit_up_count=self.latest_snapshot.top_sector_count or 8,
-            trigger_mode=trigger_mode,
-            is_in_active_watchlist=is_active,
-        )
-        bids, asks = self._synthesize_l5_levels(cur_price, lu_price, seal_wan, ask1_wan)
-        extra = {
-            "bids": bids,
-            "asks": asks,
-            "orderbook_source": "simulated_l5",
-            "quote_time": datetime.now().strftime("%H:%M:%S"),
-        }
-        return tick, extra
+        return None
 
     def get_position_live_price(
         self, stock_code: str, prev_close: Decimal, was_sealed_yesterday: bool
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | None:
         code_norm = normalize_stock_code(stock_code)
-        if self.scenario == "live_feed" and code_norm in self.live_orderbooks:
+        if code_norm in self.live_orderbooks and self.live_orderbooks[code_norm].quote_at:
             ob = self.live_orderbooks[code_norm]
             lu = calc_limit_up_price(ob.prev_close)
             return {
@@ -1253,22 +804,4 @@ class MarketDataService:
                 "source": ob.source,
             }
 
-        pc = to_decimal(prev_close)
-        lu = calc_limit_up_price(pc)
-        if not was_sealed_yesterday:
-            open_p = (pc * Decimal("0.964")).quantize(Decimal("0.01"))
-            vwap = (pc * Decimal("0.972")).quantize(Decimal("0.01"))
-            cur_p = (pc * Decimal("0.958")).quantize(Decimal("0.01"))
-        else:
-            open_p = (pc * Decimal("1.042")).quantize(Decimal("0.01"))
-            vwap = (pc * Decimal("1.051")).quantize(Decimal("0.01"))
-            cur_p = (pc * Decimal("1.064")).quantize(Decimal("0.01"))
-        return {
-            "prev_close": pc,
-            "open_price": open_p,
-            "current_price": cur_p,
-            "vwap": vwap,
-            "limit_up_price": lu,
-            "exact_limit_up_pct": calc_exact_limit_up_pct(pc),
-            "source": "simulated_l5",
-        }
+        return None

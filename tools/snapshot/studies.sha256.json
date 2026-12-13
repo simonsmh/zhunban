@@ -1,0 +1,19 @@
+{
+  "capital/summary.csv": "e2f81459329e229dcaa3e1471a2f86dc8dfc8b154ccb21ef0e695e1880e9be46",
+  "capital/trades.csv": "8f566aecb79235ccd14f19037d8c59e8fdd59d065a3d597ab147657bfcd37ffb",
+  "cross/curves.csv": "52e3dd1e4aa8d2a4a19461fb2914690438eae23dc7192cf9be7688851bfa8408",
+  "cross/entries.csv": "ebcfab7effa2169d8c0c66777ec3ffbe6f3c511fcb5547f435dd5914d30e55ab",
+  "cross/executions.csv": "cfab0b7315660d2df1df71bd28078f8487c621838ae283114a50b4d2d620b109",
+  "cross/quotes.csv": "1cbca574b5b81a668dad09627e872c3b2b98fb7b4dcbac27d4bdc7b157d73f09",
+  "cross/summary.csv": "3f5fd44371ea2d29d138d07662dd0f165a2fbe9a055264604fe862985a47a2e1",
+  "execution/daily.csv": "c88c517b3093bf2874bad19f61e7bc85943415b203b2d64eba661e5072abca73",
+  "execution/notices.csv": "90a51d62d1e0d414aa7474e2a894a37311c26f981a497d4b0ea9de35b07b5ca4",
+  "execution/summary.csv": "2b005589d320739c77de5e2e4794f38e0df93eb02ac625d5cadfb7fbc6c7e61f",
+  "execution/trades.csv": "b1eb85392fc3e7b2370813c9db320dd2ef76d3523369b1114be83e1e7d0167e1",
+  "execution/windows.csv": "c4aad18d1ce595265605ac8698b3fc27b7f3c98b3c2b3ab48e31a44419464884",
+  "peer/curves.csv": "c9bef16b32bf71f7cfeba50ba39c2c06714c3eaaeb83a795b34d80c8b0cd088d",
+  "peer/notices.csv": "4c25ed2b2068d462c4cdd94b5de17d275605b8eecba6f11febda32fcb155a799",
+  "peer/selection.csv": "7a607b9647a335f85edd5364b125b5c8cef58ae714c292718298366f570204d8",
+  "peer/summary.csv": "732056226a64860bcecccfabab11385fdfd25e010e074cc28a17569778922956",
+  "peer/transactions.csv": "7472748e46059e9df6e45e27eca6ea62017f1843bd9dcfb15cdbcbfb0dbf6c2c"
+}

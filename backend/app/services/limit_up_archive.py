@@ -10,7 +10,7 @@ from app.db.market_archive import (
     ArchivedPool, archived_minute_keys, archived_pools, save_archived_minutes, save_archived_pools,
 )
 from app.services.fuyao import SHANGHAI
-from app.services.limit_up_backtest import closing_pool, is_limit_up_candidate
+from app.services.limit_up_backtest import break_pool, closing_pool, is_limit_up_candidate
 from app.services.portfolio_backtest import fetch_backtest_quotes, recent_backtest_sessions
 
 
@@ -50,7 +50,10 @@ async def archive_recent_limit_ups(db: AsyncSession, now: datetime) -> int:
         needed: dict[str, set[date]] = {}
         for pool in pools.values():
             wanted = closed.intersection((pool.trade_date, pool.next_trade_date))
-            for row in pool.rows:
+            if not wanted:
+                continue
+            broken = await break_pool(client, pool.trade_date, now)
+            for row in pool.rows + (broken["rows"] if broken else []):
                 code = row.get("c")
                 if is_limit_up_candidate(code, row.get("n"), row):
                     for day in wanted:

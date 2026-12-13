@@ -19,6 +19,8 @@ from time import monotonic
 from typing import Any, Literal
 
 from cachetools import TTLCache
+
+from app.access import current_access
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.engine.calculator import calc_limit_up_price, calc_trade_fees
@@ -51,6 +53,7 @@ def fixed_exit_signal(buy_price: Decimal, price: Decimal) -> str:
 class LimitUpSelection(BaseModel):
     model_config = ConfigDict(frozen=True)
 
+    include_broken: bool = True
     min_streak: int = Field(default=1, ge=1)
     max_streak: int | None = Field(default=None, ge=1)
     shares: int = Field(default=100, ge=100, le=10_000_000, multiple_of=100)
@@ -172,7 +175,7 @@ class ReplayExpired(ValueError):
 
 
 PositionExclusionReason = Literal[
-    "demo", "invalid_entry", "unavailable_session", "missing_market", "incomplete_window",
+    "demo", "invalid_entry", "ambiguous_close", "unavailable_session", "missing_market", "incomplete_window",
     "missing_entry_market", "unfilled_entry", "outside_price_range", "outside_market_cap_range", "missing_market_cap",
 ]
 
@@ -199,7 +202,9 @@ class LimitUpDayCoverage(BaseModel):
     buy_date: date
     session_date: date | None
     source: Literal["fuyao", "eastmoney"] | None = None
-    status: Literal["loaded", "missing_pool", "unavailable_session"]
+    status: Literal["loaded", "missing_pool", "missing_break_pool", "unavailable_session"]
+    break_source: Literal["fuyao", "eastmoney"] | None = None
+    broken_matches: int = 0
     matched: int | None = None
     missing_minutes: Literal["entry", "exit", "pending_exit"] | None = None
 
@@ -211,6 +216,8 @@ class LimitUpBacktestCoverage(PositionBacktestCoverage):
     requested_end_date: date | None = None
     archived_sessions: list[date] = Field(default_factory=list)
     archived_samples: int = 0
+    include_broken: bool = True
+    broken_samples: int = 0
 
 
 class InsufficientMarketSamples(ValueError):
@@ -248,21 +255,21 @@ REPLAY_TTL_SECONDS = 300
 MAX_REPLAYS = 2
 _replay_secret = secrets.token_bytes(32)
 _replay_lock = Lock()
-ReplayKey = tuple[str, date | None, date | None, int, LimitUpSelection | None]
+ReplayKey = tuple[str, str, date | None, date | None, int, LimitUpSelection | None]
 _replays: OrderedDict[ReplayKey, BacktestReplay] = OrderedDict()
-_timeline_runs: TTLCache[str, TimelineRun] = TTLCache(maxsize=8, ttl=1800)
+_timeline_runs: TTLCache[tuple[str, str], TimelineRun] = TTLCache(maxsize=8, ttl=1800)
 
 
 def store_timeline_run(run: TimelineRun) -> str:
     timeline_id = secrets.token_hex(16)
     with _replay_lock:
-        _timeline_runs[timeline_id] = run
+        _timeline_runs[current_access.get().account, timeline_id] = run
     return timeline_id
 
 
 def get_timeline_run(timeline_id: str) -> TimelineRun:
     with _replay_lock:
-        run = _timeline_runs.get(timeline_id)
+        run = _timeline_runs.get((current_access.get().account, timeline_id))
     if run is None:
         raise ReplayExpired("时间轴已过期，请重新运行回测")
     return run
@@ -285,7 +292,7 @@ def _minute(raw: str) -> int:
 
 
 def _replay_key(request: ExitBacktestRequest, replay_id: str) -> ReplayKey:
-    return replay_id, request.start_date, request.end_date, request.horizon_minutes, request.limit_up
+    return current_access.get().account, replay_id, request.start_date, request.end_date, request.horizon_minutes, request.limit_up
 
 
 def _store_replay(request: ExitBacktestRequest, replay_id: str, replay: BacktestReplay) -> None:
@@ -641,6 +648,19 @@ def _run_replay(
         "experiment": _measure(comparison, request.experiment, request.exit_policy),
         "optimized": optimized,
     }
+    if isinstance(replay.coverage, LimitUpBacktestCoverage):
+        # Conditioning entry on the eventual close would exclude failed attempts. Show this bias
+        # explicitly for the same comparison interval and with both exit methods.
+        groups = []
+        for sealed in (True, False):
+            group = [sample for sample in comparison if sample.entry.was_sealed == sealed]
+            if group:
+                groups.append({
+                    "sealed": sealed, "samples": len(group),
+                    "baseline": _measure(group, baseline),
+                    "experiment": _measure(group, request.experiment, request.exit_policy),
+                })
+        result["by_close"] = groups
     if replay.coverage is not None:
         result["coverage"] = replay.coverage
     if want_timeline:

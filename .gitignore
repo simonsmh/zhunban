@@ -20,3 +20,16 @@ frontend/out/
 .DS_Store
 .vscode/
 .idea/
+
+# Never include local session grants, token files, hot database journals or account exports.
+.access/
+*.token
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite3-wal
+*.sqlite3-shm
+
+# Local snapshots may contain licensed market data.
+tools/snapshot/*.html
+tools/snapshot/market*.json

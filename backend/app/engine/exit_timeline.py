@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import csv
+import io
 from collections import Counter, defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -7,7 +9,7 @@ from datetime import date, time
 from decimal import Decimal
 from typing import Any, Literal
 
-from app.engine.calculator import calc_limit_up_price
+from app.engine.calculator import calc_limit_up_price, calc_trade_fees
 from app.engine.exit_backtest import (
     FIXED_STOP_LOSS_PCT, FIXED_TAKE_PROFIT_PCT, ExcludedPosition, ExitPolicy, Sample, TimelineRun,
     fixed_exit_signal, get_timeline_run,
@@ -146,6 +148,42 @@ def _stock_points(
         prior_price = price
 
 
+def comparison_csv(timeline_id: str) -> str:
+    """Actual comparison set only. Unfilled orders and optimization training rows are not trades."""
+    run = get_timeline_run(timeline_id)
+    if not run.comparison:
+        raise LookupError("没有已模拟成交的可比样本")
+    variants = [("基准", run.baseline, "tracking"), ("实验", run.experiment, run.experiment_exit_policy)]
+    if run.best:
+        variants.append(("寻优", run.best, "tracking"))
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    columns = ["结果", "时间", "价格", "双边税费", "净盈亏", "触发条件"]
+    writer.writerow(["股票代码", "股票名称", "买入日", "模拟挂单时刻", "模拟成交时刻", "买入价", "股数",
+                     "买入金额", "当日收盘状态", "离场日", "离场日开盘价",
+                     *(name + field for name, _, _ in variants for field in columns)])
+    for sample in run.comparison:
+        e = sample.entry
+        entry = e.simulated_entry
+        if entry is None:
+            raise LookupError("缺少模拟买入明细")
+        name = e.name.strip()
+        if name.startswith(("=", "+", "-", "@")):
+            name = "'" + name
+        symbol = e.code + (".SH" if e.code.startswith("6") else ".SZ")
+        values = [symbol, name, e.entry_date, entry.order_at.strftime("%H:%M"), entry.filled_at.strftime("%H:%M"),
+                  e.buy_price, e.shares, sample.entry_cost, "封板" if e.was_sealed else "炸板", e.session_date, e.open_price]
+        for _, params, policy in variants:
+            point = next(p for p in _stock_points(sample, params, policy) if p.operation in ("SELL", "END_MARK"))
+            if point.price is None:
+                raise LookupError("缺少相应分钟行情")
+            fees = calc_trade_fees(e.buy_price, point.price, e.shares)
+            values.extend(["触发退出" if point.operation == "SELL" else "末价估值", point.moment[-5:], point.price,
+                           fees.fee_total, fees.net_pnl, point.guidance])
+        writer.writerow(values)
+    return "\ufeff" + buffer.getvalue()
+
+
 def _cases(
     run: TimelineRun, phase: TimelinePhase, scheme: TimelineScheme,
 ) -> tuple[tuple[Sample | ExcludedPosition, ...], ExitTrackingParameters, ExitPolicy]:
@@ -173,6 +211,7 @@ def _sample_label(sample_id: int, case: Sample | ExcludedPosition) -> dict[str, 
     return {
         "id": sample_id, "code": entry.code, "name": entry.name or entry.code,
         "buy_date": entry.entry_date, "session_date": entry.session_date, "filled": True,
+        "closed_sealed": entry.was_sealed,
     }
 
 

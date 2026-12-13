@@ -1,6 +1,8 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useState } from "react";
+import Link from "next/link";
+import { Heading, Refresh } from "@/components/Investing";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -20,7 +22,9 @@ import {
   YAxis,
 } from "recharts";
 import { api } from "@/lib/api";
-import { useMarket } from "@/components/MarketProvider";
+import { useResource, refresh } from "@/lib/resource";
+import { fmtAlertTime } from "@/lib/format";
+import { useMarket, useSession } from "@/components/MarketProvider";
 import { ModalOverlay } from "@/components/ModalOverlay";
 import { PositionExitSettings } from "@/components/PositionExitSettings";
 import { fmtCurrency, fmtNumber, fmtSignedPct, pctColorClass } from "@/lib/format";
@@ -28,55 +32,34 @@ import type { OpenPosition, TradeAnalytics, TradeLogItem } from "@/lib/types";
 
 export default function PortfolioPage() {
   const { refreshOverview } = useMarket();
-  const [positions, setPositions] = useState<OpenPosition[]>([]);
-  const [totalFloatPnl, setTotalFloatPnl] = useState(0);
-  const [analytics, setAnalytics] = useState<TradeAnalytics | null>(null);
-  const [trades, setTrades] = useState<TradeLogItem[]>([]);
+  const { data: session } = useSession();
+  const portfolio = useResource<Awaited<ReturnType<typeof api.getPositions>>>("/api/positions", 10000);
+  const attribution = useResource<TradeAnalytics>("/api/trades/analytics");
+  const history = useResource<{ items: TradeLogItem[] }>("/api/trades");
+  const positions = portfolio.data?.items ?? [];
+  const totalFloatPnl = portfolio.data?.total_float_pnl;
+  const analytics = attribution.data;
+  const trades = history.data?.items ?? [];
+  const [closeError, setCloseError] = useState("");
   const [closingPos, setClosingPos] = useState<OpenPosition | null>(null);
   const [sellPrice, setSellPrice] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  const loadAll = useCallback(async () => {
-    const [pRes, aRes, tRes] = await Promise.all([
-      api.getPositions(),
-      api.getTradeAnalytics(),
-      api.getTrades(),
-    ]);
-    setPositions(pRes.items);
-    setTotalFloatPnl(pRes.total_float_pnl);
-    setAnalytics(aRes);
-    setTrades(tRes.items);
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      const [pRes, aRes, tRes] = await Promise.all([
-        api.getPositions(),
-        api.getTradeAnalytics(),
-        api.getTrades(),
-      ]);
-      if (!cancelled) {
-        setPositions(pRes.items);
-        setTotalFloatPnl(pRes.total_float_pnl);
-        setAnalytics(aRes);
-        setTrades(tRes.items);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  const loadAll = () => Promise.all(["/api/positions", "/api/trades/analytics", "/api/trades"]
+    .map(key => refresh(key, true)));
 
   const handleClosePosition = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!closingPos) return;
     setSubmitting(true);
+    setCloseError("");
     try {
       await api.closePosition(closingPos.id, Number(sellPrice), !closingPos.was_sealed_yesterday);
       setClosingPos(null);
       await loadAll();
       await refreshOverview();
+    } catch {
+      setCloseError("结算失败，请核对卖出价和账户权限。");
     } finally {
       setSubmitting(false);
     }
@@ -121,17 +104,18 @@ export default function PortfolioPage() {
   };
 
   return (
-    <div className="space-y-5">
-      <div>
-        <h1 className="text-xl font-extrabold tracking-tight text-slate-900">
-          持仓跟踪、次日离场纪律与实盘归因
-        </h1>
-        <p className="text-xs text-slate-500 mt-1">
-          T+1 次日三档分时离场监控 · 全成本口径（双边佣金+过户费+卖出印花税）· 20 笔滚动 EV 与违纪代价量化
-        </p>
-        <a href="#exit-tracking" className="mt-2 inline-block text-xs font-semibold text-red-700 hover:underline">实盘离场跟踪设置</a>
-      </div>
+    <div className="short-work portfolio-pane">
+      <Heading title="持仓与归因" subtitle="次日 09:30–10:00 离场跟踪">
+        <div className="tools">
+          {session?.actions.includes("write") && <a href="#exit-tracking" className="text-btn">离场设置</a>}
+          <Refresh run={loadAll} busy={portfolio.busy || history.busy || attribution.busy} />
+        </div>
+      </Heading>
 
+      {session?.browser_workspace && <p className="footnote">这里仅记录持仓，不会下单。记录关联本浏览器，清除 Cookie 或换设备后无法找回。</p>}
+      {(portfolio.error || attribution.error || history.error) && <div className="warning" role="alert">
+        {portfolio.error || attribution.error || history.error}<button className="text-btn" onClick={loadAll}>重新获取</button>
+      </div>}
       {/* Cooling-Off Alert Banner */}
       {analytics?.cooling_off_active && (
         <div className="flex items-start gap-2.5 rounded-2xl bg-amber-50 border border-amber-200 p-4 text-xs text-amber-900">
@@ -147,19 +131,20 @@ export default function PortfolioPage() {
 
       {/* 1. Open Positions & Next-Day Exit Discipline */}
       <section className="card-surface p-5 space-y-3.5">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-bold text-slate-900">当前持仓与次日 09:30–10:00 分时离场监控</h2>
+        <div className="row-between wrap">
+          <h2>当前持仓</h2>
           <div className="text-xs text-slate-500">
-            持仓浮盈：
+            持仓浮盈
             <span className={`font-num font-bold ${pctColorClass(totalFloatPnl)}`}>
               {fmtCurrency(totalFloatPnl, true)}
             </span>
           </div>
         </div>
 
-        {positions.length === 0 ? (
-          <div className="py-10 text-center text-xs text-slate-400">
-            当前空仓，严守大盘风控等待主线出手窗口
+        {!portfolio.data ? <p>{portfolio.error ? "持仓读取失败" : "正在读取持仓…"}</p> : positions.length === 0 ? (
+          <div className="empty-positions">
+            <p>该账户暂无持仓记录</p>
+            {session?.actions.includes("record") && <Link className="text-btn" href="/watchlist">查看短线预案</Link>}
           </div>
         ) : (
           <div className="space-y-3">
@@ -184,13 +169,16 @@ export default function PortfolioPage() {
                       </span>
                     )}
                     {exitBadge(pos.exit_discipline.action)}
+                    {pos.quote_time && <small>{pos.current_price == null ? "上次报价" : "报价"} {fmtAlertTime(pos.quote_time)}</small>}
                   </div>
 
                   <button
                     type="button"
+                    disabled={!session?.actions.includes("record")}
                     onClick={() => {
+                      setCloseError("");
                       setClosingPos(pos);
-                      setSellPrice(pos.current_price.toFixed(2));
+                      setSellPrice(pos.current_price?.toFixed(2) ?? "");
                     }}
                     className="btn-tactile px-3.5 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 cursor-pointer"
                   >
@@ -202,7 +190,7 @@ export default function PortfolioPage() {
                   <div>
                     <span className="text-slate-400 block text-[11px]">成本 / 现价</span>
                     <span className="font-num font-bold text-slate-900 mt-0.5 block">
-                      {pos.buy_price.toFixed(2)} / {pos.current_price.toFixed(2)}
+                      {pos.buy_price.toFixed(2)} / {pos.current_price?.toFixed(2) ?? "—"}
                     </span>
                   </div>
                   <div>
@@ -222,7 +210,7 @@ export default function PortfolioPage() {
                         pos.exit_discipline.below_vwap ? "text-red-600" : "text-emerald-700"
                       }`}
                     >
-                      {pos.vwap.toFixed(2)} ({pos.exit_discipline.below_vwap ? "跌破均线" : "均线上方"})
+                      {pos.vwap == null ? "—" : pos.vwap.toFixed(2) + (pos.exit_discipline.below_vwap ? "（跌破均线）" : "（均线上方）")}
                     </span>
                   </div>
                   <div>
@@ -251,10 +239,10 @@ export default function PortfolioPage() {
         )}
       </section>
 
-      <PositionExitSettings onSaved={() => void loadAll().catch(() => undefined)} />
+      {session?.actions.includes("write") && <PositionExitSettings onSaved={() => void loadAll()} />}
 
       {/* 2. Analytics & Rolling 20-Trade EV Curve + Violation Cost */}
-      {analytics && (
+      {analytics && analytics.total_trades > 0 && (
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           <div className="lg:col-span-7 card-surface p-5 flex flex-col justify-between">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-3.5">
@@ -265,14 +253,14 @@ export default function PortfolioPage() {
                 </p>
               </div>
               <div className="font-num text-sm font-bold">
-                最新 EV：
+                最新 EV
                 <span className={pctColorClass(analytics.latest_rolling_ev)}>
-                  {fmtSignedPct(analytics.latest_rolling_ev)}
+                  {analytics.latest_rolling_ev == null ? "样本不足" : fmtSignedPct(analytics.latest_rolling_ev)}
                 </span>
               </div>
             </div>
 
-            <div className="w-full h-56">
+            {analytics.rolling_ev_curve.length > 0 && <div className="w-full h-56">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={analytics.rolling_ev_curve}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#E5E7EB" vertical={false} />
@@ -299,7 +287,7 @@ export default function PortfolioPage() {
                   />
                 </LineChart>
               </ResponsiveContainer>
-            </div>
+            </div>}
 
             {analytics.sample_warning && (
               <div className="mt-3 flex items-center gap-2 rounded-xl bg-amber-50 border border-amber-200/80 px-3 py-2 text-xs text-amber-900">
@@ -310,7 +298,7 @@ export default function PortfolioPage() {
           </div>
 
           <div className="lg:col-span-5 card-surface p-5 space-y-4">
-            <h2 className="text-sm font-bold text-slate-900">违纪代价归因（守纪 vs 违纪）</h2>
+            <h2 className="text-sm font-bold text-slate-900">按交易纪律归因</h2>
 
             <div className="grid grid-cols-2 gap-3">
               <div className="rounded-xl bg-emerald-50/75 border border-emerald-200/80 p-3.5">
@@ -322,7 +310,7 @@ export default function PortfolioPage() {
                 </div>
                 <div className="mt-1 text-[11px] text-emerald-700/85 font-num">
                   {analytics.disciplined_stats.count} 笔 · 胜率{" "}
-                  {fmtNumber(analytics.disciplined_stats.win_rate, 1, "%")}
+                  {analytics.disciplined_stats.count ? fmtNumber(analytics.disciplined_stats.win_rate, 1, "%") : "—"}
                 </div>
               </div>
 
@@ -335,7 +323,7 @@ export default function PortfolioPage() {
                 </div>
                 <div className="mt-1 text-[11px] text-red-700/85 font-num">
                   {analytics.undisciplined_stats.count} 笔 · 胜率{" "}
-                  {fmtNumber(analytics.undisciplined_stats.win_rate, 1, "%")}
+                  {analytics.undisciplined_stats.count ? fmtNumber(analytics.undisciplined_stats.win_rate, 1, "%") : "—"}
                 </div>
               </div>
             </div>
@@ -344,7 +332,7 @@ export default function PortfolioPage() {
               <div className="flex justify-between">
                 <span className="text-slate-500">综合实盘胜率 / 盈亏比</span>
                 <span className="font-num font-bold text-slate-900">
-                  {fmtNumber(analytics.win_rate, 1, "%")} / {fmtNumber(analytics.profit_loss_ratio, 2)}
+                  {fmtNumber(analytics.win_rate, 1, "%")} / {analytics.profit_loss_ratio == null ? "—" : fmtNumber(analytics.profit_loss_ratio, 2)}
                 </span>
               </div>
               <div className="space-y-1.5 pt-1">
@@ -368,10 +356,14 @@ export default function PortfolioPage() {
       {/* 3. Full Trade Logs (Responsive Mobile Cards + Desktop Table) */}
       <section className="card-surface overflow-hidden">
         <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-bold text-slate-900">历史实盘成交流水（全成本扣费口径）</h2>
+          <h2>已结算交易</h2>
           <span className="text-[11px] text-slate-400">已扣除双边佣金、过户费与卖出印花税</span>
         </div>
 
+        {!trades.length ? <div className="empty-positions">
+          <p>{history.error ? "流水暂不可用" : history.data ? "暂无已结算交易" : "正在读取交易…"}</p>
+          <p className="footnote">结算后可查看胜率和交易纪律归因。积累 20 笔后显示滚动收益曲线。</p>
+        </div> : <>
         {/* Mobile Cards */}
         <div className="md:hidden divide-y divide-slate-100">
           {trades.map((t) => (
@@ -471,6 +463,7 @@ export default function PortfolioPage() {
             </tbody>
           </table>
         </div>
+        </>}
       </section>
 
       {/* Close Position Modal */}
@@ -506,6 +499,7 @@ export default function PortfolioPage() {
             <p className="text-[11px] text-slate-500">
               系统将自动扣除双边佣金（最低5元）、过户费与卖出印花税（0.05%）并写入实盘归因流水。
             </p>
+            {closeError && <div className="warning" role="alert">{closeError}</div>}
             <div className="flex justify-end gap-2">
               <button
                 type="button"

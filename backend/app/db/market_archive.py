@@ -5,6 +5,7 @@ import json
 import zlib
 from dataclasses import dataclass
 from datetime import date
+from functools import lru_cache
 from typing import Any, Literal, cast
 
 from sqlalchemy import func, select, tuple_
@@ -60,12 +61,15 @@ async def archived_minute_keys(db: AsyncSession, dates: set[date]) -> set[Minute
     return {(day, code) for day, code in result}
 
 
+# Minutes are immutable and public. Share decoded data, never an account’s selection or outcome.
+@lru_cache(maxsize=1536)
+def _decode_tape(payload: bytes) -> TencentMinuteSession:
+    previous_close, *minutes = zlib.decompress(payload).decode("ascii").splitlines()
+    return parse_tencent_minute_session(previous_close, minutes)
+
+
 def _decode_minutes(rows: list[tuple[date, str, bytes]]) -> dict[MinuteKey, TencentMinuteSession]:
-    tapes = {}
-    for day, code, payload in rows:
-        previous_close, *minutes = zlib.decompress(payload).decode("ascii").splitlines()
-        tapes[day, code] = parse_tencent_minute_session(previous_close, minutes)
-    return tapes
+    return {(day, code): _decode_tape(payload) for day, code, payload in rows}
 
 
 async def archived_minutes(db: AsyncSession, keys: set[MinuteKey]) -> dict[MinuteKey, TencentMinuteSession]:

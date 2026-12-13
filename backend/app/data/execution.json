@@ -1,0 +1,957 @@
+{
+  "archive_hash": "00d8041033e0f651a28e1886014efacb50639593e86edd1f994b105e2902d609",
+  "base_hash": "d3d925d7d29bdf419349d7c3c647997cb255034157b09ec782106339dc3cfc08",
+  "checks": {
+    "books": 60,
+    "controls": 20,
+    "days": 100584,
+    "max_nav_error": 0.00999978125,
+    "prefixes": 165,
+    "trades": 13051
+  },
+  "criteria": {
+    "delay": true,
+    "delay_checks": 10,
+    "delay_met": 10,
+    "reduced_drawdown": 0,
+    "warning": false,
+    "warning_checks": 8,
+    "warning_met": 0
+  },
+  "notice_days": 373,
+  "notices": 595,
+  "periods": {
+    "development": {
+      "end": "2022-12-30",
+      "months": 72,
+      "standard": {
+        "close": {
+          "base": {
+            "annual_pct": 4.8877,
+            "commission": 783.96,
+            "drawdown_pct": -14.7977,
+            "ending_value": 266288.28,
+            "halts": 0,
+            "return_pct": 33.1441,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 164.86,
+            "trades": 150,
+            "units": 0,
+            "ytd_pct": null
+          },
+          "cross": {
+            "annual_pct": 6.0173,
+            "commission": 1048.03,
+            "drawdown_pct": -10.7396,
+            "ending_value": 283961.44,
+            "halts": 0,
+            "return_pct": 41.9807,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 156.92,
+            "trades": 204,
+            "units": 42700,
+            "ytd_pct": null
+          },
+          "guard": {
+            "annual_pct": 5.9735,
+            "commission": 1048.03,
+            "drawdown_pct": -10.7396,
+            "ending_value": 283258.62,
+            "halts": 0,
+            "return_pct": 41.6293,
+            "skipped_units": 2600,
+            "skips": 1,
+            "slippage": 149.34,
+            "trades": 204,
+            "units": 42600,
+            "ytd_pct": null
+          }
+        },
+        "open": {
+          "base": {
+            "annual_pct": 4.9259,
+            "commission": 788.82,
+            "drawdown_pct": -14.7021,
+            "ending_value": 266869.85,
+            "halts": 0,
+            "return_pct": 33.4349,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 163.53,
+            "trades": 151,
+            "units": 0,
+            "ytd_pct": null
+          },
+          "cross": {
+            "annual_pct": 6.0619,
+            "commission": 1052.89,
+            "drawdown_pct": -10.6994,
+            "ending_value": 284677.87,
+            "halts": 0,
+            "return_pct": 42.3389,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 156.64,
+            "trades": 205,
+            "units": 42800,
+            "ytd_pct": null
+          },
+          "guard": {
+            "annual_pct": 6.0271,
+            "commission": 1027.89,
+            "drawdown_pct": -10.6994,
+            "ending_value": 284119.21,
+            "halts": 0,
+            "return_pct": 42.0596,
+            "skipped_units": 2600,
+            "skips": 1,
+            "slippage": 154.4,
+            "trades": 200,
+            "units": 42700,
+            "ytd_pct": null
+          }
+        }
+      },
+      "start": "2017-01-03",
+      "stress": {
+        "close": {
+          "base": {
+            "annual_pct": 4.8724,
+            "commission": 868.65,
+            "drawdown_pct": -14.8169,
+            "ending_value": 266055.27,
+            "halts": 0,
+            "return_pct": 33.0276,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 660.17,
+            "trades": 154,
+            "units": 0,
+            "ytd_pct": null
+          },
+          "cross": {
+            "annual_pct": 5.9705,
+            "commission": 1123.91,
+            "drawdown_pct": -10.7319,
+            "ending_value": 283210.35,
+            "halts": 0,
+            "return_pct": 41.6052,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 601.13,
+            "trades": 208,
+            "units": 42600,
+            "ytd_pct": null
+          },
+          "guard": {
+            "annual_pct": 5.9315,
+            "commission": 1118.91,
+            "drawdown_pct": -10.7319,
+            "ending_value": 282584.62,
+            "halts": 0,
+            "return_pct": 41.2923,
+            "skipped_units": 2600,
+            "skips": 1,
+            "slippage": 598.67,
+            "trades": 207,
+            "units": 42500,
+            "ytd_pct": null
+          }
+        },
+        "open": {
+          "base": {
+            "annual_pct": 4.8968,
+            "commission": 848.48,
+            "drawdown_pct": -14.7266,
+            "ending_value": 266426.51,
+            "halts": 0,
+            "return_pct": 33.2133,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 660.31,
+            "trades": 150,
+            "units": 0,
+            "ytd_pct": null
+          },
+          "cross": {
+            "annual_pct": 6.0264,
+            "commission": 1095.71,
+            "drawdown_pct": -10.7025,
+            "ending_value": 284107.3,
+            "halts": 0,
+            "return_pct": 42.0536,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 627.29,
+            "trades": 202,
+            "units": 42700,
+            "ytd_pct": null
+          },
+          "guard": {
+            "annual_pct": 5.9922,
+            "commission": 1088.59,
+            "drawdown_pct": -10.7025,
+            "ending_value": 283558.8,
+            "halts": 0,
+            "return_pct": 41.7794,
+            "skipped_units": 2600,
+            "skips": 1,
+            "slippage": 596.21,
+            "trades": 201,
+            "units": 42600,
+            "ytd_pct": null
+          }
+        }
+      },
+      "warnings": 1
+    },
+    "early": {
+      "end": "2016-12-30",
+      "months": 28,
+      "standard": {
+        "close": {
+          "base": {
+            "annual_pct": 10.2633,
+            "commission": 339.98,
+            "drawdown_pct": -19.3594,
+            "ending_value": 251328.28,
+            "halts": 0,
+            "return_pct": 25.6641,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 114.04,
+            "trades": 61,
+            "units": 0,
+            "ytd_pct": null
+          },
+          "cross": {
+            "annual_pct": 9.62,
+            "commission": 474.95,
+            "drawdown_pct": -10.6633,
+            "ending_value": 247912.71,
+            "halts": 0,
+            "return_pct": 23.9564,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 109.84,
+            "trades": 89,
+            "units": 30600,
+            "ytd_pct": null
+          },
+          "guard": {
+            "annual_pct": 9.62,
+            "commission": 474.95,
+            "drawdown_pct": -10.6633,
+            "ending_value": 247912.71,
+            "halts": 0,
+            "return_pct": 23.9564,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 109.84,
+            "trades": 89,
+            "units": 30600,
+            "ytd_pct": null
+          }
+        },
+        "open": {
+          "base": {
+            "annual_pct": 10.2721,
+            "commission": 339.89,
+            "drawdown_pct": -19.2774,
+            "ending_value": 251375.13,
+            "halts": 0,
+            "return_pct": 25.6876,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 113.48,
+            "trades": 61,
+            "units": 0,
+            "ytd_pct": null
+          },
+          "cross": {
+            "annual_pct": 9.6325,
+            "commission": 474.91,
+            "drawdown_pct": -10.6941,
+            "ending_value": 247979.27,
+            "halts": 0,
+            "return_pct": 23.9896,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 109.83,
+            "trades": 89,
+            "units": 30600,
+            "ytd_pct": null
+          },
+          "guard": {
+            "annual_pct": 9.6325,
+            "commission": 474.91,
+            "drawdown_pct": -10.6941,
+            "ending_value": 247979.27,
+            "halts": 0,
+            "return_pct": 23.9896,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 109.83,
+            "trades": 89,
+            "units": 30600,
+            "ytd_pct": null
+          }
+        }
+      },
+      "start": "2014-09-01",
+      "stress": {
+        "close": {
+          "base": {
+            "annual_pct": 10.1632,
+            "commission": 384.93,
+            "drawdown_pct": -19.3828,
+            "ending_value": 250794.81,
+            "halts": 0,
+            "return_pct": 25.3974,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 434.87,
+            "trades": 60,
+            "units": 0,
+            "ytd_pct": null
+          },
+          "cross": {
+            "annual_pct": 9.4978,
+            "commission": 507.03,
+            "drawdown_pct": -10.6813,
+            "ending_value": 247267.3,
+            "halts": 0,
+            "return_pct": 23.6336,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 416.57,
+            "trades": 86,
+            "units": 30500,
+            "ytd_pct": null
+          },
+          "guard": {
+            "annual_pct": 9.4978,
+            "commission": 507.03,
+            "drawdown_pct": -10.6813,
+            "ending_value": 247267.3,
+            "halts": 0,
+            "return_pct": 23.6336,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 416.57,
+            "trades": 86,
+            "units": 30500,
+            "ytd_pct": null
+          }
+        },
+        "open": {
+          "base": {
+            "annual_pct": 10.2094,
+            "commission": 394.88,
+            "drawdown_pct": -19.2802,
+            "ending_value": 251040.95,
+            "halts": 0,
+            "return_pct": 25.5205,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 456.37,
+            "trades": 61,
+            "units": 0,
+            "ytd_pct": null
+          },
+          "cross": {
+            "annual_pct": 9.5358,
+            "commission": 517.03,
+            "drawdown_pct": -10.7101,
+            "ending_value": 247468.06,
+            "halts": 0,
+            "return_pct": 23.734,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 436.91,
+            "trades": 87,
+            "units": 30500,
+            "ytd_pct": null
+          },
+          "guard": {
+            "annual_pct": 9.5358,
+            "commission": 517.03,
+            "drawdown_pct": -10.7101,
+            "ending_value": 247468.06,
+            "halts": 0,
+            "return_pct": 23.734,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 436.91,
+            "trades": 87,
+            "units": 30500,
+            "ytd_pct": null
+          }
+        }
+      },
+      "warnings": 0
+    },
+    "full": {
+      "end": "2026-12-11",
+      "months": 148,
+      "standard": {
+        "close": {
+          "base": {
+            "annual_pct": 6.8644,
+            "commission": 1585.16,
+            "drawdown_pct": -19.5181,
+            "ending_value": 452111.23,
+            "halts": 0,
+            "return_pct": 126.0556,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 378.65,
+            "trades": 310,
+            "units": 0,
+            "ytd_pct": -9.7405
+          },
+          "cross": {
+            "annual_pct": 8.213,
+            "commission": 2214.95,
+            "drawdown_pct": -16.1616,
+            "ending_value": 527415.94,
+            "halts": 0,
+            "return_pct": 163.708,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 385.68,
+            "trades": 437,
+            "units": 41400,
+            "ytd_pct": -6.5745
+          },
+          "guard": {
+            "annual_pct": 8.1918,
+            "commission": 2129.95,
+            "drawdown_pct": -16.2933,
+            "ending_value": 526149.24,
+            "halts": 0,
+            "return_pct": 163.0746,
+            "skipped_units": 35100,
+            "skips": 15,
+            "slippage": 373.99,
+            "trades": 420,
+            "units": 40800,
+            "ytd_pct": -6.7445
+          }
+        },
+        "open": {
+          "base": {
+            "annual_pct": 6.8945,
+            "commission": 1610.36,
+            "drawdown_pct": -19.5762,
+            "ending_value": 453676.91,
+            "halts": 0,
+            "return_pct": 126.8385,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 380.02,
+            "trades": 315,
+            "units": 0,
+            "ytd_pct": -9.7699
+          },
+          "cross": {
+            "annual_pct": 8.2322,
+            "commission": 2194.91,
+            "drawdown_pct": -16.2164,
+            "ending_value": 528568.64,
+            "halts": 1,
+            "return_pct": 164.2843,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 384.03,
+            "trades": 433,
+            "units": 41000,
+            "ytd_pct": -6.6391
+          },
+          "guard": {
+            "annual_pct": 8.209,
+            "commission": 2129.91,
+            "drawdown_pct": -16.3262,
+            "ending_value": 527177.7,
+            "halts": 1,
+            "return_pct": 163.5888,
+            "skipped_units": 34500,
+            "skips": 14,
+            "slippage": 372.28,
+            "trades": 420,
+            "units": 40900,
+            "ytd_pct": -6.7485
+          }
+        }
+      },
+      "start": "2014-09-01",
+      "stress": {
+        "close": {
+          "base": {
+            "annual_pct": 6.8321,
+            "commission": 1689.87,
+            "drawdown_pct": -19.5731,
+            "ending_value": 450436.25,
+            "halts": 0,
+            "return_pct": 125.2181,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 1473.33,
+            "trades": 312,
+            "units": 0,
+            "ytd_pct": -9.7774
+          },
+          "cross": {
+            "annual_pct": 8.1688,
+            "commission": 2285.58,
+            "drawdown_pct": -16.2021,
+            "ending_value": 524773.54,
+            "halts": 0,
+            "return_pct": 162.3868,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 1517.15,
+            "trades": 435,
+            "units": 41200,
+            "ytd_pct": -6.632
+          },
+          "guard": {
+            "annual_pct": 8.1494,
+            "commission": 2213.83,
+            "drawdown_pct": -16.3182,
+            "ending_value": 523619.45,
+            "halts": 0,
+            "return_pct": 161.8097,
+            "skipped_units": 34800,
+            "skips": 15,
+            "slippage": 1474.3,
+            "trades": 420,
+            "units": 40600,
+            "ytd_pct": -6.7453
+          }
+        },
+        "open": {
+          "base": {
+            "annual_pct": 6.8712,
+            "commission": 1698.92,
+            "drawdown_pct": -19.5696,
+            "ending_value": 452464.24,
+            "halts": 0,
+            "return_pct": 126.2321,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 1524.19,
+            "trades": 312,
+            "units": 0,
+            "ytd_pct": -9.795
+          },
+          "cross": {
+            "annual_pct": 8.1954,
+            "commission": 2318.22,
+            "drawdown_pct": -16.2264,
+            "ending_value": 526364.9,
+            "halts": 1,
+            "return_pct": 163.1824,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 1556.46,
+            "trades": 440,
+            "units": 40800,
+            "ytd_pct": -6.6667
+          },
+          "guard": {
+            "annual_pct": 8.1757,
+            "commission": 2240.47,
+            "drawdown_pct": -16.358,
+            "ending_value": 525184.14,
+            "halts": 1,
+            "return_pct": 162.5921,
+            "skipped_units": 34000,
+            "skips": 13,
+            "slippage": 1516.57,
+            "trades": 424,
+            "units": 40800,
+            "ytd_pct": -6.8037
+          }
+        }
+      },
+      "warnings": 23
+    },
+    "since2017": {
+      "end": "2026-12-11",
+      "months": 120,
+      "standard": {
+        "close": {
+          "base": {
+            "annual_pct": 6.0266,
+            "commission": 1258.96,
+            "drawdown_pct": -19.5135,
+            "ending_value": 357952.32,
+            "halts": 0,
+            "return_pct": 78.9762,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 269.42,
+            "trades": 245,
+            "units": 0,
+            "ytd_pct": -9.7626
+          },
+          "cross": {
+            "annual_pct": 7.9843,
+            "commission": 1793.03,
+            "drawdown_pct": -16.1679,
+            "ending_value": 429400.68,
+            "halts": 0,
+            "return_pct": 114.7003,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 303.96,
+            "trades": 353,
+            "units": 33700,
+            "ytd_pct": -6.5975
+          },
+          "guard": {
+            "annual_pct": 7.9519,
+            "commission": 1723.03,
+            "drawdown_pct": -16.3352,
+            "ending_value": 428119.03,
+            "halts": 0,
+            "return_pct": 114.0595,
+            "skipped_units": 28300,
+            "skips": 14,
+            "slippage": 288.72,
+            "trades": 339,
+            "units": 33200,
+            "ytd_pct": -6.7619
+          }
+        },
+        "open": {
+          "base": {
+            "annual_pct": 6.0824,
+            "commission": 1273.82,
+            "drawdown_pct": -19.5424,
+            "ending_value": 359832.4,
+            "halts": 0,
+            "return_pct": 79.9162,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 267.73,
+            "trades": 248,
+            "units": 0,
+            "ytd_pct": -9.7681
+          },
+          "cross": {
+            "annual_pct": 8.0284,
+            "commission": 1787.89,
+            "drawdown_pct": -16.2135,
+            "ending_value": 431147.89,
+            "halts": 1,
+            "return_pct": 115.5739,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 302.49,
+            "trades": 352,
+            "units": 33400,
+            "ytd_pct": -6.6674
+          },
+          "guard": {
+            "annual_pct": 8.0134,
+            "commission": 1707.89,
+            "drawdown_pct": -16.3136,
+            "ending_value": 430553.1,
+            "halts": 1,
+            "return_pct": 115.2765,
+            "skipped_units": 28300,
+            "skips": 14,
+            "slippage": 294.59,
+            "trades": 336,
+            "units": 33400,
+            "ytd_pct": -6.769
+          }
+        }
+      },
+      "start": "2017-01-03",
+      "stress": {
+        "close": {
+          "base": {
+            "annual_pct": 6.0082,
+            "commission": 1368.5,
+            "drawdown_pct": -19.5644,
+            "ending_value": 357335.78,
+            "halts": 0,
+            "return_pct": 78.6679,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 1050.82,
+            "trades": 251,
+            "units": 0,
+            "ytd_pct": -9.809
+          },
+          "cross": {
+            "annual_pct": 7.9385,
+            "commission": 1898.88,
+            "drawdown_pct": -16.1931,
+            "ending_value": 427593.09,
+            "halts": 0,
+            "return_pct": 113.7965,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 1185.91,
+            "trades": 357,
+            "units": 33600,
+            "ytd_pct": -6.6463
+          },
+          "guard": {
+            "annual_pct": 7.9169,
+            "commission": 1783.32,
+            "drawdown_pct": -16.3194,
+            "ending_value": 426739.65,
+            "halts": 0,
+            "return_pct": 113.3698,
+            "skipped_units": 28200,
+            "skips": 14,
+            "slippage": 1067.33,
+            "trades": 336,
+            "units": 33100,
+            "ytd_pct": -6.7785
+          }
+        },
+        "open": {
+          "base": {
+            "annual_pct": 6.0495,
+            "commission": 1323.65,
+            "drawdown_pct": -19.6026,
+            "ending_value": 358724.64,
+            "halts": 0,
+            "return_pct": 79.3623,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 1049.81,
+            "trades": 242,
+            "units": 0,
+            "ytd_pct": -9.8205
+          },
+          "cross": {
+            "annual_pct": 8.0023,
+            "commission": 1876.19,
+            "drawdown_pct": -16.2233,
+            "ending_value": 430112.01,
+            "halts": 1,
+            "return_pct": 115.056,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 1216.59,
+            "trades": 352,
+            "units": 33400,
+            "ytd_pct": -6.6597
+          },
+          "guard": {
+            "annual_pct": 7.9795,
+            "commission": 1791.18,
+            "drawdown_pct": -16.3416,
+            "ending_value": 429209.85,
+            "halts": 1,
+            "return_pct": 114.6049,
+            "skipped_units": 28100,
+            "skips": 13,
+            "slippage": 1155.55,
+            "trades": 335,
+            "units": 33300,
+            "ytd_pct": -6.7904
+          }
+        }
+      },
+      "warnings": 23
+    },
+    "validation": {
+      "end": "2026-12-11",
+      "months": 48,
+      "standard": {
+        "close": {
+          "base": {
+            "annual_pct": 7.6687,
+            "commission": 492.91,
+            "drawdown_pct": -19.5352,
+            "ending_value": 267745.27,
+            "halts": 0,
+            "return_pct": 33.8726,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 118.52,
+            "trades": 92,
+            "units": 0,
+            "ytd_pct": -9.7917
+          },
+          "cross": {
+            "annual_pct": 10.9608,
+            "commission": 742.78,
+            "drawdown_pct": -16.1931,
+            "ending_value": 301552.15,
+            "halts": 0,
+            "return_pct": 50.7761,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 146.4,
+            "trades": 143,
+            "units": 23700,
+            "ytd_pct": -6.6365
+          },
+          "guard": {
+            "annual_pct": 10.9546,
+            "commission": 667.78,
+            "drawdown_pct": -16.3358,
+            "ending_value": 301486.07,
+            "halts": 0,
+            "return_pct": 50.743,
+            "skipped_units": 18300,
+            "skips": 13,
+            "slippage": 141.08,
+            "trades": 128,
+            "units": 23400,
+            "ytd_pct": -6.7879
+          }
+        },
+        "open": {
+          "base": {
+            "annual_pct": 7.8125,
+            "commission": 492.84,
+            "drawdown_pct": -19.5482,
+            "ending_value": 269159.54,
+            "halts": 0,
+            "return_pct": 34.5798,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 119.31,
+            "trades": 92,
+            "units": 0,
+            "ytd_pct": -9.7605
+          },
+          "cross": {
+            "annual_pct": 11.032,
+            "commission": 727.74,
+            "drawdown_pct": -16.2418,
+            "ending_value": 302317.11,
+            "halts": 1,
+            "return_pct": 51.1586,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 145.98,
+            "trades": 140,
+            "units": 23400,
+            "ytd_pct": -6.6956
+          },
+          "guard": {
+            "annual_pct": 11.0435,
+            "commission": 667.74,
+            "drawdown_pct": -16.3265,
+            "ending_value": 302440.22,
+            "halts": 1,
+            "return_pct": 51.2201,
+            "skipped_units": 17800,
+            "skips": 12,
+            "slippage": 141.57,
+            "trades": 128,
+            "units": 23400,
+            "ytd_pct": -6.7991
+          }
+        }
+      },
+      "start": "2023-01-03",
+      "stress": {
+        "close": {
+          "base": {
+            "annual_pct": 7.6302,
+            "commission": 548.03,
+            "drawdown_pct": -19.5623,
+            "ending_value": 267366.97,
+            "halts": 0,
+            "return_pct": 33.6835,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 470.61,
+            "trades": 92,
+            "units": 0,
+            "ytd_pct": -9.8197
+          },
+          "cross": {
+            "annual_pct": 10.9219,
+            "commission": 807.17,
+            "drawdown_pct": -16.2318,
+            "ending_value": 301135.24,
+            "halts": 0,
+            "return_pct": 50.5676,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 585.62,
+            "trades": 143,
+            "units": 23600,
+            "ytd_pct": -6.6857
+          },
+          "guard": {
+            "annual_pct": 10.9197,
+            "commission": 742.17,
+            "drawdown_pct": -16.3513,
+            "ending_value": 301111.0,
+            "halts": 0,
+            "return_pct": 50.5555,
+            "skipped_units": 18000,
+            "skips": 13,
+            "slippage": 567.36,
+            "trades": 130,
+            "units": 23300,
+            "ytd_pct": -6.8169
+          }
+        },
+        "open": {
+          "base": {
+            "annual_pct": 7.742,
+            "commission": 538.19,
+            "drawdown_pct": -19.6195,
+            "ending_value": 268465.54,
+            "halts": 0,
+            "return_pct": 34.2328,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 472.27,
+            "trades": 90,
+            "units": 0,
+            "ytd_pct": -9.8331
+          },
+          "cross": {
+            "annual_pct": 10.9844,
+            "commission": 792.39,
+            "drawdown_pct": -16.2828,
+            "ending_value": 301805.56,
+            "halts": 1,
+            "return_pct": 50.9028,
+            "skipped_units": 0,
+            "skips": 0,
+            "slippage": 583.18,
+            "trades": 140,
+            "units": 23400,
+            "ytd_pct": -6.7338
+          },
+          "guard": {
+            "annual_pct": 10.9833,
+            "commission": 732.16,
+            "drawdown_pct": -16.3748,
+            "ending_value": 301793.02,
+            "halts": 1,
+            "return_pct": 50.8965,
+            "skipped_units": 17400,
+            "skips": 11,
+            "slippage": 564.74,
+            "trades": 128,
+            "units": 23400,
+            "ytd_pct": -6.8377
+          }
+        }
+      },
+      "warnings": 22
+    }
+  },
+  "protocol": "7212c7e5bbb2296e00feff1414b3b87d8275ce4e979e27878ed061dc818385a3",
+  "through": "2026-12-11"
+}

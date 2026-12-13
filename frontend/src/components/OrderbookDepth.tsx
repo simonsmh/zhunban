@@ -14,7 +14,6 @@ const SOURCE_LABELS: Record<string, string> = {
   eastmoney_l5: "东财五档",
   tencent_l5: "腾讯五档",
   sina_l5: "新浪五档",
-  simulated_l5: "演练五档",
 };
 
 export function OrderbookDepth({ bids, asks, source, quoteTime }: OrderbookDepthProps) {

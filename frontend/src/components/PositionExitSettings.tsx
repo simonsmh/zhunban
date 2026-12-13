@@ -32,7 +32,7 @@ export function PositionExitSettings({ onSaved }: { onSaved: () => void }) {
 
   return (
     <section id="exit-tracking" className="card-surface scroll-mt-[calc(var(--app-header-height,3.5rem)+1rem)] space-y-3 p-4 sm:p-5">
-      <h2 className="text-sm font-bold text-slate-900">实盘离场跟踪设置</h2>
+      <h2 className="text-sm font-bold text-slate-900">离场跟踪设置</h2>
       <p className="text-xs text-slate-500">保存后应用于 T+1 持仓跟踪与 P1 提醒。</p>
       {draft && profile ? (
         <>

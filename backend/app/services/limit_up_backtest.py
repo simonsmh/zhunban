@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal, DecimalException
 from typing import Any
 
@@ -9,6 +9,8 @@ from cachetools import TTLCache
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import get_settings
+from app.db.datasets import read_dataset, save_dataset
 from app.db.market_archive import (
     MinuteKey, PoolSource, archived_minute_dates, archived_minutes, archived_pool_links, archived_pools,
 )
@@ -19,6 +21,7 @@ from app.engine.exit_backtest import (
 )
 from app.engine.position_tracking import EXIT_START
 from app.services.adapters import TencentMinuteSession, fetch_eastmoney_closing_limit_ups
+from app.services.etf_board import etf_board
 from app.services.fuyao import FuyaoMarketData, SHANGHAI
 from app.services.portfolio_backtest import BacktestMarketUnavailable, fetch_backtest_quotes, recent_backtest_sessions
 
@@ -38,7 +41,7 @@ async def closing_pool(
             eastmoney = {row["c"]: row for row in await _eastmoney_pool(client, day) or []}
             # Only use the same day's valuation with a matching unadjusted closing price.
             rows = [
-                {**row, "tshare": other.get("tshare")}
+                {**row, "tshare": other.get("tshare"), "ltsz": other.get("ltsz")}
                 if (other := eastmoney.get(row["c"])) and _buy_price(row, "fuyao") == _buy_price(other, "eastmoney")
                 else row
                 for row in rows
@@ -55,6 +58,45 @@ async def _eastmoney_pool(client: httpx.AsyncClient, day: date) -> list[dict[str
         if rows is not None:
             _closing_pools[day] = rows
     return rows
+
+
+async def break_pool(client: httpx.AsyncClient, day: date, now: datetime) -> dict | None:
+    """Collect securities that touched a limit but closed below it. Keep the raw close for tape checks."""
+    key = f"limit.break.v1.{day}"
+    stored = await read_dataset(key)
+    if stored and stored.get("date") == day.isoformat():
+        return stored
+    if not get_settings().enable_live_upstream or day > now.date() or (day == now.date() and now.time() < time(15, 10)):
+        return None
+    primary, alternate = await asyncio.gather(
+        _fuyao._limit_pool(client, "break", day, now, for_archive=True),
+        fetch_eastmoney_closing_limit_ups(client, day, broken=True),
+    )
+    if primary is None and not alternate:
+        # Empty historic Eastmoney pages may indicate an expired provider window.
+        return None
+    east = {row["c"]: row for row in alternate or []}
+    candidates = {row["c"]: row for row in primary or []}
+    rows = []
+    for code in sorted(candidates.keys() | east.keys()):
+        quote, other = candidates.get(code), east.get(code)
+        base = quote or other
+        if not base or not is_limit_up_candidate(code, base.get("n"), base):
+            continue
+        primary_price = _buy_price(quote, "fuyao") if quote else None
+        closing = _buy_price(other, "eastmoney") if other else None
+        if primary_price and closing and primary_price != closing:
+            return None
+        price = primary_price or closing
+        if price is None:
+            return None
+        rows.append({"c": code, "n": base["n"], "close_price": str(price), "broken": True,
+                     "ztp": other.get("ztp") if other else None,
+                     "tshare": other.get("tshare") if other else None})
+    result = {"date": day.isoformat(), "rows": rows, "source": "fuyao" if primary is not None else "eastmoney",
+              "supplemented": bool(alternate)}
+    await save_dataset(key, result)
+    return result
 
 
 async def _load_quotes(
@@ -102,19 +144,60 @@ def is_limit_up_candidate(code: Any, name: Any, row: dict[str, Any]) -> bool:
     )
 
 
+async def prior_close_references(
+    db: AsyncSession, codes: list[str], signal: date, target: date,
+) -> dict[str, tuple[Decimal, float, str]]:
+    """Only for preparing the following session. Never a source for an auction, trade or live signal."""
+    now = datetime.now(SHANGHAI)
+    if ((target <= now.date() and (target != now.date() or now.time() >= time(9, 25)))
+            or signal >= target or target not in etf_board.calendar
+            or max((d for d in etf_board.calendar if d < target), default=None) != signal):
+        return {}
+    pool = (await archived_pools(db, signal, signal)).get(signal)
+    if not pool or pool.next_trade_date not in (None, target):
+        return {}
+    tapes = await archived_minutes(db, {(signal, code) for code in codes})
+    verified = {}
+    for row in pool.rows:
+        code = row.get("c")
+        tape = tapes.get((signal, code))
+        if (not tape or not tape.prev_close or not is_limit_up_candidate(code, row.get("n"), row)
+                or type(row.get("lbc")) is not int or row["lbc"] < 2):
+            continue
+        price = _buy_price(row, pool.source)
+        if price is None or tape.close_price != price or price != calc_limit_up_price(tape.prev_close):
+            continue
+        try:
+            cap, total = Decimal(str(row.get("ltsz"))), Decimal(str(row.get("tshare")))
+            if not cap.is_finite() or not total.is_finite() or not (
+                1_000_000 <= min(cap, total) <= max(cap, total) <= 100_000_000_000_000
+            ):
+                continue
+            # The upstream share counts sometimes differ by single digits. Never accept
+            # an excess of ten shares or a visible difference at 0.01 亿 precision.
+            if cap > total and (cap - total >= price * 10 or round(cap / 10**8, 2) != round(total / 10**8, 2)):
+                continue
+        except DecimalException:
+            continue
+        label = "同花顺收盘池" if pool.source == "fuyao" else "东财收盘池"
+        verified[code] = price, float(round(cap / 100_000_000, 2)), f"{label}、东财流通市值、腾讯收盘核价"
+    return verified
+
+
 def _outside(value: Decimal, low: Decimal | None, high: Decimal | None) -> bool:
     return (low is not None and value < low) or (high is not None and value > high)
 
 
 def _selection_exclusion(
-    selection: LimitUpSelection, price: Decimal, row: dict[str, Any],
+    selection: LimitUpSelection, price: Decimal, row: dict[str, Any], closing: Decimal,
 ) -> PositionExclusionReason | None:
     if _outside(price, selection.min_price, selection.max_price):
         return "outside_price_range"
     if selection.min_market_cap_yi is None and selection.max_market_cap_yi is None:
         return None
     try:
-        market_cap = Decimal(str(row.get("tshare"))) / 100_000_000
+        # Market cap at the limit, using that session’s outstanding shares for both groups.
+        market_cap = Decimal(str(row.get("tshare"))) * price / closing / 100_000_000
     except DecimalException:
         return "missing_market_cap"
     if not market_cap.is_finite() or market_cap <= 0:
@@ -134,12 +217,26 @@ async def prepare_limit_up_backtest(
     minute_dates = await archived_minute_dates(db)
     await db.rollback()
     async with httpx.AsyncClient() as client:
-        try:
-            days, recent = await recent_backtest_sessions(client, now, request.horizon_minutes, request.start_date)
-        except BacktestMarketUnavailable:
-            if not saved_links:
-                raise
+        today = now.date()
+        window_end = datetime.combine(today, EXIT_START, SHANGHAI) + timedelta(minutes=request.horizon_minutes)
+        calendar = [d for d in etf_board.verified_calendar(today) if d <= today]
+        latest = [d for d in calendar if d < today or now >= window_end][-5:]
+        if not get_settings().enable_live_upstream:
+            # Offline replay must stay inside the portable dataset. In particular, never replace
+            # its historical range with the newest five sessions returned by a live provider.
             days, recent = [], []
+        elif (len(latest) == 5 and set(latest) <= minute_dates and set(latest[:-1]) <= saved_links.keys()
+                and (not request.start_date or request.start_date >= calendar[0])):
+            # The current exchange calendar and immutable archives already cover this window.
+            # No upstream request for each tweak to a filter. Missing individual tapes may still be retried.
+            days, recent = calendar, latest
+        else:
+            try:
+                days, recent = await recent_backtest_sessions(client, now, request.horizon_minutes, request.start_date)
+            except BacktestMarketUnavailable:
+                if not saved_links:
+                    raise
+                days, recent = [], []
         next_sessions = dict(zip(days, days[1:]))
         next_sessions.update({day: following for day, following in saved_links.items() if following is not None})
         days = sorted(set(days) | saved_links.keys())
@@ -159,28 +256,29 @@ async def prepare_limit_up_backtest(
             available_sessions=available, available_entry_dates=available_entries,
             included_samples=0, included_sessions=0, excluded=[], entry_days=[],
             requested_start_date=start, requested_end_date=end,
-            archived_sessions=sorted(minute_dates),
+            archived_sessions=sorted(minute_dates), include_broken=selection.include_broken,
         )
         if start is None or end is None:
             return [], coverage
         selected = [day for day in days if start <= day <= end]
-        saved_pools = await archived_pools(db, start, end)
+        previous = {following: prev for prev, following in next_sessions.items()}
+        saved_pools = await archived_pools(db, previous.get(start, start), end)
         await db.rollback()
-        ready = [day for day in selected if day in available_entry_set and day not in saved_pools]
+        ready = [day for day in selected if day in available_entry_set and day not in saved_pools
+                 and get_settings().enable_live_upstream]
         pools = await asyncio.gather(*(closing_pool(client, day, now, include_market_cap=include_market_cap) for day in ready))
         pools_by_day = dict(zip(ready, pools))
         pools_by_day.update({day: (pool.source, pool.rows) for day, pool in saved_pools.items()})
-        today = now.date()
-        observation_end = datetime.combine(today, EXIT_START, SHANGHAI) + timedelta(minutes=request.horizon_minutes)
 
-        candidates: list[tuple[ExcludedPosition, Decimal]] = []
+        candidates: list[tuple[ExcludedPosition, Decimal, dict[str, Any]]] = []
+        match_by_day: dict[date, LimitUpDayCoverage] = {}
         for day in selected:
             session = next_sessions.get(day)
             pool = pools_by_day.get(day)
             if day not in available_entry_set or session is None:
                 if day not in available_set:
                     missing = "entry"
-                elif session is None or (session == today and now < observation_end):
+                elif session is None or (session == today and now < window_end):
                     missing = "pending_exit"
                 else:
                     missing = "exit"
@@ -194,36 +292,54 @@ async def prepare_limit_up_backtest(
                 ))
                 continue
             source, rows = pool
-            matched = 0
-            for row in rows:
+            broken = await break_pool(client, day, now) if selection.include_broken else None
+            if selection.include_broken and broken is None:
+                coverage.entry_days.append(LimitUpDayCoverage(
+                    buy_date=day, session_date=session, status="missing_break_pool",
+                ))
+                continue
+            day_stats = LimitUpDayCoverage(
+                buy_date=day, session_date=session, source=source, status="loaded", matched=0,
+                break_source=broken["source"] if broken else None,
+            )
+            coverage.entry_days.append(day_stats)
+            match_by_day[day] = day_stats
+            # A broken stock's attempted streak is yesterday's confirmed streak plus today's touch.
+            # Do not infer a streak when the user's filter needs a previous pool we cannot verify.
+            prior_streaks = None
+            restrict_streak = selection.min_streak > 1 or selection.max_streak is not None
+            if broken and restrict_streak and (prior := previous.get(day)):
+                previous_day = saved_pools.get(prior)
+                prior_pool = ((previous_day.source, previous_day.rows) if previous_day else pools_by_day.get(prior))
+                if not prior_pool and get_settings().enable_live_upstream:
+                    prior_pool = await closing_pool(client, prior, now)
+                if prior_pool:
+                    prior_streaks = {r["c"]: r.get("lbc") for r in prior_pool[1]}
+            sealed_codes = {r["c"] for r in rows}
+            all_rows = rows + ([r for r in broken["rows"] if r["c"] not in sealed_codes] if broken else [])
+            for row in all_rows:
                 code, name, streak = row.get("c"), row.get("n"), row.get("lbc")
                 if not is_limit_up_candidate(code, name, row):
                     continue
+                if row.get("broken"):
+                    history = prior_streaks.get(code, 0) if prior_streaks is not None else None
+                    streak = (history + 1 if type(history) is int and history >= 0 else None) if restrict_streak else 1
+                candidate = ExcludedPosition(
+                    stock_code=code, stock_name=name, buy_date=day, session_date=session, reason="invalid_entry",
+                )
                 if type(streak) is not int or streak < 0:
-                    coverage.excluded.append(ExcludedPosition(
-                        stock_code=code, stock_name=name, buy_date=day, session_date=session, reason="invalid_entry",
-                    ))
+                    coverage.excluded.append(candidate)
                     continue
                 streak = max(streak, 1)
                 if streak < selection.min_streak or (selection.max_streak is not None and streak > selection.max_streak):
                     continue
-                sample_info = ExcludedPosition(
-                    stock_code=code, stock_name=name, buy_date=day, session_date=session, reason="invalid_entry",
-                )
-                price = _buy_price(row, source)
-                if price is None:
-                    coverage.excluded.append(sample_info)
-                elif (reason := _selection_exclusion(selection, price, row)) is not None:
-                    sample_info.reason = reason
-                    coverage.excluded.append(sample_info)
-                else:
-                    matched += 1
-                    candidates.append((sample_info, price))
-            coverage.entry_days.append(LimitUpDayCoverage(
-                buy_date=day, session_date=session, source=source, status="loaded", matched=matched,
-            ))
+                closing = _buy_price(row, "fuyao" if row.get("broken") else source)
+                if closing is None:
+                    coverage.excluded.append(candidate)
+                    continue
+                candidates.append((candidate, closing, row))
 
-        keys = {(day, row.stock_code) for row, _ in candidates for day in (row.buy_date, row.session_date)}
+        keys = {(day, row.stock_code) for row, _, _ in candidates for day in (row.buy_date, row.session_date)}
         local_quotes = await archived_minutes(db, {key for key in keys if key[0] in minute_dates})
         await db.rollback()
         live_keys = {key for key in keys - local_quotes.keys() if key[0] in live_available}
@@ -231,38 +347,56 @@ async def prepare_limit_up_backtest(
 
     histories = []
     minutes = range(request.horizon_minutes + 1)
-    for candidate, buy_price in candidates:
+    for candidate, close, row in candidates:
         entry_key = (candidate.buy_date, candidate.stock_code)
         exit_key = (candidate.session_date, candidate.stock_code)
-        buy_tape = quotes.get(entry_key)
-        tape = quotes.get(exit_key)
-        reason: PositionExclusionReason | None = None
+        buy_tape, tape = quotes.get(entry_key), quotes.get(exit_key)
         if buy_tape is None or buy_tape.close_price is None or buy_tape.prev_close is None:
-            reason = "missing_entry_market"
-        elif buy_tape.close_price != buy_price or calc_limit_up_price(buy_tape.prev_close) != buy_price:
-            reason = "invalid_entry"
-        elif buy_tape.first_limit_touch is None or not (fill := next(
+            candidate.reason = "missing_entry_market"
+            coverage.excluded.append(candidate)
+            continue
+        buy_price = calc_limit_up_price(buy_tape.prev_close)
+        sealed = not row.get("broken")
+        if not sealed and close == buy_price and buy_tape.close_price == close:
+            candidate.reason = "ambiguous_close"
+            coverage.excluded.append(candidate)
+            continue
+        if (buy_tape.close_price != close or (sealed and close != buy_price) or
+                (not sealed and close > buy_price) or
+                (row.get("ztp") is not None and _buy_price({"p": row["ztp"]}, "eastmoney") != buy_price)):
+            coverage.excluded.append(candidate)
+            continue
+        if reason := _selection_exclusion(selection, buy_price, row, close):
+            candidate.reason = reason
+            coverage.excluded.append(candidate)
+            continue
+        stats = match_by_day[candidate.buy_date]
+        stats.matched = (stats.matched or 0) + 1
+        stats.broken_matches += int(not sealed)
+        if buy_tape.first_limit_touch is None or not (fill := next(
             (trade for trade in buy_tape.reopen_trades if trade.shares >= selection.shares), None,
         )):
             candidate.order_at = buy_tape.first_limit_touch
             candidate.limit_price = buy_price
-            reason = "unfilled_entry"
+            candidate.reason = "unfilled_entry"
         elif tape is None or tape.prev_close is None:
-            reason = "missing_market"
+            candidate.reason = "missing_market"
+        elif tape.prev_close != close:
+            # Corporate actions or inconsistent prices require a separate adjustment before comparison.
+            candidate.reason = "invalid_entry"
         elif any(minute not in tape.points for minute in minutes):
-            reason = "incomplete_window"
+            candidate.reason = "incomplete_window"
         else:
             entry = Entry(
                 candidate.stock_code, candidate.buy_date, candidate.session_date, buy_price, selection.shares,
-                True, tape.prev_close, tape.points[0][0],
-                name=candidate.stock_name,
+                sealed, tape.prev_close, tape.points[0][0], name=candidate.stock_name,
                 simulated_entry=SimulatedEntry(buy_tape.first_limit_touch, fill.at, fill.price, fill.shares),
             )
             histories.append((entry, [tape.points[minute] for minute in minutes]))
             coverage.archived_samples += int(entry_key in local_quotes and exit_key in local_quotes)
-        if reason is not None:
-            candidate.reason = reason
-            coverage.excluded.append(candidate)
+            coverage.broken_samples += int(not sealed)
+            continue
+        coverage.excluded.append(candidate)
 
     coverage.included_samples = len(histories)
     coverage.included_sessions = len({entry.session_date for entry, _ in histories})

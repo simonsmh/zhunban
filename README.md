@@ -1,59 +1,75 @@
-# 短线台（zhunban）· A股短线打板监控与交易策略系统
+# 准板
 
-面向 A 股主板（10cm）的高纪律性、可量化校验的短线打板监控与交易执行 PWA 系统，采用 **Vercel (Next.js PWA) + Northflank (FastAPI + PostgreSQL 16) + 原生 Web Push API (VAPID)** 零成本常驻架构。
+准板把 A 股短线跟踪、ETF 长期研究和新闻提醒放在同一个工作台。运行时只需要本仓库。Hive 的 ETF 目录、同刻成交额对比、金十快讯和趋势指标已移入准板。系统没有券商下单入口，持仓和成交仅供用户记录。
 
-## 核心能力
+## 工作台
 
-- **P0 大盘风控总闸门**：实时监控炸板率（> 35%）、跌停家数（≥ 12 家）与昨涨停大面占比（> 25%）；触发防守时全局置顶红色横幅，自动锁定「出手」指令并静默屏蔽 P2 推送。
-- **精确涨停价驱动**：后端以 `Decimal(prev_close * 1.10).quantize(0.01, ROUND_HALF_UP)` 预计算精确涨停价，替代易失真的固定 `+9.8%`。
-- **盘前-盘中-次日全闭环**：09:25 竞价自动核对剔除 → P3 准备预警 / P2 扫板（模式 A）与确认封板·回封（模式 B）及尾盘/高频烂板/巨量换手反向否决 → 刚性仓位上限与冷静期减半 → 次日三档分时均线离场提醒。
-- **零 0 值兜底与 100% 溯源**：东财主源 3 次超时/空列表自动熔断切换腾讯备源，60 秒半开探测恢复；缺数严格渲染 `—（获取失败）`；公告排雷与快讯 100% 标注来源平台、发布时间与原文链接。
-- **零成本 Web Push + 多端 Webhook**：支持 VAPID 浏览器离线推送（内置 iOS Safari 主屏幕安装引导）及企业微信、钉钉、飞书、Bark Webhook。
+默认打开就能用，无需注册、登录或输入令牌。公共行情和研究结果共享。自选、预案、持仓、回放参数和提醒保存在服务端，按浏览器 Cookie 区分。同一个浏览器的标签页共享记录，换设备、清除 Cookie 或使用新的无痕窗口后会从空白记录开始。请避免在公共设备上填写敏感信息。
+
+| 入口 | 用途 | 范围 |
+| --- | --- | --- |
+| [策略总览](http://localhost:3000/) · [市场情绪](http://localhost:3000/market) | 指数、两市成交额、涨跌家数、封板与炸板、行情时效 | 公共行情 |
+| [ETF 观察](http://localhost:3000/etf) | 按 19 个类别查 175 只目录基金，比较同指数费率、日线、同刻成交额、公告与净值，设置自选阈值 | 行情共享，自选按浏览器保存 |
+| [年化研究](http://localhost:3000/research) | 六个模型、历史净值、持有窗口、分项损益、盘前目标、跨市场与同指数对照、本金和调仓频率、登记后模拟 | 共享研究和登记记录 |
+| [预案与指令](http://localhost:3000/watchlist) | 从收盘名单建立下个交易日预案，核对竞价、盘口时效、风控与仓位上限 | 短线交易 |
+| [持仓与归因](http://localhost:3000/portfolio) | 查看手动记录的持仓、交易记录及离场规则 | 短线交易 |
+| [涨停回测](http://localhost:3000/backtest) | 复盘真实分钟行情和模拟离场，按日线比较封板与炸板的隔夜价格表现 | 短线交易 |
+| [消息中心](http://localhost:3000/news) · [提醒订阅](http://localhost:3000/alerts) | 金十、东方财富和新浪财经快讯、公告原文、采集延迟、个人关键词、采集中断与恢复、免打扰和站内回执 | 公共快讯，个股公告按预案和持仓匹配，基金公告和年化跟踪需单独订阅 |
 
 ## 本地运行
 
-### 1. 后端（FastAPI）
+推荐 Python 3.12、Node.js 22 和两个终端。首次接入已有数据库前，请先读[迁移与回滚](docs/operations.md)。要延续其他机器已登记的模拟跟踪，先导入研究归档，再启动采集。
+
+在仓库根目录准备后端，使用默认 SQLite 或在 `backend/.env` 中设置 PostgreSQL。将同花顺扶摇密钥放在服务端的 `HITHINK_FINANCE_API_KEY`，也可以沿用本机 hithink-finance 的 `credentials.env`。不填写时，部分页面仍能使用备源或已存归档，完整市场广度、盘中 ETF 抽样和隔夜日线采集等能力受限。
+
 ```bash
 cd backend
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+cp -n .env.example .env
+uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 ```
 
-运行单元测试与 API 集成测试：
-```bash
-PYTHONPATH=. pytest -v tests/
-```
+在第二个终端进入仓库根目录并启动前端。
 
-### 2. 前端（Next.js PWA）
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
-默认前端访问 `http://localhost:3000`，后端访问 `http://localhost:8000`。
+打开 [http://localhost:3000](http://localhost:3000)。Next.js 默认把同源的 `/api` 和 `/ws` 转到本机 8000 端口。自定义后端地址时在 `frontend/.env.local` 设置 `API_PROXY_TARGET`。生产构建需要在 `npm run build` 之前配置，启动用 `npm start`。API 健康检查在 [http://localhost:8000/api/health](http://localhost:8000/api/health)。
 
-也可以在仓库根目录运行 `docker compose up -d --build`，同时启动前端、后端、PostgreSQL 和 Redis。
-独立部署后端时，可配置 `REDIS_URL` 共享实盘日 K 和分时缓存。Redis 不可用时，后端继续使用进程内缓存和上游行情。
+## Docker Compose
 
-### 扶摇行情接入
+在仓库根目录执行以下命令。Compose 会启动 PostgreSQL 19、Redis、FastAPI 和 Next.js。应用默认只向宿主机回环地址发布端口。可用 `FRONTEND_PORT`、`BACKEND_PORT` 更改端口。
 
-后端从 `HITHINK_FINANCE_API_KEY` 或当前用户的 `hithink-finance/credentials.env` 读取凭据。
-部署时在 Northflank 后端服务配置 `HITHINK_FINANCE_API_KEY` Secret。
-大盘指数、两市成交额、涨停／炸板／跌停池、连板候选及日线优先使用扶摇。扶摇不可用时保留东方财富、腾讯等备源。涨跌家数、分钟分时和五档盘口继续使用现有行情入口。
-涨跌停池按北京时间交易日校验。盘前或缺数时可展示历史快照，实盘风控等待当日数据。
-预案池同步优先采用扶摇终态竞价涨跌幅及量比，开盘达到涨停价时结合五档盘口判断一字板。
+```bash
+docker compose up -d --build
+docker compose ps
+```
 
-### 涨停回测行情归档
+Compose 从当前 shell 或显式指定的环境文件获取同花顺密钥。不要把带有本地 SQLite 地址的 `backend/.env` 直接用作 Compose 的部署配置。首次启动数据库前，设置并持久保存独立的高熵 `POSTGRES_PASSWORD`，宜用十六进制以便构造数据库 URL。内置本地默认口令只供隔离开发。使用反向代理时同时转发 `/api` 和 `/ws`，支持 WebSocket Upgrade，配置实际访问源和 HTTPS。详见[部署与数据保存](docs/operations.md)。
 
-后端启动后会定时从免费腾讯行情补采沪深主板非 ST 收盘涨停标的的买入日和次日分钟序列。收盘确定后才保存完整交易日，数据写入应用数据库，重启会继续补采源站近期仍可用的日期。后端停机超过源站窗口时，早于窗口的未存行情需要其他历史来源才能补齐。
+## Vercel 与 Northflank
 
-回测优先使用归档，日期可选到更早的已存样本。「筛选股价和总市值」使用样本当日涨停价及总市值。启用市值筛选时，缺少同日市值的样本会列在排除原因里。寻优在选定样本上搜索离场参数。
+Vercel 的 Root Directory 设为 `frontend`。Northflank 在仓库根目录使用 `Dockerfile`，运行单个 Uvicorn worker，连接持久 PostgreSQL。后端配置 `DATABASE_URL`、`HITHINK_FINANCE_API_KEY`、`CORS_ORIGINS` 和 HTTPS。部署到原服务时保留已有密钥，公共工作台不需要签发访问令牌。
 
-回测页的「双区间防守方案」预填涨停价 5–50 元、总市值 20–180 亿元、每笔 100 股和次日 30 分钟观察。首次相对模拟买入价触发 −2% 止损或 +4% 止盈时，按该分钟价格模拟卖出，未触发的按最后一分钟估值。
+在 Vercel 设置 `NEXT_PUBLIC_API_BASE_URL` 为后端的 HTTPS 源地址，`NEXT_PUBLIC_WS_URL` 为同一服务的 WSS 地址加 `/ws`。前端从同源 `/api` 读取数据和下载文件，Next.js 代理到后端。显式设置的 `API_PROXY_TARGET` 优先于 `NEXT_PUBLIC_API_BASE_URL`。跨域实时连接使用同源签发、绑定来源、60 秒内有效的一次性连接凭据，浏览器无需开启第三方 Cookie。修改构建变量后要重新部署前端。
 
-## 部署清单
+首次启动时，快讯、行情、ETF、长期和短线研究分别就绪，可能需要数分钟。可在站点的 `/api/health` 查看后端状态，分别打开 ETF 和年化研究查看数据日期。健康检查通过仅代表服务可访问。
 
-- **Northflank (Service 1)**：基于仓库根目录 [`Dockerfile`](./Dockerfile) 构建（单 worker 多协程 Uvicorn），绑定 Postgres 16 Addon，配置 `DATABASE_URL`、`VAPID_PUBLIC_KEY`、`VAPID_PRIVATE_KEY`、`VAPID_SUBJECT`、`CORS_ORIGINS`。
-- **Vercel (Hobby)**：Root Directory 指向 `frontend`，配置 `NEXT_PUBLIC_API_BASE_URL`、`NEXT_PUBLIC_WS_URL`、`NEXT_PUBLIC_VAPID_PUBLIC_KEY`。
+## 研究与验证
+
+1. [年化研究与短线统计口径](docs/methods.md)列出数据源、模型、费用、回撤、筛选条件和真实交易的差异。
+2. 在 `backend` 虚拟环境中运行 `python -m app.audit_research` 可直接按数据库中已核验的真实行情对账。开启公共研究时加 `--url http://127.0.0.1:3000` 可直接核对浏览器接到的报告。
+3. 用 `python -m app.research_archive export /安全目录/annual.json.gz` 导出长期研究及登记，用 `python -m app.replay_archive export /安全目录/replay.json.gz` 导出短线行情和隔夜观察。两份文件均不含账户记录。导入前需要核对导出端提供的完整摘要。步骤见[研究交接](docs/operations.md#研究交接)。
+4. 隔夜观察初次自动获取 5 个交易日，随后按收盘更新，最多保留 60 个信号日。要一次补足历史，在后端停机时运行 `python -m app.collect_overnight`。该命令需要同花顺密钥，首次补全会产生数百次行情请求。
+5. 用 `python -m app.audit_prices --output /安全目录/全新子目录` 独立拉取腾讯和新浪不复权价，与研究归档逐日对照、重算全部区间。此步骤需要多次行情请求，来源受限或交易日不同则停止。结果包含两份 CSV 和供离线复核的 `quotes.json.gz`，命令会打印对应摘要。离线复核加 `--prices /原目录/quotes.json.gz --sha256 "$QUOTES_SHA256"`，使用新的输出目录。对照不会改写已登记的行情和策略。
+6. [跨市场分散](docs/diversification.md)、[同指数替换](docs/replication.md)、[执行时点和警示](docs/execution.md)、[本金与调仓频率](docs/capital.md)采用冻结区间。配齐三份独立行情文件及同版六只 ETF 数据后，可以按[离线复核](docs/operations.md#离线复核)重建结果。[跨市场登记后观察](docs/paired-observation.md)单独记录调仓日的开盘证据。服务离线错过窗口会影响模拟敞口。
+7. 在后端使用 `python -m app.collect_profiles --output /安全目录/新目录` 拉取基金公开资料，检查分组、跟踪标的、管理与托管费、净资产规模日。复核后再人工替换 `app/data/etf_profiles.json`。资料变化不自动修改研究费用或标的。
+8. 可按[生成离线工作台](tools/snapshot/README.md)导出单个 HTML，断网查看行情、年化、快讯和可选的涨停回测，下载逐笔明细。
+9. 前端静态检查用 `npm run lint` 和 `npm run build`。业务验收应使用真实来源与浏览器。不要往应用数据库写示例持仓、人工竞价或合成行情。
+
+未接通交易所行情时保留最近可核验的结果并提示时效。数据和历史回放不构成收益承诺。模型登记后的表现需等实际交易日收盘，观察不足一年时不外推年化。

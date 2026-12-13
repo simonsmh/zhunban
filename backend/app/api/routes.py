@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import hashlib
 import json
 import logging
 import math
@@ -9,23 +10,22 @@ import re
 from dataclasses import asdict, replace
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 from uuid import uuid4
 
 import httpx
 from cachetools import TTLCache
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from starlette.concurrency import run_in_threadpool
-from sqlalchemy import desc, or_, select, text, update
+from sqlalchemy import and_, desc, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.schemas import (
-    AuctionCheckItem,
     PositionClose,
     PositionCreate,
     PushSubscriptionCreate,
     PushSubscriptionUpdate,
-    ScenarioSwitchRequest,
+    ReadAlerts,
     TradeLogCreate,
     WatchlistCandidateBatchCreate,
     WatchlistCandidateCreate,
@@ -33,11 +33,13 @@ from app.api.schemas import (
     WatchlistUpdate,
 )
 from app.config import get_settings
+from app.access import Access, auth_router, current_access, identify, public_workspace
 from app.db.models import AlertHistory, NewsEvent, Position, PushSubscription, TradeLog, WatchlistCandidateBatch, WatchlistPlan
 from app.db.position_tracking import get_exit_tracking_parameters, save_exit_tracking_parameters
-from app.db.session import AsyncSessionLocal, get_db
+from app.db.session import scoped_session, get_db
 from app.engine.calculator import (
     calc_effective_single_pos_cap,
+    calc_emotion_temperature,
     calc_exact_limit_up_pct,
     calc_limit_up_price,
     calc_trade_fees,
@@ -49,15 +51,20 @@ from app.engine.exit_backtest import (
     CSV_COLUMNS, DEFENSIVE_LIMIT_UP_SELECTION, ExitBacktestRequest, InsufficientMarketSamples, ReplayExpired,
     fixed_exit_parameters, run_exit_backtest, run_market_backtest,
 )
-from app.engine.exit_timeline import TimelinePhase, TimelineScheme, build_stock_timeline, build_timeline
+from app.engine.exit_timeline import TimelinePhase, TimelineScheme, build_stock_timeline, build_timeline, comparison_csv
 from app.engine.position_tracking import DEFAULT_EXIT_TRACKING, ExitTrackingParameters, exit_tracking_blocker, is_exit_tracking_time
 from app.engine.rules import MarketRiskEvaluation, PositionExitTick, RuleEngine, RuleSignal
 from app.services.adapters import LiveOrderbookSnapshot, normalize_stock_code, search_a_share_symbols
-from app.services.market_data import MARKET_TIMEZONE, MarketDataService, evaluate_snapshot_risk, is_current_position_quote
-from app.services.news_service import sync_live_news_and_announcements
-from app.services.limit_up_backtest import prepare_limit_up_backtest
+from app.services.market_data import MARKET_TIMEZONE, MarketDataService, evaluate_snapshot_risk, is_current_position_quote, is_recent_book
+from app.services.breadth import breadth
+from app.services.etf_board import etf_board
+from app.services import feed_health
+from app.services.news_service import serialize_news, sync_live_news_and_announcements, watched_codes
+from app.services.limit_up_backtest import prepare_limit_up_backtest, prior_close_references
 from app.services.portfolio_backtest import BacktestMarketUnavailable, prepare_position_backtest
-from app.services.push_service import push_service
+from app.services.push_service import allowed_endpoint, push_service
+from sqlalchemy.exc import IntegrityError
+from urllib.parse import urlparse
 from app.services.ws_manager import ws_manager
 
 rule_engine = RuleEngine()
@@ -77,7 +84,7 @@ async def _get_analytics_summary(db: AsyncSession) -> dict[str, Any]:
 
 async def _get_display_analytics(db: AsyncSession) -> dict[str, Any]:
     cache = _display_analytics
-    key = (db.get_bind(), get_settings().default_account_capital)
+    key = (db.get_bind(), db.info["access"].account, get_settings().default_account_capital)
     summary = cache.get(key)
     if summary is None:
         summary = await _get_analytics_summary(db)
@@ -116,10 +123,75 @@ async def health() -> dict[str, Any]:
     }
 
 
+def _plan_day() -> date:
+    day = etf_board.plan_day()
+    if day is None:
+        raise HTTPException(503, "交易日历待确认，暂缓写入预案")
+    return day
+
+
+def public_overview() -> dict[str, Any]:
+    """Identical public projection for HTTP and WS, never including account attributes."""
+    snap = market_service.latest_snapshot
+    payload = asdict(snap)
+    payload["risk"] = asdict(_current_risk_eval())
+    point = breadth.point
+    payload["breadth"] = point if point and point["date"] == snap.trade_date else None
+    if payload["breadth"] and point["close"]:
+        # The after-close verified census is for review only, never an intraday trading input.
+        counts = point["markets"]["all"]
+        payload.update(up_count=counts["up"], down_count=counts["down"], flat_count=counts["flat"])
+        payload["emotion_temp"] = calc_emotion_temperature(
+            counts["up"], counts["down"], snap.seal_rate, snap.max_streak, snap.streak_2plus_count,
+            snap.yesterday_lu_avg_pct, snap.limit_down_count, snap.big_loss_count,
+        )
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    payload["version"] = hashlib.sha256(raw.encode()).hexdigest()[:24]
+    return payload
+
+
+@auth_router.get("/home")
+async def home_session(request: Request, db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    """First paint uses public fields only. No upstream work or personal portfolio queries."""
+    access = identify(request, create=True)
+    session = access.describe()
+    if not session["public_market"] and not access.allows():
+        return session
+    preview = {"market": {**public_overview(), "private_account": False}, "sources": feed_health.view()}
+    if session["public_market"] or access.allows("long"):
+        board = etf_board.view()
+        anchor = board["anchor"]
+        fund = next((r for r in board["items"] if r["thscode"] == anchor["thscode"]), {})
+        preview["funds"] = {
+            **{k: board[k] for k in ("date", "slot", "previous_date", "error", "stale", "covered")},
+            "total": len(board["items"]), "groups": board["groups"][:3],
+            "anchor": {k: v for k, v in anchor.items() if k != "turnover"},
+            "row": {k: v for k, v in fund.items() if k != "samples"},
+        }
+    try:
+        async with asyncio.timeout(.2):
+            rows = (await db.scalars(select(NewsEvent).where(
+                NewsEvent.priority == 2, NewsEvent.external_id.is_not(None),
+                NewsEvent.event_type == "CATALYST_NEWS", NewsEvent.source_name.in_(feed_health.NAMES),
+            ).order_by(desc(NewsEvent.published_at), desc(NewsEvent.id)).limit(3))).all()
+            preview["headlines"] = [
+                {k: v for k, v in serialize_news(row).items()
+                 if k in ("id", "source_name", "published_at", "title", "important")}
+                for row in rows
+            ]
+    except TimeoutError:
+        pass  # The regular scoped feed request runs independently.
+    if not access.active:
+        return identify(request).describe()
+    return {**session, "home": preview}
+
+
 @router.get("/api/market/overview")
 async def get_market_overview(response: Response, db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     response.headers["Cache-Control"] = "private, no-store"
-    today = datetime.now(MARKET_TIMEZONE).date()
+    if not current_access.get().allows("short"):
+        return {**public_overview(), "private_account": False}
+    today = etf_board.plan_day()
     wl_res = await db.execute(
         select(WatchlistPlan).where(WatchlistPlan.trade_date == today)
     )
@@ -128,14 +200,15 @@ async def get_market_overview(response: Response, db: AsyncSession = Depends(get
 
     analytics = await _get_display_analytics(db)
     used_pos_pct = await _get_used_position_pct(db)
-    snap = market_service.latest_snapshot
     risk = _current_risk_eval()
     available_cap = max(0, risk.total_pos_cap - int(used_pos_pct))
     effective_single_cap = calc_effective_single_pos_cap(
         risk.single_pos_cap, available_cap, analytics["cooling_off_active"]
     )
 
-    payload = asdict(snap)
+    payload = public_overview()
+    payload["private_account"] = True
+    payload["plan_date"] = today.isoformat() if today else None
     payload["auction_valid_count"] = valid_plans_count
     payload["auction_total_count"] = len(plans)
     payload["account"] = {
@@ -174,6 +247,15 @@ async def lookup_quote(code: str = Query(..., min_length=6, max_length=12)) -> d
     quote = await market_service.lookup_stock_quote(_parse_quote_code(code))
     if not quote:
         raise HTTPException(status_code=404, detail="该代码暂未返回实盘报价，请核对代码或稍后重试")
+    target = etf_board.plan_day()
+    if target:
+        book = market_service.live_orderbooks.get(quote["stock_code"])
+        if book and book.quote_at and book.quote_at.date() < target:
+            prior = max((d for d in etf_board.calendar if d < target), default=None)
+            if prior is None or book.quote_at.date() != prior or book.quote_at.time() < time(15):
+                raise HTTPException(503, "缺少上个交易日的收盘价")
+            quote.update(prev_close=float(book.current_price), limit_up_price=float(calc_limit_up_price(book.current_price)),
+                         exact_limit_up_pct=calc_exact_limit_up_pct(book.current_price))
     return quote
 
 
@@ -197,41 +279,25 @@ async def get_market_kline(
     is_index: bool = Query(False),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    c_norm = normalize_stock_code(code)
-    fallback_name = None
-    fallback_pc = None
-    if not is_index:
-        wl = await db.scalar(
-            select(WatchlistPlan).where(WatchlistPlan.stock_code == c_norm).order_by(desc(WatchlistPlan.id))
-        )
-        if wl:
-            fallback_name = wl.stock_name
-            fallback_pc = float(wl.prev_close)
+    _parse_quote_code(code)
     return await market_service.get_kline_data(
         code=code,
         period=period,
         limit=limit,
         is_index=is_index,
-        fallback_name=fallback_name,
-        fallback_prev_close=fallback_pc,
     )
 
 
 @router.get("/api/watchlist")
 async def list_watchlist(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
-    today = datetime.now(MARKET_TIMEZONE).date()
+    today = etf_board.plan_day()
     res = await db.execute(
         select(WatchlistPlan).where(WatchlistPlan.trade_date == today).order_by(WatchlistPlan.id.asc())
     )
     plans = list(res.scalars().all())
-    if market_service.scenario == "live_feed" and plans:
-        missing = [
-            p.stock_code
-            for p in plans
-            if normalize_stock_code(p.stock_code) not in market_service.live_orderbooks
-        ]
-        if missing:
-            await market_service.refresh_live_orderbooks(missing)
+    now = datetime.now(MARKET_TIMEZONE)
+    market_service.request_orderbooks([p.stock_code for p in plans
+        if not is_recent_book(market_service.live_orderbooks.get(p.stock_code), now)])
 
     risk = _current_risk_eval()
     snap = market_service.latest_snapshot
@@ -246,7 +312,7 @@ async def list_watchlist(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     if plans:
         news_res = await db.scalars(
             select(NewsEvent).where(
-                NewsEvent.event_type == "ANNOUNCEMENT_RISK",
+                NewsEvent.event_type == "ANNOUNCEMENT_RISK", NewsEvent.external_id.is_not(None),
                 NewsEvent.stock_code.in_({plan.stock_code for plan in plans}),
             ).order_by(desc(NewsEvent.published_at))
         )
@@ -257,7 +323,7 @@ async def list_watchlist(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
                     "title": ev.title,
                     "risk_tags": json.loads(ev.risk_tags_json or "[]"),
                     "source_name": ev.source_name,
-                    "published_at": ev.published_at.isoformat(),
+                    "published_at": ev.published_at.replace(tzinfo=MARKET_TIMEZONE).isoformat(),
                     "origin_url": ev.origin_url,
                 }
             )
@@ -265,16 +331,32 @@ async def list_watchlist(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     items: list[dict[str, Any]] = []
     for idx, p in enumerate(plans):
         auction_pending = p.auction_status == "PENDING"
-        tick, ob_extra = market_service.build_watchlist_live_tick(
+        live_tick = market_service.build_watchlist_live_tick(
             stock_code=p.stock_code,
             stock_name=p.stock_name,
             prev_close=p.prev_close,
             float_cap_yi=p.float_cap_yi,
             sector=p.sector,
             trigger_mode=p.trigger_mode,
-            is_active=p.is_active and not auction_pending,
+            is_active=p.is_active and p.auction_status in ("VALID", "WARN_HIGH_OPEN"),
             index_in_list=idx,
         )
+        if live_tick is None:
+            items.append({
+                "id": p.id, "trade_date": str(p.trade_date), "stock_code": p.stock_code,
+                "stock_name": p.stock_name, "sector": p.sector, "board_position": p.board_position,
+                "prev_close": float(p.prev_close), "limit_up_price": float(p.limit_up_price),
+                "exact_limit_up_pct": calc_exact_limit_up_pct(p.prev_close), "float_cap_yi": p.float_cap_yi,
+                "auction_pct": p.auction_pct, "auction_vol_ratio": p.auction_vol_ratio,
+                "auction_status": p.auction_status, "auction_note": p.auction_note,
+                "trigger_mode": p.trigger_mode, "reason_tag": p.reason_tag, "reason_source": p.reason_source,
+                "is_active": p.is_active, "risk_announcements": risk_by_code.get(p.stock_code, []), "live": None,
+            })
+            continue
+        tick, ob_extra = live_tick
+        recent = today == now.date() and is_recent_book(market_service.live_orderbooks.get(p.stock_code), now)
+        if not recent:
+            tick = replace(tick, is_in_active_watchlist=False)
         if auction_pending:
             # The latest order book may still be from the previous session before the open.
             tick = replace(tick, prev_close=p.prev_close, limit_up_price=p.limit_up_price, float_cap_yi=p.float_cap_yi)
@@ -284,7 +366,7 @@ async def list_watchlist(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
             broken_rate=snap.broken_rate,
             effective_single_cap=effective_single_cap,
             source_label=snap.data_source_label,
-            use_debounce=True,
+            use_debounce=False,
         )
         items.append(
             {
@@ -321,9 +403,10 @@ async def list_watchlist(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
                     "sealed_seconds": tick.sealed_seconds,
                     "broken_count": tick.broken_count,
                     "max_pullback_after_break_pct": tick.max_pullback_after_break_pct,
-                    "status": eval_res["status"],
+                    "status": eval_res["status"] if recent else "STALE",
+                    "stale": not recent,
                     "reverse_veto_reason": eval_res["reverse_veto_reason"],
-                    "p0_blocked": eval_res["p0_blocked"],
+                    "p0_blocked": eval_res["p0_blocked"] or not recent,
                     "bids": ob_extra["bids"],
                     "asks": ob_extra["asks"],
                     "orderbook_source": ob_extra["orderbook_source"],
@@ -333,7 +416,8 @@ async def list_watchlist(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
         )
 
     return {
-        "trade_date": today.isoformat(),
+        "trade_date": today.isoformat() if today else None,
+        "auction_ready": today == now.date() and now.time() >= time(9, 25),
         "risk": asdict(risk),
         "effective_single_cap": effective_single_cap,
         "cooling_off_active": analytics["cooling_off_active"],
@@ -387,7 +471,7 @@ async def _stage_watchlist_plans(
 async def _save_watchlist_plan(db: AsyncSession, new_plan: WatchlistPlan) -> tuple[WatchlistPlan, bool]:
     async with db.begin():
         await _lock_watchlist_writes(db)
-        if new_plan.trade_date != datetime.now(MARKET_TIMEZONE).date():
+        if new_plan.trade_date != _plan_day():
             raise HTTPException(status_code=409, detail="北京时间日期已切换，请刷新后重试")
         stored = await _stage_watchlist_plans(db, new_plan.trade_date, [new_plan])
     return stored[0]
@@ -401,7 +485,8 @@ def _watchlist_candidates(today: date) -> tuple[date | None, dict[str, dict[str,
         source_date = date.fromisoformat(snap.trade_date)
     except ValueError:
         return None, {}, ""
-    if source_date > today:
+    previous = max((day for day in etf_board.calendar if day < today), default=None)
+    if source_date not in {today, previous}:
         return None, {}, ""
 
     candidates = {}
@@ -423,7 +508,7 @@ def _watchlist_candidates(today: date) -> tuple[date | None, dict[str, dict[str,
 
 @router.get("/api/watchlist/candidates")
 async def list_watchlist_candidates(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
-    today = datetime.now(MARKET_TIMEZONE).date()
+    today = etf_board.plan_day() or datetime.now(MARKET_TIMEZONE).date()
     source_date, candidates, source = _watchlist_candidates(today)
     updated_at = market_service.latest_snapshot.updated_at if source_date else ""
     plans = _watchlist_by_code(await _day_watchlist(db, today)) if candidates else {}
@@ -477,34 +562,44 @@ async def _prepare_candidate_plans(
             and _candidate_reference_close(book, source_date, today) is not None
         )
 
-    books = await market_service.refresh_live_orderbooks(pending, quote_filter=usable_quote)
+    archived = await prior_close_references(db, pending, source_date, today)
+    await db.rollback()
+    missing = [code for code in pending if code not in archived]
+    books = await market_service.refresh_live_orderbooks(missing, quote_filter=usable_quote) if missing else {}
     new_plans = []
     for code in pending:
         book = books.get(code)
         candidate = candidates[code]
-        if book is None or not usable_quote(book):
+        name = candidate["stock_name"]
+        if code in archived:
+            prev_close, cap, reason_source = archived[code]
+        elif book and usable_quote(book):
+            prev_close = _candidate_reference_close(book, source_date, today)
+            assert prev_close is not None and book.reported_float_cap_yi is not None
+            cap = round(book.reported_float_cap_yi, 2)
+            name = book.stock_name.strip() or name
+            reason_source = source
+        else:
             results[code] = {
                 "stock_code": code, "stock_name": candidate["stock_name"],
                 "error": "缺少可核实的昨收或流通市值", "status_code": 503,
             }
             continue
 
-        prev_close = _candidate_reference_close(book, source_date, today)
-        assert prev_close is not None and book.reported_float_cap_yi is not None
         new_plans.append(WatchlistPlan(
             trade_date=today,
             stock_code=code,
-            stock_name=(book.stock_name.strip() or candidate["stock_name"])[:64],
+            stock_name=name[:64],
             sector=candidate["sector"][:64],
             board_position="连板",
             prev_close=prev_close,
             limit_up_price=calc_limit_up_price(prev_close),
-            float_cap_yi=round(book.reported_float_cap_yi, 2),
+            float_cap_yi=cap,
             trigger_mode="MODE_B_SEAL",
             reason_tag=f"{candidate['streak']} 连板 · 行情日期 {source_date.isoformat()}",
-            reason_source=source,
+            reason_source=reason_source,
             auction_status="PENDING",
-            auction_note="由实盘连板候选加入，等待当日竞价核对",
+            auction_note="前日收盘已核对，等待当日竞价" if code in archived else "由连板候选加入，等待当日竞价核对",
             is_active=True,
         ))
     return new_plans, results
@@ -515,7 +610,7 @@ async def add_watchlist_candidate(
     body: WatchlistCandidateCreate, db: AsyncSession = Depends(get_db)
 ) -> dict[str, Any]:
     code = _parse_quote_code(body.stock_code)
-    today = datetime.now(MARKET_TIMEZONE).date()
+    today = _plan_day()
     plans, results = await _prepare_candidate_plans(db, [code], today)
     if plans:
         plan, already_added = await _save_watchlist_plan(db, plans[0])
@@ -529,9 +624,11 @@ async def add_watchlist_candidate(
 _CANDIDATE_BATCH_LEASE = timedelta(seconds=60)
 
 
-async def _run_candidate_batch(batch_id: str) -> None:
+async def _run_candidate_batch(batch_id: str, access: Access) -> None:
+    if not access.allows("short", "write"):
+        return
     started_at = datetime.now(timezone.utc).replace(tzinfo=None)
-    async with AsyncSessionLocal() as db:
+    async with scoped_session(access) as db:
         async with db.begin():
             claimed = (await db.execute(
                 update(WatchlistCandidateBatch).where(
@@ -550,7 +647,7 @@ async def _run_candidate_batch(batch_id: str) -> None:
         codes = json.loads(codes_json)
         plans: list[WatchlistPlan] = []
         results: dict[str, dict[str, Any]] = {}
-        if day == datetime.now(MARKET_TIMEZONE).date():
+        if day == etf_board.plan_day():
             try:
                 async with asyncio.timeout(30):
                     plans, results = await _prepare_candidate_plans(db, codes, day)
@@ -564,8 +661,8 @@ async def _run_candidate_batch(batch_id: str) -> None:
             if batch is None or batch.started_at != started_at or batch.results_json is not None:
                 return
             error = "处理失败，请稍后重试"
-            if day != datetime.now(MARKET_TIMEZONE).date():
-                error = "北京时间日期已切换，请重新加入今日预案"
+            if day != etf_board.plan_day() or not access.allows("short", "write"):
+                error = "预案交易日或权限已变化，请刷新后重新提交"
                 results.clear()
             elif plans:
                 stored = await _stage_watchlist_plans(db, day, plans)
@@ -574,6 +671,8 @@ async def _run_candidate_batch(batch_id: str) -> None:
             batch.results_json = json.dumps([
                 results.get(code, {"stock_code": code, "error": error}) for code in codes
             ], ensure_ascii=False)
+        if plans:
+            await ws_manager.account_changed(access, "watchlist")
 
 
 def _candidate_batch_payload(batch: WatchlistCandidateBatch) -> dict[str, Any]:
@@ -590,11 +689,11 @@ async def start_candidate_batch(
 ) -> dict[str, Any]:
     codes = list(dict.fromkeys(_parse_quote_code(code) for code in body.stock_codes))
     batch = WatchlistCandidateBatch(
-        id=uuid4().hex, trade_date=datetime.now(MARKET_TIMEZONE).date(), stock_codes_json=json.dumps(codes),
+        id=uuid4().hex, trade_date=_plan_day(), stock_codes_json=json.dumps(codes),
     )
     db.add(batch)
     await db.commit()
-    tasks.add_task(_run_candidate_batch, batch.id)
+    tasks.add_task(_run_candidate_batch, batch.id, current_access.get())
     return _candidate_batch_payload(batch)
 
 
@@ -610,7 +709,7 @@ async def get_candidate_batch(
     payload = _candidate_batch_payload(batch)
     if batch.results_json is None and (batch.started_at is None or batch.started_at <= cutoff):
         # A status check can resume an interrupted batch after its processing lease expires.
-        tasks.add_task(_run_candidate_batch, batch.id)
+        tasks.add_task(_run_candidate_batch, batch.id, current_access.get())
         await db.rollback()
     return payload
 
@@ -618,7 +717,9 @@ async def get_candidate_batch(
 @router.post("/api/watchlist")
 async def create_watchlist_plan(body: WatchlistCreate, db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     code = _parse_quote_code(body.stock_code)
-    today = datetime.now(MARKET_TIMEZONE).date()
+    if not _MAIN_BOARD_CODE.fullmatch(code) or "ST" in body.stock_name.upper() or not body.stock_name.strip():
+        raise HTTPException(422, "预案仅支持沪深主板非 ST 股票")
+    today = _plan_day()
 
     pc = to_decimal(body.prev_close)
     lu = calc_limit_up_price(pc)
@@ -634,8 +735,8 @@ async def create_watchlist_plan(body: WatchlistCreate, db: AsyncSession = Depend
         trigger_mode=body.trigger_mode,
         reason_tag=body.reason_tag,
         reason_source=body.reason_source,
-        auction_status="VALID",
-        auction_note="手工录入有效预案池（精确涨停价已按交易所规则预计算）",
+        auction_status="PENDING",
+        auction_note="手工录入，等待目标交易日竞价核对",
         is_active=True,
     )
     plan, _ = await _save_watchlist_plan(db, plan)
@@ -661,6 +762,8 @@ async def update_watchlist_plan(
             raise HTTPException(status_code=400, detail="trigger_mode 须为 MODE_A_SWEEP 或 MODE_B_SEAL")
         plan.trigger_mode = body.trigger_mode
     if body.is_active is not None:
+        if body.is_active and plan.auction_status not in ("PENDING", "VALID", "WARN_HIGH_OPEN"):
+            raise HTTPException(409, "竞价核对未通过，不能启用该预案")
         plan.is_active = body.is_active
     if body.reason_tag is not None:
         plan.reason_tag = body.reason_tag
@@ -678,30 +781,6 @@ async def delete_watchlist_plan(plan_id: int, db: AsyncSession = Depends(get_db)
     return {"deleted": plan_id}
 
 
-@router.post("/api/watchlist/auction-check")
-async def run_auction_check(
-    items: list[AuctionCheckItem], db: AsyncSession = Depends(get_db)
-) -> dict[str, Any]:
-    results = []
-    for item in items:
-        plan = await db.get(WatchlistPlan, item.plan_id)
-        if not plan:
-            continue
-        status, note = evaluate_auction_snapshot(
-            auction_pct=item.auction_pct,
-            is_one_word_limit_up=item.is_one_word_limit_up,
-            vol_ratio=item.vol_ratio,
-        )
-        plan.auction_pct = item.auction_pct
-        plan.auction_vol_ratio = item.vol_ratio
-        plan.auction_status = status
-        plan.auction_note = note
-        plan.is_active = status in ("VALID", "WARN_HIGH_OPEN")
-        results.append({"id": plan.id, "stock_name": plan.stock_name, "status": status, "note": note})
-    await db.commit()
-    return {"checked": len(results), "results": results}
-
-
 @router.post("/api/watchlist/sync-auction")
 async def sync_auction_from_live_quotes(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     """Pull real 09:25 opening price & volume ratio for today's watchlist and apply PRD 4.2 rules."""
@@ -711,7 +790,7 @@ async def sync_auction_from_live_quotes(db: AsyncSession = Depends(get_db)) -> d
     plans = list(res.scalars().all())
     if not plans:
         return {"total": 0, "checked": 0, "volume_ratio_count": 0, "status": "empty", "results": []}
-    if now.time() < time(9, 25):
+    if now.time() < time(9, 25) or today != etf_board.plan_day():
         return {"total": len(plans), "checked": 0, "volume_ratio_count": 0, "status": "not_ready", "results": []}
 
     codes = list(dict.fromkeys(normalize_stock_code(plan.stock_code) for plan in plans))
@@ -751,7 +830,7 @@ async def sync_auction_from_live_quotes(db: AsyncSession = Depends(get_db)) -> d
             auction_pct = round(float(((ob.reported_open_price - prev_close) / prev_close) * Decimal("100")), 2)
             is_one_word = opened_at_limit and auction_book is not None and auction_book.ask1_amount_wan == 0.0
             vol_ratio = auction_book.vol_ratio if auction_book is not None else None
-            float_cap_yi = ob.float_cap_yi
+            float_cap_yi = ob.reported_float_cap_yi
             source = ob.source
         plan.prev_close = prev_close
         plan.limit_up_price = lu
@@ -836,6 +915,18 @@ async def exit_backtest(request: ExitBacktestRequest, db: AsyncSession = Depends
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+@router.get("/api/backtests/exit/ledger")
+async def read_comparison_ledger(timeline_id: str = Query(pattern=r"^[0-9a-f]{32}$")) -> Response:
+    try:
+        content = await run_in_threadpool(comparison_csv, timeline_id)
+    except ReplayExpired as exc:
+        raise HTTPException(status_code=410, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return Response(content, media_type="text/csv",
+                    headers={"Content-Disposition": 'attachment; filename="short-comparison.csv"'})
+
+
 @router.get("/api/backtests/exit/timeline")
 async def read_exit_timeline(
     timeline_id: str = Query(pattern=r"^[0-9a-f]{32}$"),
@@ -858,31 +949,34 @@ async def list_positions(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     res = await db.execute(select(Position).where(Position.status == "OPEN").order_by(desc(Position.id)))
     positions = list(res.scalars().all())
     now = datetime.now(MARKET_TIMEZONE)
-    if market_service.scenario == "live_feed" and positions:
-        tracking_codes = {
-            normalize_stock_code(p.stock_code) for p in positions
-            if p.buy_date < now.date() and is_exit_tracking_time(now)
-        }
-        books = market_service.live_orderbooks
-        missing = [
-            code for code in {normalize_stock_code(p.stock_code) for p in positions}
-            if code not in books or (code in tracking_codes and not is_current_position_quote(books.get(code), now))
-        ]
-        if missing:
-            await market_service.refresh_live_orderbooks(
-                missing, quote_filter=lambda book: book.stock_code not in tracking_codes
-                or is_current_position_quote(book, datetime.now(MARKET_TIMEZONE)),
-            )
+    market_service.request_orderbooks([p.stock_code for p in positions
+        if not is_recent_book(market_service.live_orderbooks.get(normalize_stock_code(p.stock_code)), now)])
 
     snap = market_service.latest_snapshot
     now = datetime.now(MARKET_TIMEZONE)
     live_feed = market_service.scenario == "live_feed"
     tracking_parameters = await get_exit_tracking_parameters(db) if positions else DEFAULT_EXIT_TRACKING
     items = []
+    missing = 0
     total_market_value = 0.0
     total_float_pnl = 0.0
     for p in positions:
         live = market_service.get_position_live_price(p.stock_code, p.prev_close, p.was_sealed_yesterday)
+        book = market_service.live_orderbooks.get(normalize_stock_code(p.stock_code))
+        if not live or not is_recent_book(book, now):
+            missing += 1
+            items.append({
+                "id": p.id, "stock_code": p.stock_code, "stock_name": p.stock_name, "buy_date": str(p.buy_date),
+                "buy_price": float(p.buy_price), "shares": p.shares, "prev_close": float(p.prev_close),
+                "limit_up_price": float(p.limit_up_price), "was_sealed_yesterday": p.was_sealed_yesterday,
+                "board_position": p.board_position, "trigger_mode": p.trigger_mode, "is_disciplined": p.is_disciplined,
+                "violation_reason": p.violation_reason, "current_price": None, "open_price": None, "vwap": None,
+                "market_value": None, "float_pnl": None, "float_pnl_pct": None,
+                "quote_time": book.quote_at.replace(tzinfo=MARKET_TIMEZONE).isoformat() if book and book.quote_at else None,
+                "exit_discipline": {"tier": "MISSING", "action": "WAIT_QUOTE", "open_pct": None,
+                                    "current_pct": None, "below_vwap": None, "guidance": "报价过期或缺失，暂停估值与离场提醒"},
+            })
+            continue
         cur_price = live["current_price"]
         live_pc = live.get("prev_close", p.prev_close)
         live_lu = live.get("limit_up_price", p.limit_up_price)
@@ -929,6 +1023,7 @@ async def list_positions(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
                 "trigger_mode": p.trigger_mode,
                 "is_disciplined": p.is_disciplined,
                 "violation_reason": p.violation_reason,
+                "quote_time": book.quote_at.replace(tzinfo=MARKET_TIMEZONE).isoformat(),
                 "current_price": float(cur_price),
                 "open_price": float(live["open_price"]),
                 "vwap": float(live["vwap"]),
@@ -947,8 +1042,9 @@ async def list_positions(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
         )
 
     return {
-        "total_market_value": round(total_market_value, 2),
-        "total_float_pnl": round(total_float_pnl, 2),
+        "missing_quotes": missing,
+        "total_market_value": None if missing else round(total_market_value, 2),
+        "total_float_pnl": None if missing else round(total_float_pnl, 2),
         "items": items,
     }
 
@@ -976,7 +1072,7 @@ async def open_position(body: PositionCreate, db: AsyncSession = Depends(get_db)
             f"超出允许单票仓位上限（本次 {order_pct:.1f}% > 允许上限 {effective_single_cap}%）"
         )
 
-    if violations and not body.force_override:
+    if violations and (not body.force_override or risk.risk_p0_veto):
         raise HTTPException(
             status_code=403,
             detail={
@@ -1028,7 +1124,7 @@ async def close_position(
     log = TradeLog(
         stock_code=pos.stock_code,
         stock_name=pos.stock_name,
-        trade_date=date.today(),
+        trade_date=datetime.now(MARKET_TIMEZONE).date(),
         buy_price=pos.buy_price,
         sell_price=to_decimal(body.sell_price),
         shares=pos.shares,
@@ -1104,7 +1200,7 @@ async def create_trade_log(body: TradeLogCreate, db: AsyncSession = Depends(get_
     log = TradeLog(
         stock_code=body.stock_code.strip(),
         stock_name=body.stock_name.strip(),
-        trade_date=date.today(),
+        trade_date=datetime.now(MARKET_TIMEZONE).date(),
         buy_price=to_decimal(body.buy_price),
         sell_price=to_decimal(body.sell_price),
         shares=body.shares,
@@ -1138,58 +1234,89 @@ async def get_trade_analytics(db: AsyncSession = Depends(get_db)) -> dict[str, A
 
 @router.get("/api/news")
 async def list_news(
+    event_id: int | None = Query(None, ge=1),
     event_type: Optional[str] = Query(None),
     stock_code: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    stmt = select(NewsEvent).order_by(NewsEvent.priority.asc(), desc(NewsEvent.published_at))
+    codes = await watched_codes(db) if current_access.get().allows("short") else set()
+    stmt = select(NewsEvent).where(
+        NewsEvent.external_id.is_not(None), or_(NewsEvent.priority != 1, NewsEvent.stock_code.in_(codes))
+    ).order_by(desc(NewsEvent.published_at), desc(NewsEvent.id))
+    if event_id is not None:
+        stmt = stmt.where(NewsEvent.id == event_id)
     if event_type:
         stmt = stmt.where(NewsEvent.event_type == event_type)
     if stock_code:
         stmt = stmt.where(NewsEvent.stock_code == stock_code)
-    res = await db.execute(stmt.limit(50))
-    events = list(res.scalars().all())
-    return {
-        "items": [
-            {
-                "id": e.id,
-                "stock_code": e.stock_code,
-                "stock_name": e.stock_name,
-                "event_type": e.event_type,
-                "risk_tags": json.loads(e.risk_tags_json or "[]"),
-                "source_name": e.source_name,
-                "published_at": e.published_at.isoformat(),
-                "title": e.title,
-                "summary": e.summary,
-                "origin_url": e.origin_url,
-                "priority": e.priority,
-            }
-            for e in events
-        ]
-    }
+    if codes and event_id is None:
+        # Keep recent announcements accessible even during a high-volume news cycle.
+        announcements = (await db.scalars(stmt.where(NewsEvent.priority == 1).limit(80))).all()
+        flashes = (await db.scalars(stmt.where(NewsEvent.priority == 2).limit(250 - len(announcements)))).all()
+        events = sorted([*announcements, *flashes], key=lambda e: (e.published_at, e.id), reverse=True)
+    else:
+        events = (await db.scalars(stmt.limit(250))).all()
+    return {"items": [serialize_news(e) for e in events], "sources": feed_health.view()}
 
 
 @router.post("/api/news/sync")
 async def sync_news_live(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
-    """Pull live EastMoney company announcements for watchlist/positions and 7x24 fast news."""
-    today = datetime.now(MARKET_TIMEZONE).date()
-    wl_res = await db.execute(select(WatchlistPlan.stock_code).where(WatchlistPlan.trade_date == today))
-    pos_res = await db.execute(select(Position.stock_code).where(Position.status == "OPEN"))
-    codes = list({c for c in list(wl_res.scalars().all()) + list(pos_res.scalars().all()) if c})
-    if not codes:
-        codes = ["000603", "601100", "002472"]
+    codes = sorted(await watched_codes(db)) if current_access.get().allows("short") else []
+    await db.rollback()
     stats = await sync_live_news_and_announcements(db, codes)
     return {"codes_checked": codes, **stats}
 
 
+def _visible_alerts(*, unread: bool):
+    access = current_access.get()
+    scope = and_(AlertHistory.account_id == access.account, AlertHistory.member_id == access.user,
+                 AlertHistory.strategy.in_(["shared", *access.grant.strategies]))
+    if not unread:
+        return scope
+    # Earlier scoped receipts have a channel summary but no explicit inbox flag.
+    inbox = or_(AlertHistory.in_inbox.is_(True),
+                and_(AlertHistory.in_inbox.is_(None), AlertHistory.channel_summary.startswith("站内")))
+    return and_(scope, inbox, AlertHistory.read_at.is_(None))
+
+
+@router.get("/api/alerts/unread")
+async def unread_alerts(db: AsyncSession = Depends(get_db)) -> dict[str, int]:
+    count = await db.scalar(select(func.count(AlertHistory.id)).where(_visible_alerts(unread=True)))
+    return {"count": count or 0}
+
+
+@router.post("/api/alerts/read")
+async def read_alerts(body: ReadAlerts, db: AsyncSession = Depends(get_db)) -> dict[str, int]:
+    # Mark only explicitly viewed IDs. A concurrently arriving alert must stay unread.
+    statement = update(AlertHistory).where(
+        _visible_alerts(unread=True), AlertHistory.id.in_(set(body.ids))
+    ).values(read_at=datetime.now(timezone.utc).replace(tzinfo=None)).returning(AlertHistory.id)
+    changed = list((await db.execute(statement)).scalars())
+    await db.commit()
+    if changed:
+        await ws_manager.broadcast("inbox_changed", {"ids": changed}, recipient=current_access.get())
+    return {"updated": len(changed)}
+
+
 @router.get("/api/alerts/history")
-async def list_alert_history(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
-    res = await db.execute(select(AlertHistory).order_by(desc(AlertHistory.id)).limit(50))
-    rows = list(res.scalars().all())
+async def list_alert_history(
+    before: int | None = Query(None, gt=0, le=2_147_483_647), unread: bool = False,
+    strategy: Literal["long", "short", "shared"] | None = None, db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    query = select(AlertHistory).where(_visible_alerts(unread=unread))
+    if strategy:
+        # Narrow the caller's visible records before taking the page, never widen their grant.
+        query = query.where(AlertHistory.strategy == strategy)
+    if before is not None:
+        query = query.where(AlertHistory.id < before)
+    rows = list(await db.scalars(query.order_by(desc(AlertHistory.id)).limit(51)))
     return {
+        "before": rows[49].id if len(rows) > 50 else None,
         "items": [
             {
                 "id": r.id,
+                "unread": r.read_at is None and (r.in_inbox if r.in_inbox is not None
+                                                else r.channel_summary.startswith("站内")),
                 "level": r.level,
                 "stock_code": r.stock_code,
                 "stock_name": r.stock_name,
@@ -1199,13 +1326,14 @@ async def list_alert_history(db: AsyncSession = Depends(get_db)) -> dict[str, An
                 "target_url": r.target_url,
                 "channel_summary": r.channel_summary,
                 "delivery_status": r.delivery_status,
+                "strategy": r.strategy,
                 "error_detail": r.error_detail,
                 "created_at": (
                     (r.created_at if r.created_at.tzinfo else r.created_at.replace(tzinfo=timezone.utc)).isoformat()
                     if r.created_at else None
                 ),
             }
-            for r in rows
+            for r in rows[:50]
         ]
     }
 
@@ -1224,7 +1352,10 @@ async def list_push_subscriptions(db: AsyncSession = Depends(get_db)) -> dict[st
             {
                 "id": s.id,
                 "channel_type": s.channel_type,
-                "endpoint": s.endpoint,
+                "endpoint": urlparse(s.endpoint).hostname if s.channel_type != "INBOX" else "",
+                "strategy": s.strategy,
+                "important_only": s.important_only,
+                "news_keywords": json.loads(s.news_keywords_json or "[]"),
                 "device_label": s.device_label,
                 "sub_levels": json.loads(s.sub_levels_json or "{}"),
                 "dnd_enabled": s.dnd_enabled,
@@ -1242,37 +1373,47 @@ async def list_push_subscriptions(db: AsyncSession = Depends(get_db)) -> dict[st
 async def create_or_sync_subscription(
     body: PushSubscriptionCreate, db: AsyncSession = Depends(get_db)
 ) -> dict[str, Any]:
-    existing = await db.scalar(
-        select(PushSubscription).where(PushSubscription.endpoint == body.endpoint)
-    )
-    if existing:
-        existing.p256dh = body.p256dh
-        existing.auth = body.auth
-        existing.device_label = body.device_label
-        existing.sub_levels_json = json.dumps(body.sub_levels, ensure_ascii=False)
-        existing.dnd_enabled = body.dnd_enabled
-        existing.dnd_start = body.dnd_start
-        existing.dnd_end = body.dnd_end
-        existing.is_active = True
+    viewer = current_access.get()
+    strategy = body.strategy or ("both" if viewer.allows("short") and viewer.allows("long") else
+                                 "short" if viewer.allows("short") else "long")
+    _validate_strategy(strategy)
+    if body.channel_type == "INBOX":
+        endpoint = f"inbox://{viewer.account}/{viewer.user}"
+    else:
+        endpoint = body.endpoint
+        if public_workspace() or not get_settings().external_push_enabled:
+            raise HTTPException(403, "服务端尚未开放外部推送")
+        if not allowed_endpoint(body.channel_type, endpoint):
+            raise HTTPException(422, "仅支持已配置域名的 HTTPS 终端")
+        if body.channel_type == "WEBPUSH" and not (
+                body.p256dh and body.auth and push_service.vapid_private_key and push_service.vapid_public_key):
+            raise HTTPException(422, "缺少 Web Push 订阅或稳定的 VAPID 密钥")
+    sub = await db.scalar(select(PushSubscription).where(PushSubscription.endpoint == endpoint))
+    synced = sub is not None
+    if sub is None:
+        sub = PushSubscription(endpoint=endpoint, channel_type=body.channel_type, strategy=strategy,
+                               device_label=body.device_label, dnd_enabled=body.dnd_enabled,
+                               dnd_start=body.dnd_start, dnd_end=body.dnd_end, important_only=body.important_only,
+                               news_keywords_json=json.dumps(body.news_keywords, ensure_ascii=False),
+                               sub_levels_json=json.dumps(body.sub_levels))
+        db.add(sub)
+    elif sub.channel_type != body.channel_type:
+        raise HTTPException(409, "请核对已有订阅类型")
+    # A browser resync must not override deliberate mutes, hours or disabled channels.
+    sub.p256dh, sub.auth = body.p256dh, body.auth
+    try:
         await db.commit()
-        return {"id": existing.id, "synced": True}
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(409, "该终端已绑定，请在原账户解除后重试") from exc
+    return {"id": sub.id, "synced": synced}
 
-    sub = PushSubscription(
-        channel_type=body.channel_type,
-        endpoint=body.endpoint,
-        p256dh=body.p256dh,
-        auth=body.auth,
-        device_label=body.device_label,
-        sub_levels_json=json.dumps(body.sub_levels, ensure_ascii=False),
-        dnd_enabled=body.dnd_enabled,
-        dnd_start=body.dnd_start,
-        dnd_end=body.dnd_end,
-        is_active=True,
-    )
-    db.add(sub)
-    await db.commit()
-    await db.refresh(sub)
-    return {"id": sub.id, "synced": False}
+
+def _validate_strategy(strategy: str) -> None:
+    viewer = current_access.get()
+    scopes = ("long", "short") if strategy == "both" else (strategy,)
+    if not all(viewer.allows(name, "subscribe") for name in scopes):
+        raise HTTPException(403, "当前账户未授予此策略的订阅权限")
 
 
 @router.patch("/api/push/subscriptions/{sub_id}")
@@ -1282,6 +1423,13 @@ async def update_subscription(
     sub = await db.get(PushSubscription, sub_id)
     if not sub:
         raise HTTPException(status_code=404, detail="订阅不存在")
+    if body.strategy is not None:
+        _validate_strategy(body.strategy)
+        sub.strategy = body.strategy
+    if body.important_only is not None:
+        sub.important_only = body.important_only
+    if body.news_keywords is not None:
+        sub.news_keywords_json = json.dumps(body.news_keywords, ensure_ascii=False)
     if body.device_label is not None:
         sub.device_label = body.device_label
     if body.sub_levels is not None:
@@ -1309,43 +1457,21 @@ async def delete_subscription(sub_id: int, db: AsyncSession = Depends(get_db)) -
 
 
 @router.post("/api/push/test")
-async def send_test_push() -> dict[str, Any]:
-    now_str = datetime.now(MARKET_TIMEZONE).strftime("%H:%M:%S")
-    snap = market_service.latest_snapshot
-    test_signal = RuleSignal(
-        level="P2",
-        stock_code="000603",
-        stock_name="盛达资源",
-        title="【测试通知·模式B】盛达资源（000603）触及精准涨停价",
-        body="现价 15.75（+9.99%）｜封单 4,280万｜大盘炸板率 23.8%（允许）｜建议单票仓位 ≤ 20%",
-        source_footer=f"行情源：{snap.data_source_label} · {now_str}｜题材归因：有色金属",
-        target_url="/watchlist?code=000603",
-        signal_type="TEST_PUSH",
+async def send_test_push(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    """Exercise only the initiating user's inbox with an actual published flash."""
+    event = await db.scalar(select(NewsEvent).where(
+        NewsEvent.priority == 2, NewsEvent.external_id.is_not(None),
+    ).order_by(desc(NewsEvent.published_at)))
+    if not event:
+        raise HTTPException(409, "暂无可用于验证的快讯")
+    signal = RuleSignal(
+        level="NEWS", stock_code=None, stock_name=None,
+        title="站内核验 · " + event.title[:220], body=(event.summary or event.title)[:400],
+        source_footer=f"{event.source_name} · {event.published_at:%Y-%m-%d %H:%M}",
+        target_url=f"/news?event={event.id}", signal_type="INBOX_CHECK", event_key=f"verify:{event.id}",
     )
-    return await push_service.dispatch_signal(test_signal)
-
-
-@router.post("/api/sim/scenario")
-async def switch_scenario(
-    body: ScenarioSwitchRequest, db: AsyncSession = Depends(get_db)
-) -> dict[str, Any]:
-    try:
-        snap = market_service.set_scenario(body.scenario)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-    if body.scenario == "live_feed":
-        snap = await market_service.refresh_market_snapshot()
-        today = datetime.now(MARKET_TIMEZONE).date()
-        wl_res = await db.execute(select(WatchlistPlan.stock_code).where(WatchlistPlan.trade_date == today))
-        pos_res = await db.execute(select(Position.stock_code).where(Position.status == "OPEN"))
-        codes = list({c for c in list(wl_res.scalars().all()) + list(pos_res.scalars().all()) if c})
-        if codes:
-            await market_service.refresh_live_orderbooks(codes)
-
-    risk = _current_risk_eval()
-    await ws_manager.broadcast("market_overview", asdict(snap))
-    return {"scenario": snap.scenario, "risk": asdict(risk), "data_source": snap.data_source}
+    await db.rollback()
+    return await push_service.dispatch_signal(signal, current_access.get(), "", inbox_only=True)
 
 
 @router.websocket("/ws")
@@ -1354,7 +1480,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     try:
         await websocket.send_text(
             json.dumps(
-                {"type": "market_overview", "data": asdict(market_service.latest_snapshot)},
+                {"type": "market_overview", "data": public_overview()},
                 ensure_ascii=False,
                 default=str,
             )
@@ -1362,9 +1488,12 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         while True:
             # Keep-alive / client ping listener
             msg = await websocket.receive_text()
+            if not current_access.get().active:
+                await websocket.close(code=1008)
+                break
             if msg == "ping":
                 await websocket.send_text(json.dumps({"type": "pong", "ts": datetime.now().isoformat()}))
-    except WebSocketDisconnect:
-        await ws_manager.disconnect(websocket)
-    except Exception:
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    finally:
         await ws_manager.disconnect(websocket)

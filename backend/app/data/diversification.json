@@ -1,0 +1,499 @@
+{
+  "archive_hash": "00d8041033e0f651a28e1886014efacb50639593e86edd1f994b105e2902d609",
+  "base_hash": "d3d925d7d29bdf419349d7c3c647997cb255034157b09ec782106339dc3cfc08",
+  "basis": {
+    "above_10": 95,
+    "above_5": 397,
+    "close": 2.546,
+    "full_units": 41000,
+    "gap_pct": 13.9762,
+    "latest": "2026-12-10",
+    "matched": 2925,
+    "median_pct": 0.3655,
+    "missing": 59,
+    "portfolio_pct": 2.393,
+    "unit_value": 2.2338,
+    "value_gap": 12800.2
+  },
+  "checks": {
+    "books": 40,
+    "controls": 10,
+    "days": 67056,
+    "rounding_yuan": 0.0099954875,
+    "trades": 9042
+  },
+  "conditions": {
+    "development_standard_annual": true,
+    "development_stress_annual": true,
+    "full_drawdown": true,
+    "full_standard_annual": true,
+    "full_stress_annual": true,
+    "validation_drawdown": true,
+    "validation_standard_annual": true,
+    "validation_stress_annual": true
+  },
+  "passed": true,
+  "periods": {
+    "development": {
+      "end": "2022-12-30",
+      "entries": {
+        "12": {
+          "count": 61,
+          "losses": 13,
+          "median_points": 1.7295,
+          "wins": 37,
+          "worst_end": "2021-01-29",
+          "worst_points": -5.987,
+          "worst_start": "2020-02-03"
+        },
+        "24": {
+          "count": 49,
+          "losses": 2,
+          "median_points": 2.4998,
+          "wins": 38,
+          "worst_end": "2020-10-30",
+          "worst_points": -6.8037,
+          "worst_start": "2018-11-01"
+        },
+        "36": {
+          "count": 37,
+          "losses": 0,
+          "median_points": 2.779,
+          "wins": 35,
+          "worst_end": "2021-09-30",
+          "worst_points": -0.7029,
+          "worst_start": "2018-10-08"
+        }
+      },
+      "sessions": 1459,
+      "standard": {
+        "base": {
+          "annual_pct": 4.9259,
+          "blocked_units": 0,
+          "commission": 788.82,
+          "drawdown_pct": -14.7021,
+          "ending_value": 266869.85,
+          "max_participation_day": null,
+          "max_participation_pct": null,
+          "return_pct": 33.4349,
+          "slippage": 163.53,
+          "trades": 151,
+          "ytd_pct": null
+        },
+        "cross": {
+          "annual_pct": 6.0619,
+          "blocked_units": 0,
+          "commission": 1052.89,
+          "drawdown_pct": -10.6994,
+          "ending_value": 284677.87,
+          "max_participation_day": "2018-04-02",
+          "max_participation_pct": 0.205186,
+          "return_pct": 42.3389,
+          "slippage": 156.64,
+          "trades": 205,
+          "ytd_pct": null
+        }
+      },
+      "start": "2017-01-03",
+      "stress": {
+        "base": {
+          "annual_pct": 4.8968,
+          "blocked_units": 0,
+          "commission": 848.48,
+          "drawdown_pct": -14.7266,
+          "ending_value": 266426.51,
+          "max_participation_day": null,
+          "max_participation_pct": null,
+          "return_pct": 33.2133,
+          "slippage": 660.31,
+          "trades": 150,
+          "ytd_pct": null
+        },
+        "cross": {
+          "annual_pct": 6.0264,
+          "blocked_units": 0,
+          "commission": 1095.71,
+          "drawdown_pct": -10.7025,
+          "ending_value": 284107.3,
+          "max_participation_day": "2018-04-02",
+          "max_participation_pct": 0.186533,
+          "return_pct": 42.0536,
+          "slippage": 627.29,
+          "trades": 202,
+          "ytd_pct": null
+        }
+      }
+    },
+    "early": {
+      "end": "2016-12-30",
+      "entries": {
+        "12": {
+          "count": 17,
+          "losses": 3,
+          "median_points": 4.6678,
+          "wins": 12,
+          "worst_end": "2015-08-31",
+          "worst_points": -8.0511,
+          "worst_start": "2014-09-01"
+        },
+        "24": {
+          "count": 5,
+          "losses": 0,
+          "median_points": -1.4131,
+          "wins": 2,
+          "worst_end": "2016-08-31",
+          "worst_points": -4.9662,
+          "worst_start": "2014-09-01"
+        }
+      },
+      "sessions": 570,
+      "standard": {
+        "base": {
+          "annual_pct": 10.2721,
+          "blocked_units": 0,
+          "commission": 339.89,
+          "drawdown_pct": -19.2774,
+          "ending_value": 251375.13,
+          "max_participation_day": null,
+          "max_participation_pct": null,
+          "return_pct": 25.6876,
+          "slippage": 113.48,
+          "trades": 61,
+          "ytd_pct": null
+        },
+        "cross": {
+          "annual_pct": 9.6325,
+          "blocked_units": 0,
+          "commission": 474.91,
+          "drawdown_pct": -10.6941,
+          "ending_value": 247979.27,
+          "max_participation_day": "2014-09-01",
+          "max_participation_pct": 9.921606,
+          "return_pct": 23.9896,
+          "slippage": 109.83,
+          "trades": 89,
+          "ytd_pct": null
+        }
+      },
+      "start": "2014-09-01",
+      "stress": {
+        "base": {
+          "annual_pct": 10.2094,
+          "blocked_units": 0,
+          "commission": 394.88,
+          "drawdown_pct": -19.2802,
+          "ending_value": 251040.95,
+          "max_participation_day": null,
+          "max_participation_pct": null,
+          "return_pct": 25.5205,
+          "slippage": 456.37,
+          "trades": 61,
+          "ytd_pct": null
+        },
+        "cross": {
+          "annual_pct": 9.5358,
+          "blocked_units": 0,
+          "commission": 517.03,
+          "drawdown_pct": -10.7101,
+          "ending_value": 247468.06,
+          "max_participation_day": "2014-09-01",
+          "max_participation_pct": 9.921606,
+          "return_pct": 23.734,
+          "slippage": 436.91,
+          "trades": 87,
+          "ytd_pct": null
+        }
+      }
+    },
+    "full": {
+      "end": "2026-12-11",
+      "entries": {
+        "12": {
+          "count": 136,
+          "losses": 18,
+          "median_points": 1.782,
+          "wins": 86,
+          "worst_end": "2015-08-31",
+          "worst_points": -8.0511,
+          "worst_start": "2014-09-01"
+        },
+        "24": {
+          "count": 124,
+          "losses": 2,
+          "median_points": 4.072,
+          "wins": 100,
+          "worst_end": "2020-10-30",
+          "worst_points": -6.8037,
+          "worst_start": "2018-11-01"
+        },
+        "36": {
+          "count": 112,
+          "losses": 0,
+          "median_points": 5.9274,
+          "wins": 106,
+          "worst_end": "2017-08-31",
+          "worst_points": -7.2154,
+          "worst_start": "2014-09-01"
+        }
+      },
+      "sessions": 2984,
+      "standard": {
+        "base": {
+          "annual_pct": 6.8945,
+          "blocked_units": 0,
+          "commission": 1610.36,
+          "drawdown_pct": -19.5762,
+          "ending_value": 453676.91,
+          "max_participation_day": null,
+          "max_participation_pct": null,
+          "return_pct": 126.8385,
+          "slippage": 380.02,
+          "trades": 315,
+          "ytd_pct": -9.7699
+        },
+        "cross": {
+          "annual_pct": 8.2322,
+          "blocked_units": 500,
+          "commission": 2194.91,
+          "drawdown_pct": -16.2164,
+          "ending_value": 528568.64,
+          "max_participation_day": "2014-09-01",
+          "max_participation_pct": 9.921606,
+          "return_pct": 164.2843,
+          "slippage": 384.03,
+          "trades": 433,
+          "ytd_pct": -6.6391
+        }
+      },
+      "start": "2014-09-01",
+      "stress": {
+        "base": {
+          "annual_pct": 6.8712,
+          "blocked_units": 0,
+          "commission": 1698.92,
+          "drawdown_pct": -19.5696,
+          "ending_value": 452464.24,
+          "max_participation_day": null,
+          "max_participation_pct": null,
+          "return_pct": 126.2321,
+          "slippage": 1524.19,
+          "trades": 312,
+          "ytd_pct": -9.795
+        },
+        "cross": {
+          "annual_pct": 8.1954,
+          "blocked_units": 500,
+          "commission": 2318.22,
+          "drawdown_pct": -16.2264,
+          "ending_value": 526364.9,
+          "max_participation_day": "2014-09-01",
+          "max_participation_pct": 9.921606,
+          "return_pct": 163.1824,
+          "slippage": 1556.46,
+          "trades": 440,
+          "ytd_pct": -6.6667
+        }
+      }
+    },
+    "since2017": {
+      "end": "2026-12-11",
+      "entries": {
+        "12": {
+          "count": 108,
+          "losses": 15,
+          "median_points": 1.782,
+          "wins": 68,
+          "worst_end": "2021-01-29",
+          "worst_points": -5.987,
+          "worst_start": "2020-02-03"
+        },
+        "24": {
+          "count": 96,
+          "losses": 2,
+          "median_points": 4.8967,
+          "wins": 77,
+          "worst_end": "2020-10-30",
+          "worst_points": -6.8037,
+          "worst_start": "2018-11-01"
+        },
+        "36": {
+          "count": 84,
+          "losses": 0,
+          "median_points": 7.694,
+          "wins": 82,
+          "worst_end": "2021-09-30",
+          "worst_points": -0.7029,
+          "worst_start": "2018-10-08"
+        }
+      },
+      "sessions": 2414,
+      "standard": {
+        "base": {
+          "annual_pct": 6.0824,
+          "blocked_units": 0,
+          "commission": 1273.82,
+          "drawdown_pct": -19.5424,
+          "ending_value": 359832.4,
+          "max_participation_day": null,
+          "max_participation_pct": null,
+          "return_pct": 79.9162,
+          "slippage": 267.73,
+          "trades": 248,
+          "ytd_pct": -9.7681
+        },
+        "cross": {
+          "annual_pct": 8.0284,
+          "blocked_units": 400,
+          "commission": 1787.89,
+          "drawdown_pct": -16.2135,
+          "ending_value": 431147.89,
+          "max_participation_day": "2018-04-02",
+          "max_participation_pct": 0.205186,
+          "return_pct": 115.5739,
+          "slippage": 302.49,
+          "trades": 352,
+          "ytd_pct": -6.6674
+        }
+      },
+      "start": "2017-01-03",
+      "stress": {
+        "base": {
+          "annual_pct": 6.0495,
+          "blocked_units": 0,
+          "commission": 1323.65,
+          "drawdown_pct": -19.6026,
+          "ending_value": 358724.64,
+          "max_participation_day": null,
+          "max_participation_pct": null,
+          "return_pct": 79.3623,
+          "slippage": 1049.81,
+          "trades": 242,
+          "ytd_pct": -9.8205
+        },
+        "cross": {
+          "annual_pct": 8.0023,
+          "blocked_units": 400,
+          "commission": 1876.19,
+          "drawdown_pct": -16.2233,
+          "ending_value": 430112.01,
+          "max_participation_day": "2018-04-02",
+          "max_participation_pct": 0.186533,
+          "return_pct": 115.056,
+          "slippage": 1216.59,
+          "trades": 352,
+          "ytd_pct": -6.6597
+        }
+      }
+    },
+    "validation": {
+      "end": "2026-12-11",
+      "entries": {
+        "12": {
+          "count": 36,
+          "losses": 2,
+          "median_points": 2.044,
+          "wins": 22,
+          "worst_end": "2025-08-29",
+          "worst_points": -5.8925,
+          "worst_start": "2024-09-02"
+        },
+        "24": {
+          "count": 24,
+          "losses": 0,
+          "median_points": 4.6357,
+          "wins": 16,
+          "worst_end": "2026-06-30",
+          "worst_points": -5.064,
+          "worst_start": "2024-07-01"
+        },
+        "36": {
+          "count": 12,
+          "losses": 0,
+          "median_points": 10.1751,
+          "wins": 12,
+          "worst_end": "2026-06-30",
+          "worst_points": 5.0196,
+          "worst_start": "2023-07-03"
+        }
+      },
+      "sessions": 955,
+      "standard": {
+        "base": {
+          "annual_pct": 7.8125,
+          "blocked_units": 0,
+          "commission": 492.84,
+          "drawdown_pct": -19.5482,
+          "ending_value": 269159.54,
+          "max_participation_day": null,
+          "max_participation_pct": null,
+          "return_pct": 34.5798,
+          "slippage": 119.31,
+          "trades": 92,
+          "ytd_pct": -9.7605
+        },
+        "cross": {
+          "annual_pct": 11.032,
+          "blocked_units": 300,
+          "commission": 727.74,
+          "drawdown_pct": -16.2418,
+          "ending_value": 302317.11,
+          "max_participation_day": "2023-01-03",
+          "max_participation_pct": 0.01,
+          "return_pct": 51.1586,
+          "slippage": 145.98,
+          "trades": 140,
+          "ytd_pct": -6.6956
+        }
+      },
+      "start": "2023-01-03",
+      "stress": {
+        "base": {
+          "annual_pct": 7.742,
+          "blocked_units": 0,
+          "commission": 538.19,
+          "drawdown_pct": -19.6195,
+          "ending_value": 268465.54,
+          "max_participation_day": null,
+          "max_participation_pct": null,
+          "return_pct": 34.2328,
+          "slippage": 472.27,
+          "trades": 90,
+          "ytd_pct": -9.8331
+        },
+        "cross": {
+          "annual_pct": 10.9844,
+          "blocked_units": 300,
+          "commission": 792.39,
+          "drawdown_pct": -16.2828,
+          "ending_value": 301805.56,
+          "max_participation_day": "2023-01-03",
+          "max_participation_pct": 0.01,
+          "return_pct": 50.9028,
+          "slippage": 583.18,
+          "trades": 140,
+          "ytd_pct": -6.7338
+        }
+      }
+    }
+  },
+  "protocol": "552f6040b183991ad5dd9bbf0b4c3d43f6d5c762116b2714e9dce63dad0d10db",
+  "quality": {
+    "bars": 2984,
+    "different_days": [
+      "2016-01-04",
+      "2020-08-21",
+      "2020-08-24",
+      "2020-08-25",
+      "2020-08-26",
+      "2020-08-27"
+    ],
+    "halt_notice_days": 26,
+    "month_starts": 148,
+    "monthly_warnings": 19,
+    "premium_notice_days": 373,
+    "recent": 11,
+    "skip": "2026-12-01",
+    "split": "2022-03-29"
+  },
+  "through": "2026-12-11"
+}

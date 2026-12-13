@@ -1,4 +1,4 @@
-// 短线台 PWA Service Worker — Web Push (VAPID) 离线推送接收与点击直达
+// 准板 PWA Service Worker — Web Push (VAPID) 离线推送接收与点击直达
 
 self.addEventListener("install", () => {
   self.skipWaiting();
@@ -15,14 +15,14 @@ self.addEventListener("push", (event) => {
   try {
     payload = event.data.json();
   } catch {
-    payload = { title: "短线台告警", body: event.data.text(), level: "P2" };
+    payload = { title: "准板告警", body: event.data.text(), level: "P2" };
   }
 
   const level = payload.level || "P2";
-  const title = payload.title || "短线台实时信号";
+  const title = payload.title || "准板实时信号";
   const body = payload.body || "";
   const tag = payload.tag || `zhunban-${level}`;
-  const targetUrl = payload.target_url || "/";
+  const targetUrl = /^\/(?![\\/])/.test(payload.target_url) ? payload.target_url : "/";
   const requireInteraction =
     typeof payload.requireInteraction === "boolean"
       ? payload.requireInteraction

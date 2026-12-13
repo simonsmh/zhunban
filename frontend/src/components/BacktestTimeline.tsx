@@ -153,7 +153,7 @@ export function BacktestTimeline({ timelineId, result, view, onViewChange }: {
               <option value="">全局过程</option>
               {data?.samples.map((item) => (
                 <option key={item.id} value={item.id}>
-                  {item.name} {item.code} · {item.buy_date.slice(5)}{item.filled ? "" : " · 未成交"}
+                  {item.name} {item.code} · {item.buy_date.slice(5)}{!item.filled ? " · 未成交" : item.closed_sealed === false ? " · 收盘炸板" : " · 收盘封板"}
                 </option>
               ))}
             </select>

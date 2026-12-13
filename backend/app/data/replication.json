@@ -1,0 +1,417 @@
+{
+  "archive_hash": "ba9e9d23090a7801ef801434eaf67cf1b691cdebb3af7ba7b059307c5ab3f56e",
+  "base_hash": "d3d925d7d29bdf419349d7c3c647997cb255034157b09ec782106339dc3cfc08",
+  "checks": {
+    "books": 28,
+    "controls": 8,
+    "days": 25790,
+    "max_nav_error": 0.0099981,
+    "trades": 3402
+  },
+  "funds": {
+    "159612.SZ": {
+      "bars": 954,
+      "basis": {
+        "close": 1.981,
+        "day": "2026-12-10",
+        "gap_pct": 13.0514,
+        "nav": 1.7523
+      },
+      "first_quote": "2022-12-30",
+      "missed_auctions": [
+        "2025-01-02",
+        "2025-04-01",
+        "2025-05-06",
+        "2025-06-03",
+        "2025-07-01"
+      ],
+      "name": "标普500ETF国泰",
+      "premium_days": 365,
+      "recent": 15,
+      "suspensions": [
+        "2025-01-10",
+        "2025-01-24"
+      ]
+    },
+    "159655.SZ": {
+      "bars": 956,
+      "basis": {
+        "close": 1.948,
+        "day": "2026-12-10",
+        "gap_pct": 13.7718,
+        "nav": 1.7122
+      },
+      "first_quote": "2022-12-30",
+      "missed_auctions": [],
+      "name": "标普500ETF华夏",
+      "premium_days": 167,
+      "recent": 15,
+      "suspensions": []
+    },
+    "513500.SH": {
+      "bars": 956,
+      "basis": {
+        "close": 2.546,
+        "day": "2026-12-10",
+        "gap_pct": 13.9762,
+        "nav": 2.2338
+      },
+      "first_quote": "2022-12-30",
+      "missed_auctions": [
+        "2026-12-01"
+      ],
+      "name": "标普500ETF博时",
+      "premium_days": 372,
+      "recent": 11,
+      "suspensions": []
+    },
+    "513650.SH": {
+      "bars": 895,
+      "basis": {
+        "close": 1.911,
+        "day": "2026-12-10",
+        "gap_pct": 12.2203,
+        "nav": 1.7029
+      },
+      "first_quote": "2023-04-04",
+      "missed_auctions": [],
+      "name": "标普500ETF南方",
+      "premium_days": 242,
+      "recent": 15,
+      "suspensions": []
+    }
+  },
+  "mark": "2026-12-10",
+  "passed": true,
+  "periods": {
+    "later": {
+      "sessions": 877,
+      "standard": {
+        "513500.SH": {
+          "annual_pct": 10.5125,
+          "blocked": [
+            {
+              "date": "2026-12-01",
+              "units": 200
+            }
+          ],
+          "commission": 658.14,
+          "drawdown_pct": -16.2415,
+          "ending_value": 287261.5,
+          "mark_annual_pct": 10.8845,
+          "mark_gap": 6962.06,
+          "mark_gap_pct": 2.395,
+          "mark_units": 22300,
+          "max_participation_day": "2023-05-04",
+          "max_participation_pct": 0.024801,
+          "return_pct": 43.6307,
+          "slippage": 119.76,
+          "trades": 126,
+          "unit_annual_pct": 10.1444,
+          "ytd_pct": -6.6802
+        },
+        "513650.SH": {
+          "annual_pct": 10.2339,
+          "blocked": [],
+          "commission": 653.19,
+          "drawdown_pct": -16.2286,
+          "ending_value": 284646.54,
+          "mark_annual_pct": 10.6828,
+          "mark_gap": 6201.38,
+          "mark_gap_pct": 2.1474,
+          "mark_units": 29800,
+          "max_participation_day": "2023-05-04",
+          "max_participation_pct": 1.960115,
+          "return_pct": 42.3233,
+          "slippage": 116.87,
+          "trades": 125,
+          "unit_annual_pct": 10.0209,
+          "ytd_pct": -6.733
+        },
+        "base": {
+          "annual_pct": 7.1143,
+          "blocked": [],
+          "commission": 478.22,
+          "drawdown_pct": -19.5089,
+          "ending_value": 256534.0,
+          "mark_annual_pct": 7.4697,
+          "mark_gap": 0,
+          "mark_gap_pct": 0.0,
+          "mark_units": 0,
+          "max_participation_day": null,
+          "max_participation_pct": null,
+          "return_pct": 28.267,
+          "slippage": 120.16,
+          "trades": 89,
+          "unit_annual_pct": 7.4697,
+          "ytd_pct": -9.7511
+        }
+      },
+      "start": "2023-05-04",
+      "stress": {
+        "513500.SH": {
+          "annual_pct": 10.458,
+          "blocked": [
+            {
+              "date": "2026-12-01",
+              "units": 300
+            }
+          ],
+          "commission": 700.78,
+          "drawdown_pct": -16.2695,
+          "ending_value": 286748.32,
+          "mark_annual_pct": 10.83,
+          "mark_gap": 6930.84,
+          "mark_gap_pct": 2.3885,
+          "mark_units": 22200,
+          "max_participation_day": "2023-05-04",
+          "max_participation_pct": 0.024801,
+          "return_pct": 43.3742,
+          "slippage": 478.9,
+          "trades": 124,
+          "unit_annual_pct": 10.0922,
+          "ytd_pct": -6.6968
+        },
+        "513650.SH": {
+          "annual_pct": 10.1784,
+          "blocked": [],
+          "commission": 700.77,
+          "drawdown_pct": -16.2941,
+          "ending_value": 284127.48,
+          "mark_annual_pct": 10.6275,
+          "mark_gap": 6201.38,
+          "mark_gap_pct": 2.1513,
+          "mark_units": 29800,
+          "max_participation_day": "2023-05-04",
+          "max_participation_pct": 1.960115,
+          "return_pct": 42.0637,
+          "slippage": 466.25,
+          "trades": 124,
+          "unit_annual_pct": 9.9648,
+          "ytd_pct": -6.797
+        },
+        "base": {
+          "annual_pct": 7.0671,
+          "blocked": [],
+          "commission": 532.96,
+          "drawdown_pct": -19.5482,
+          "ending_value": 256124.4,
+          "mark_annual_pct": 7.4228,
+          "mark_gap": 0,
+          "mark_gap_pct": 0.0,
+          "mark_units": 0,
+          "max_participation_day": null,
+          "max_participation_pct": null,
+          "return_pct": 28.0622,
+          "slippage": 481.42,
+          "trades": 88,
+          "unit_annual_pct": 7.4228,
+          "ytd_pct": -9.7928
+        }
+      }
+    },
+    "main": {
+      "sessions": 955,
+      "standard": {
+        "159612.SZ": {
+          "annual_pct": 10.8182,
+          "blocked": [
+            {
+              "date": "2025-04-01",
+              "units": -1300
+            },
+            {
+              "date": "2025-05-06",
+              "units": 800
+            },
+            {
+              "date": "2025-06-03",
+              "units": -1800
+            },
+            {
+              "date": "2025-07-01",
+              "units": -1500
+            }
+          ],
+          "commission": 722.79,
+          "drawdown_pct": -16.1202,
+          "ending_value": 300024.58,
+          "mark_annual_pct": 11.2255,
+          "mark_gap": 6929.61,
+          "mark_gap_pct": 2.2771,
+          "mark_units": 30300,
+          "max_participation_day": "2023-01-03",
+          "max_participation_pct": 0.65151,
+          "return_pct": 50.0123,
+          "slippage": 143.25,
+          "trades": 139,
+          "unit_annual_pct": 10.578,
+          "ytd_pct": -6.823
+        },
+        "159655.SZ": {
+          "annual_pct": 10.8534,
+          "blocked": [],
+          "commission": 752.78,
+          "drawdown_pct": -16.155,
+          "ending_value": 300401.78,
+          "mark_annual_pct": 11.3355,
+          "mark_gap": 7380.54,
+          "mark_gap_pct": 2.4159,
+          "mark_units": 31300,
+          "max_participation_day": "2023-01-03",
+          "max_participation_pct": 2.830488,
+          "return_pct": 50.2009,
+          "slippage": 146.77,
+          "trades": 145,
+          "unit_annual_pct": 10.6475,
+          "ytd_pct": -6.6857
+        },
+        "513500.SH": {
+          "annual_pct": 11.032,
+          "blocked": [
+            {
+              "date": "2026-12-01",
+              "units": 300
+            }
+          ],
+          "commission": 727.74,
+          "drawdown_pct": -16.2418,
+          "ending_value": 302317.11,
+          "mark_annual_pct": 11.3752,
+          "mark_gap": 7305.48,
+          "mark_gap_pct": 2.3879,
+          "mark_units": 23400,
+          "max_participation_day": "2023-01-03",
+          "max_participation_pct": 0.01,
+          "return_pct": 51.1586,
+          "slippage": 145.98,
+          "trades": 140,
+          "unit_annual_pct": 10.695,
+          "ytd_pct": -6.6956
+        },
+        "base": {
+          "annual_pct": 7.8125,
+          "blocked": [],
+          "commission": 492.84,
+          "drawdown_pct": -19.5482,
+          "ending_value": 269159.54,
+          "mark_annual_pct": 8.141,
+          "mark_gap": 0,
+          "mark_gap_pct": 0.0,
+          "mark_units": 0,
+          "max_participation_day": null,
+          "max_participation_pct": null,
+          "return_pct": 34.5798,
+          "slippage": 119.31,
+          "trades": 92,
+          "unit_annual_pct": 8.141,
+          "ytd_pct": -9.7605
+        }
+      },
+      "start": "2023-01-03",
+      "stress": {
+        "159612.SZ": {
+          "annual_pct": 10.7919,
+          "blocked": [
+            {
+              "date": "2025-01-02",
+              "units": 100
+            },
+            {
+              "date": "2025-04-01",
+              "units": -1300
+            },
+            {
+              "date": "2025-05-06",
+              "units": 800
+            },
+            {
+              "date": "2025-06-03",
+              "units": -1700
+            },
+            {
+              "date": "2025-07-01",
+              "units": -1400
+            }
+          ],
+          "commission": 772.3,
+          "drawdown_pct": -16.0967,
+          "ending_value": 299743.42,
+          "mark_annual_pct": 11.1995,
+          "mark_gap": 6929.61,
+          "mark_gap_pct": 2.2792,
+          "mark_units": 30300,
+          "max_participation_day": "2023-01-03",
+          "max_participation_pct": 0.65151,
+          "return_pct": 49.8717,
+          "slippage": 571.91,
+          "trades": 136,
+          "unit_annual_pct": 10.5515,
+          "ytd_pct": -6.788
+        },
+        "159655.SZ": {
+          "annual_pct": 10.8034,
+          "blocked": [],
+          "commission": 807.28,
+          "drawdown_pct": -16.215,
+          "ending_value": 299867.28,
+          "mark_annual_pct": 11.2839,
+          "mark_gap": 7380.54,
+          "mark_gap_pct": 2.4203,
+          "mark_units": 31300,
+          "max_participation_day": "2023-01-03",
+          "max_participation_pct": 2.830488,
+          "return_pct": 49.9336,
+          "slippage": 585.47,
+          "trades": 143,
+          "unit_annual_pct": 10.595,
+          "ytd_pct": -6.7477
+        },
+        "513500.SH": {
+          "annual_pct": 10.9844,
+          "blocked": [
+            {
+              "date": "2026-12-01",
+              "units": 300
+            }
+          ],
+          "commission": 792.39,
+          "drawdown_pct": -16.2828,
+          "ending_value": 301805.56,
+          "mark_annual_pct": 11.328,
+          "mark_gap": 7305.48,
+          "mark_gap_pct": 2.3919,
+          "mark_units": 23400,
+          "max_participation_day": "2023-01-03",
+          "max_participation_pct": 0.01,
+          "return_pct": 50.9028,
+          "slippage": 583.18,
+          "trades": 140,
+          "unit_annual_pct": 10.6469,
+          "ytd_pct": -6.7338
+        },
+        "base": {
+          "annual_pct": 7.742,
+          "blocked": [],
+          "commission": 538.19,
+          "drawdown_pct": -19.6195,
+          "ending_value": 268465.54,
+          "mark_annual_pct": 8.0711,
+          "mark_gap": 0,
+          "mark_gap_pct": 0.0,
+          "mark_units": 0,
+          "max_participation_day": null,
+          "max_participation_pct": null,
+          "return_pct": 34.2328,
+          "slippage": 472.27,
+          "trades": 90,
+          "unit_annual_pct": 8.0711,
+          "ytd_pct": -9.8331
+        }
+      }
+    }
+  },
+  "protocol": "77b71ea2ff5c5554c74a20ca4593cf808b01e04e375cdb90de108097d6a231ac",
+  "through": "2026-12-11",
+  "unit_check": true
+}

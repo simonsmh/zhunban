@@ -80,7 +80,7 @@ def _pool_clock(value: Any) -> int | None:
     return clock.hour * 10000 + clock.minute * 100
 
 
-def _pool_rows(rows: list[dict[str, Any]], kind: str) -> list[dict[str, Any]] | None:
+def _pool_rows(rows: list[dict[str, Any]], kind: str, *, for_archive: bool = False) -> list[dict[str, Any]] | None:
     result = []
     for row in rows:
         stock = _pool_stock(row)
@@ -97,7 +97,7 @@ def _pool_rows(rows: list[dict[str, Any]], kind: str) -> list[dict[str, Any]] | 
             if (
                 at is None or at < 92500 or type(boards) is not int or boards < 0
                 or (opens is not None and (type(opens) is not int or opens < 0))
-                or (at == 92500 and opens is None)
+                or (at == 92500 and opens is None and not for_archive)
             ):
                 return None
             normalized.update(
@@ -108,7 +108,8 @@ def _pool_rows(rows: list[dict[str, Any]], kind: str) -> list[dict[str, Any]] | 
             if type(opens) is int and opens == 0:
                 normalized.update(fbt=at, lbt=at)
         elif kind == "break":
-            normalized.update(zbc=row.get("open_times"), fbt=_pool_clock(row.get("first_seal_time")))
+            normalized.update(zbc=row.get("open_times"), fbt=_pool_clock(row.get("first_seal_time")),
+                              close_price=_number(row.get("last_price")), is_new=row.get("is_new") is True)
         result.append(normalized)
     return result
 
@@ -268,7 +269,7 @@ class FuyaoMarketData:
         return {"indices": indices, "turnover_trillion": turnover, "source": "fuyao_index"}
 
     async def _limit_pool(
-        self, client: httpx.AsyncClient, kind: str, day: date, now: datetime,
+        self, client: httpx.AsyncClient, kind: str, day: date, now: datetime, *, for_archive: bool = False,
     ) -> list[dict[str, Any]] | None:
         params = {"date_ms": int(datetime.combine(day, time.min, SHANGHAI).timestamp() * 1000), "size": POOL_PAGE_SIZE}
         if kind == "up":
@@ -280,7 +281,10 @@ class FuyaoMarketData:
             data = await self._get(client, f"{LIMIT_POOLS}/limit-{kind}-pool", {**params, "page": page})
             stamp = _shanghai_datetime(data.get("timestamp"))
             # Historical responses may be produced today. An intraday request must have today's upstream data.
-            if stamp is None or not day <= stamp.date() <= now.date() or stamp > now + timedelta(seconds=5):
+            # Pool timestamps can denote response creation. A serial historical backfill may span
+            # minutes, so use reception time to reject future data, never the start of the whole batch.
+            received = datetime.now(SHANGHAI)
+            if stamp is None or not day <= stamp.date() <= received.date() or stamp > received + timedelta(seconds=5):
                 return None
             if day == now.date() and stamp.time() < AUCTION_END:
                 return None
@@ -300,13 +304,20 @@ class FuyaoMarketData:
             if not isinstance(raw, list) or len(raw) != min(size, total - len(entries)):
                 return None
             for row in raw:
+                # A historical security may no longer resolve in today's instrument directory.
+                # Keep the provider's six-digit ticker for archival price checks. Live quotes
+                # still require a complete THS symbol, and unknown segments reject the pool.
+                if for_archive and isinstance(row, dict) and row.get("thscode") is None:
+                    code = row.get("ticker")
+                    if isinstance(code, str) and re.fullmatch("[036][0-9]{5}", code):
+                        row = {**row, "thscode": code + (".SH" if code.startswith("6") else ".SZ")}
                 stock = _pool_stock(row) if isinstance(row, dict) else None
                 if stock is None or stock[0] in identifiers:
                     return None
                 identifiers.add(stock[0])
                 entries.append(row)
             if len(entries) == total:
-                return _pool_rows(entries, kind)
+                return _pool_rows(entries, kind, for_archive=for_archive)
             page += 1
 
     async def closing_limit_up_pool(
@@ -316,7 +327,9 @@ class FuyaoMarketData:
             return None
         rows = self._closing_pools.get(day)
         if rows is None:
-            rows = await self._limit_pool(client, "up", day, now)
+            # Historical pools are cross-checked with dated raw minute closes. The live seal-rate
+            # path still requires an opening count before classifying a one-word limit.
+            rows = await self._limit_pool(client, "up", day, now, for_archive=True)
             if rows is not None:
                 self._closing_pools[day] = rows
         return rows

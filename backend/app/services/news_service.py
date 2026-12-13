@@ -5,13 +5,22 @@ import hashlib
 import json
 import logging
 from datetime import datetime, timedelta
+from html import unescape
+import re
+from urllib.parse import quote, urlparse
 from typing import Any
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import NewsEvent
+from app.access import Access, grants
+from app.db.session import scoped_session
+from app.db.models import NewsDispatch, NewsEvent, NewsIdentity, Position, WatchlistPlan
+from app.services import feed_health
+from app.services.feed_health import EAST, JIN10, SINA
+from app.services.fuyao import SHANGHAI
+from app.services.etf_board import etf_board
 from app.services.adapters import (
     fetch_eastmoney_fast_news,
     fetch_eastmoney_stock_announcements,
@@ -47,141 +56,291 @@ def make_dedup_hash(stock_code: str | None, title: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
 
-async def upsert_news_event(session: AsyncSession, payload: dict[str, Any]) -> bool:
-    """
-    Insert or upgrade news event following priority deduplication:
-    1 = 法定公告 (巨潮/交易所/东财公告) > 2 = 权威快讯 (东财/财联社) > 3 = 社区
-    """
-    dedup = make_dedup_hash(payload.get("stock_code"), payload["title"])
-    existing = await session.scalar(select(NewsEvent).where(NewsEvent.dedup_hash == dedup))
-    if existing:
-        if payload.get("priority", 2) < existing.priority:
-            existing.source_name = payload["source_name"]
-            existing.origin_url = payload["origin_url"]
-            existing.priority = payload["priority"]
-            await session.commit()
-        return False
-
-    tags = payload.get("risk_tags") or detect_risk_tags(payload["title"], payload.get("summary", ""))
-    ev = NewsEvent(
-        stock_code=payload.get("stock_code"),
-        stock_name=payload.get("stock_name"),
-        event_type=payload["event_type"],
-        risk_tags_json=json.dumps(tags, ensure_ascii=False),
-        source_name=payload["source_name"],
-        published_at=payload["published_at"],
-        title=payload["title"],
-        summary=payload.get("summary"),
-        origin_url=payload["origin_url"],
-        priority=payload.get("priority", 2),
-        dedup_hash=dedup,
-    )
-    session.add(ev)
-    await session.commit()
-    return True
+_sync_lock = asyncio.Lock()
+ANNOUNCEMENT = "东方财富公告中心"
 
 
-async def sync_live_news_and_announcements(
-    session: AsyncSession, watched_codes: list[str]
-) -> dict[str, int]:
-    """Pull live EastMoney company announcements for watched stocks + 7x24 fast news."""
-    inserted_ann = 0
-    inserted_news = 0
+def _plain(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    return " ".join(unescape(re.sub(r"<[^>]*>", " ", value)).split())
 
-    async with httpx.AsyncClient(follow_redirects=True) as client:
-        ann_task = fetch_eastmoney_stock_announcements(client, watched_codes, page_size=10)
-        news_task = fetch_eastmoney_fast_news(client, page_size=10)
-        announcements, fast_news = await asyncio.gather(ann_task, news_task)
 
-    for ann in announcements:
-        tags = detect_risk_tags(ann["title"], ann.get("summary", ""))
-        ann["risk_tags"] = tags
-        ann["event_type"] = "ANNOUNCEMENT_RISK" if tags else "CATALYST_NEWS"
-        if await upsert_news_event(session, ann):
-            inserted_ann += 1
+async def fetch_jin10(client: httpx.AsyncClient) -> list[dict]:
+    """Hive's Jin10 parser. Keep Beijing publication times, provider IDs and importance."""
+    try:
+        r = await client.get("https://flash-api.jin10.com/get_flash_list?channel=-8200&vip=1",
+                             headers={"x-app-id": "bVBF4FyRTn5NJF5n", "x-version": "1.0.0",
+                                      "referer": "https://www.jin10.com/", "accept": "application/json"},
+                             timeout=6)
+        r.raise_for_status()
+        payload = r.json()
+        if isinstance(payload, dict) and payload.get("status", payload.get("code", 200)) not in (0, 200):
+            return []
+        rows = payload if isinstance(payload, list) else payload.get("data", [])
+        result = []
+        for raw in rows:
+            if not isinstance(raw, dict) or (raw.get("extras") or {}).get("ad"):
+                continue
+            data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
+            content = _plain(data.get("content") or raw.get("content"))
+            event_id = str(raw.get("id") or "").strip()
+            if not event_id or len(event_id) > 128 or not content:
+                continue
+            try:
+                stamp = datetime.fromisoformat(raw["time"])
+                if stamp.tzinfo is not None:
+                    stamp = stamp.astimezone(SHANGHAI).replace(tzinfo=None)
+            except (KeyError, ValueError, TypeError):
+                continue
+            heading = re.match(r"【([^】]+)】", content)
+            title = _plain(data.get("title") or raw.get("title")) or (heading[1] if heading else content)
+            url = data.get("link") or raw.get("link") or ""
+            if not isinstance(url, str) or not url.startswith("https://") or len(url) > 1024:
+                url = "https://flash.jin10.com/detail/" + quote(event_id, safe="")
+            result.append({"source_name": JIN10, "external_id": event_id, "published_at": stamp,
+                           "origin_url": url, "title": title[:500], "summary": content[:4000],
+                           "event_type": "CATALYST_NEWS", "important": raw.get("important") in (1, True)})
+        return result
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+        return []
 
-    for fn in fast_news:
-        if await upsert_news_event(session, fn):
-            inserted_news += 1
 
+async def fetch_sina(client: httpx.AsyncClient) -> list[dict]:
+    """Use the actual 7×24 article URL and publication time, never an edit or fetch time."""
+    try:
+        response = await client.get(
+            "https://zhibo.sina.com.cn/api/zhibo/feed", params={"zhibo_id": 152, "page": 1, "page_size": 50},
+            headers={"Referer": "https://finance.sina.com.cn/7x24/", "Accept": "application/json"}, timeout=6,
+        )
+        response.raise_for_status()
+        result = response.json()["result"]
+        if result["status"]["code"] != 0:
+            return []
+        raw = result["data"]["feed"]["list"]
+    except (httpx.HTTPError, ValueError, TypeError, KeyError):
+        return []
+    items = []
+    for entry in raw if isinstance(raw, list) else []:
+        if not isinstance(entry, dict) or (str(entry.get("zhibo_id")) != "152"
+                or str(entry.get("check_status")) != "1" or str(entry.get("is_delete")) != "0"
+                or str(entry.get("type")) != "0" or str(entry.get("is_repeat")) == "1"):
+            continue
+        url = entry.get("docurl")
+        if not isinstance(url, str) or not url.startswith("https://finance.sina.cn/7x24/") or len(url) > 1024:
+            continue
+        key = str(entry.get("id") or "")
+        content = _plain(entry.get("rich_text"))
+        if not content or not key.isdigit() or len(key) > 32:
+            continue
+        try:
+            published = datetime.strptime(entry["create_time"], "%Y-%m-%d %H:%M:%S")
+        except (KeyError, TypeError, ValueError):
+            continue
+        heading = re.match(r"【([^】]+)】", content)
+        items.append({"source_name": SINA, "external_id": key, "published_at": published,
+                      "origin_url": url, "title": (heading[1] if heading else content)[:500],
+                      "summary": content[:4000], "event_type": "CATALYST_NEWS",
+                      "important": str(entry.get("is_focus")) == "1"})
+    return items
+
+
+async def watched_codes(db: AsyncSession) -> set[str]:
+    day = etf_board.plan_day()
+    plans = await db.scalars(select(WatchlistPlan.stock_code).where(WatchlistPlan.trade_date == day))
+    positions = await db.scalars(select(Position.stock_code).where(Position.status == "OPEN"))
+    return {s for s in (*plans, *positions) if s}
+
+
+def serialize_news(e: NewsEvent) -> dict:
     return {
-        "fetched_announcements": len(announcements),
-        "fetched_fast_news": len(fast_news),
-        "inserted_announcements": inserted_ann,
-        "inserted_fast_news": inserted_news,
+        "id": e.id, "stock_code": e.stock_code, "stock_name": e.stock_name, "event_type": e.event_type,
+        "risk_tags": json.loads(e.risk_tags_json or "[]"), "important": bool(e.important),
+        "source_name": e.source_name, "published_at": e.published_at.replace(tzinfo=SHANGHAI).isoformat(),
+        "title": e.title, "summary": e.summary, "origin_url": e.origin_url,
+        "priority": e.priority, "origins": json.loads(e.origins_json or "[]"),
     }
 
 
-async def seed_initial_news(session: AsyncSession) -> None:
-    """Seed realistic traceable announcements & catalyst news (100% with 4 provenance fields)."""
-    now = datetime.now()
-    items = [
-        {
-            "stock_code": "002261",
-            "stock_name": "拓维信息",
-            "event_type": "ANNOUNCEMENT_RISK",
-            "source_name": "巨潮资讯网（法定披露）",
-            "published_at": now - timedelta(hours=2, minutes=15),
-            "title": "拓维信息：关于持股5%以上股东减持股份预披露及股票交易异常波动公告",
-            "summary": "持股5%以上股东拟在未来3个月内通过集中竞价减持不超过总股本1%；公司连续三个交易日收盘价格涨幅偏离值累计超20%，提示交易风险。",
-            "origin_url": "https://www.cninfo.com.cn/new/disclosure/stock?stockCode=002261",
-            "priority": 1,
-        },
-        {
-            "stock_code": "603019",
-            "stock_name": "中科曙光",
-            "event_type": "ANNOUNCEMENT_RISK",
-            "source_name": "东方财富公告中心",
-            "published_at": now - timedelta(hours=3, minutes=40),
-            "title": "中科曙光：关于收到上海证券交易所监管问询函的公告",
-            "summary": "上交所就公司近期算力业务收入确认及关联交易事项下发问询函，要求5个交易日内书面回复并披露。",
-            "origin_url": "https://data.eastmoney.com/notices/stock/603019.html",
-            "priority": 1,
-        },
-        {
-            "stock_code": "000603",
-            "stock_name": "盛达资源",
-            "event_type": "CATALYST_NEWS",
-            "source_name": "东方财富 7×24 快讯",
-            "published_at": now - timedelta(minutes=28),
-            "title": "现货白银突破关键压力位，有色金属板块盘中异动拉升，盛达资源领涨封板",
-            "summary": "国际银价走强带动国内有色板块资金回流，盛达资源换手充分并获主力资金净流入超2.1亿元。",
-            "origin_url": "https://kuaixun.eastmoney.com/",
-            "priority": 2,
-        },
-        {
-            "stock_code": "002472",
-            "stock_name": "双环传动",
-            "event_type": "CATALYST_NEWS",
-            "source_name": "财联社电报",
-            "published_at": now - timedelta(minutes=45),
-            "title": "【人形机器人产业链催化】多家头部厂商披露年底量产节点，精密减速器核心标的批量涨停",
-            "summary": "人形机器人板块今日涨停家数已达13家，位居全市场概念板块第一，双环传动晋级5连板打开空间高度。",
-            "origin_url": "https://www.cls.cn/telegraph",
-            "priority": 2,
-        },
-        {
-            "stock_code": "603728",
-            "stock_name": "鸣志电器",
-            "event_type": "LIMIT_UP_REASON",
-            "source_name": "东方财富涨停复盘",
-            "published_at": now - timedelta(hours=1, minutes=10),
-            "title": "鸣志电器涨停归因：空心杯电机+人形机器人核心供应商，机构与游资合力封板",
-            "summary": "所属人形机器人主线板块强共振，昨日龙虎榜显示一线游资与深股通席位净买入超1.4亿元。",
-            "origin_url": "https://quote.eastmoney.com/sh603728.html",
-            "priority": 2,
-        },
-        {
-            "stock_code": "002195",
-            "stock_name": "岩山科技",
-            "event_type": "ANNOUNCEMENT_RISK",
-            "source_name": "巨潮资讯网（法定披露）",
-            "published_at": now - timedelta(hours=5, minutes=20),
-            "title": "岩山科技：关于股票交易严重异常波动暨可能触发停牌核查的风险提示公告",
-            "summary": "若后续股价继续非理性上涨，公司将依据深交所相关规定申请停牌核查，提醒投资者注意高位回调风险。",
-            "origin_url": "https://www.cninfo.com.cn/new/disclosure/stock?stockCode=002195",
-            "priority": 1,
-        },
-    ]
-    for item in items:
-        await upsert_news_event(session, item)
+async def _ingest(db: AsyncSession, raw: dict, now: datetime) -> tuple[NewsEvent, bool, bool] | None:
+    source, external = raw["source_name"], raw["external_id"]
+    stamp = raw["published_at"]
+    if (not external or len(external) > 160 or stamp > now + timedelta(seconds=30)
+            or not raw["origin_url"].startswith("https://") or not urlparse(raw["origin_url"]).netloc):
+        return None
+    headline = _plain(raw["title"])
+    summary = _plain(raw.get("summary"))
+    if not headline:
+        return None
+    is_ann = source == ANNOUNCEMENT
+    tags = detect_risk_tags(headline, summary)
+    important = bool(raw.get("important") or tags)
+    # Same provider ID wins across polls. Only collapse exact, same-date headlines across sources.
+    key = re.sub(r"\s+", "", headline).strip("【】。")
+    dedup = make_dedup_hash(raw.get("stock_code") if is_ann else None, f"{stamp.date()}:{key}")
+    item = await db.scalar(select(NewsEvent).where(NewsEvent.dedup_hash == dedup, NewsEvent.external_id.is_not(None)))
+    observed = raw.get("observed_at") or now.replace(tzinfo=SHANGHAI)
+    origin = {"name": source, "url": raw["origin_url"], "id": external,
+              "published_at": stamp.replace(tzinfo=SHANGHAI).isoformat(),
+              "observed_at": observed.isoformat(timespec="seconds")}
+    promoted = False
+    if item:
+        promoted = important and not item.important
+        origins = json.loads(item.origins_json)
+        origins.append(origin)
+        item.origins_json = json.dumps(origins, ensure_ascii=False)
+        item.important = item.important or important
+        if not item.summary and summary:
+            item.summary = summary[:4000]
+        if is_ann and tags:
+            item.event_type = "ANNOUNCEMENT_RISK"
+        item.risk_tags_json = json.dumps(list(dict.fromkeys(json.loads(item.risk_tags_json) + tags)), ensure_ascii=False)
+        created = False
+    else:
+        item = NewsEvent(
+            stock_code=raw.get("stock_code"), stock_name=raw.get("stock_name"),
+            event_type="ANNOUNCEMENT_RISK" if is_ann and tags else "ANNOUNCEMENT" if is_ann else "CATALYST_NEWS",
+            risk_tags_json=json.dumps(tags, ensure_ascii=False), important=important, source_name=source,
+            published_at=stamp, title=headline[:512], summary=summary[:4000], external_id=external,
+            origin_url=raw["origin_url"], origins_json=json.dumps([origin], ensure_ascii=False),
+            priority=1 if is_ann else 2, dedup_hash=dedup,
+        )
+        db.add(item)
+        created = True
+    await db.flush()
+    db.add(NewsIdentity(source=source, external_id=external, news_id=item.id))
+    await db.flush()
+    return item, created, promoted
+
+
+async def _drain_news(session: AsyncSession) -> None:
+    """Retry interrupted fan-out. Per-member receipt keys make a partial retry idempotent."""
+    from app.services.push_service import push_service
+
+    jobs = (await session.execute(select(NewsEvent, NewsDispatch.expires_at).join(
+        NewsDispatch, NewsDispatch.news_id == NewsEvent.id,
+    ).order_by(NewsEvent.important.desc(), NewsDispatch.expires_at))).all()
+    # Do not hold a read transaction while a distinct member session writes a receipt.
+    await session.commit()
+    finished = []
+    for event, expires in jobs:
+        if expires > datetime.now(SHANGHAI).replace(tzinfo=None):
+            try:
+                await push_service.news(event)
+            except Exception as exc:
+                logger.warning("News receipt pending for %d: %s", event.id, type(exc).__name__)
+                continue
+        finished.append(event.id)
+    if finished:
+        await session.execute(delete(NewsDispatch).where(NewsDispatch.news_id.in_(finished)))
+        await session.commit()
+
+
+async def _notify_changed(changed: dict[int, NewsEvent], stamp: datetime) -> None:
+    from app.services.ws_manager import ws_manager
+
+    # Only unscoped public headlines can travel in a shared frame. Targeted announcements
+    # still require a fresh account-scoped read, including after a watchlist changes.
+    public = [e for e in changed.values() if e.priority == 2]
+    if public:
+        message = {"version": stamp.isoformat()}
+        if len(public) <= 24 and all(e.external_id and e.event_type == "CATALYST_NEWS"
+                                    and e.source_name in {EAST, SINA, JIN10} for e in public):
+            items = [serialize_news(e) for e in public]
+            if (all(o["name"] in {EAST, SINA, JIN10} for item in items for o in item["origins"])
+                    and len(json.dumps(items, ensure_ascii=False).encode()) < 64 * 1024):
+                message.update(items=items, sources=feed_health.view())
+        await ws_manager.broadcast("news_changed", message)
+    affected = {e.stock_code for e in changed.values() if e.priority == 1}
+    if affected:
+        interested = {}
+        for grant in grants():
+            access = Access(grant)
+            if not access.allows("short"):
+                continue
+            if access.account not in interested:
+                async with scoped_session(access) as db:
+                    interested[access.account] = bool(affected & await watched_codes(db))
+            if interested[access.account]:
+                await ws_manager.broadcast("news_changed", {"version": stamp.isoformat()},
+                                           recipient=access, strategy="short")
+
+
+async def _save_batch(session: AsyncSession, source: str, rows: list[dict], received: datetime) -> int:
+    if not rows:
+        feed_health.observe(source, [], received)
+        return 0
+    # Most rows recur in every poll. One indexed lookup per provider, not a DB round trip per article.
+    seen = set(await session.scalars(select(NewsIdentity.external_id).where(
+        NewsIdentity.source == source, NewsIdentity.external_id.in_([p["external_id"] for p in rows]),
+    )))
+    inserted = 0
+    changed = {}
+    pending = {}
+    clock = received.replace(tzinfo=None)
+    for payload in sorted(rows, key=lambda x: x["published_at"]):
+        if payload["source_name"] != source or payload["external_id"] in seen:
+            continue
+        payload["observed_at"] = received
+        result = await _ingest(session, payload, clock)
+        if result:
+            event, created, promoted = result
+            seen.add(payload["external_id"])
+            inserted += int(created)
+            changed[event.id] = event
+            deadline = event.published_at + timedelta(minutes=5)
+            if (created or promoted) and clock < deadline:
+                pending[event.id] = deadline
+    for news_id, expires in pending.items():
+        await session.merge(NewsDispatch(news_id=news_id, expires_at=expires))
+    await session.commit()
+    feed_health.observe(source, rows, received)
+    if changed:
+        await asyncio.gather(_notify_changed(changed, received), _drain_news(session))
+    return inserted
+
+
+async def sync_live_news_and_announcements(session: AsyncSession, codes: list[str]) -> dict:
+    """Process each provider on arrival. Empty watchlists still collect all public feeds."""
+    if _sync_lock.locked():
+        return {"status": "syncing"}
+    async with _sync_lock:
+        await _drain_news(session)
+
+        async def observed(source, fetch):
+            try:
+                rows = await fetch
+            except Exception as exc:
+                logger.warning("News source failed: %s %s", source, type(exc).__name__)
+                rows = []
+            return source, rows, datetime.now(SHANGHAI)
+
+        stats = {"fetched_announcements": 0, "fetched_fast_news": 0, "inserted_announcements": 0, "inserted_fast_news": 0}
+        async with httpx.AsyncClient(limits=httpx.Limits(max_connections=6)) as client:
+            tasks = [asyncio.create_task(observed(EAST, fetch_eastmoney_fast_news(client, page_size=50))),
+                     asyncio.create_task(observed(JIN10, fetch_jin10(client))),
+                     asyncio.create_task(observed(SINA, fetch_sina(client)))]
+            tasks.extend(asyncio.create_task(observed(
+                ANNOUNCEMENT, fetch_eastmoney_stock_announcements(client, codes[i:i + 15], page_size=50),
+            )) for i in range(0, len(codes), 15))
+            try:
+                for ready in asyncio.as_completed(tasks):
+                    name, batch, received = await ready
+                    if name == ANNOUNCEMENT:
+                        batch = [row for row in batch if row["stock_code"] in codes]
+                        kind = "announcements"
+                    else:
+                        kind = "fast_news"
+                    stats["fetched_" + kind] += len(batch)
+                    try:
+                        stats["inserted_" + kind] += await _save_batch(session, name, batch, received)
+                    except Exception as exc:
+                        await session.rollback()
+                        if name != ANNOUNCEMENT:
+                            feed_health.observe(name, [], received)
+                        logger.warning("Deferred news batch: %s %s", name, type(exc).__name__)
+                        stats["status"] = "partial"
+            finally:
+                await asyncio.gather(*tasks, return_exceptions=True)
+        await feed_health.persist()
+        return stats
