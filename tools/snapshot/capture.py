@@ -84,6 +84,11 @@ def public(client: httpx.Client, routes: dict, files: dict) -> None:
               for item in news["items"]), "发现非公开快讯，终止导出")
     report = get("/api/research")["report"]
     check(report and report["periods"], "需要已核验的研究数据")
+    lab = get("/api/research/lab")
+    book = lab.get("study")
+    check(book and book.get("schema") == "zhunban.lab.v1" and book["through"] <= report["as_of"]
+          and len(book["entries"]) == len(book["risk"]["models"]["cross"]["records"]),
+          "组合回测未就绪，请稍后再试")
 
     def download(path: str, name: str, expected: int | None = None) -> None:
         content = client.get(path).raise_for_status().content.decode()

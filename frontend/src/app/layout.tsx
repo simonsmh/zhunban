@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import "./workspace.css";
 import "./investing.css";
+import "./lab.css";
 import { MarketProvider } from "@/components/MarketProvider";
 import { AppShell } from "@/components/AppShell";
 

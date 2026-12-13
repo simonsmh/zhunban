@@ -163,7 +163,7 @@ def valid_origin(conn: HTTPConnection) -> bool:
 
 _PUBLIC = {
     "/api/market/overview", "/api/market/kline", "/api/news", "/api/etfs", "/api/etfs/{symbol}", "/api/etfs/charts/batch",
-    "/api/research", "/api/research/ledger", "/api/research/entries", "/ws",
+    "/api/research", "/api/research/lab", "/api/research/ledger", "/api/research/entries", "/ws",
 }
 _SUBS = {"/api/push/subscriptions", "/api/push/subscriptions/{sub_id}", "/api/push/vapid-public-key",
          "/api/push/test", "/api/alerts/history", "/api/alerts/unread", "/api/alerts/read"}

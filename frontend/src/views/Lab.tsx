@@ -1,0 +1,214 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { CalendarRange, ChevronDown } from "lucide-react";
+import { Heading, Message, Refresh, Segments, SeriesChart } from "@/components/Investing";
+import { costLabels, Exports, freqLabels, Parameters, planName } from "@/components/LabControls";
+import { Allocation, change, Comparisons, Costs, Ledger, Method, Reference, RiskEvidence } from "@/components/LabEvidence";
+import Cohorts from "@/components/LabCohorts";
+import Paper, { PaperLink } from "@/components/LabPaper";
+import { useResource, useView } from "@/lib/resource";
+import { number, percent, type Point } from "@/lib/investing";
+import { defaults, EQUITY, INVESTED, holdingWindows, replayLab, validateLab, validParams,
+  type LabData, type LabResponse, type LabRun, type Mix, type Model, type Scenario } from "@/lib/lab";
+
+const modelOptions = [["off","固定仓位"],["ai","AI 控仓"],["naive","近月控仓"]] as const;
+const mixOptions = [["base","股债金均衡"],["cross","跨市场分散"]] as const;
+const displays = [["nav","净值"],["dd","回撤"],["cash","现金"],["assets","资产"]] as const;
+const chartPoints=(run:LabRun,mode:string):Point[]=>mode==="dd"?run.drawdown:run.daily.map(row=>
+  [row[0],mode==="cash"?row[2]*100/row[EQUITY]:mode==="assets"?row[EQUITY]/10000:row[1]]);
+const volatility=(n:number)=>number(n)+"%";
+
+function History({run,other}:{run:LabRun;other:LabRun}) {
+  const [mode,changeMode]=useView<"nav"|"dd"|"cash"|"assets">("lab-chart","nav");
+  const points=useMemo(()=>chartPoints(run,mode),[run,mode]);
+  const comparison=useMemo(()=>mode==="assets"?
+    run.daily.map((row):Point=>[row[0],row[INVESTED]/10000]):chartPoints(other,mode),[run,other,mode]);
+  const p=run.params;
+  const title=mode==="nav"?"组合净值":mode==="dd"?"历史回撤":mode==="assets"?"资产与投入":"现金占比";
+  const subtitle=mode==="nav"?p.monthlyContribution?"以建仓前收净值 1 为起点，追加资金不计收益。":"以建仓前一交易日的净值 1 为起点。":mode==="dd"?
+    "每日收盘净值相对历史最高点的跌幅。":mode==="assets"?"收盘总资产与累计入金的差额为扣费盈亏。":"可用现金占收盘总资产的比例，不含应收分红。";
+  return <section className="panel chart-panel">
+    <div className="row-between wrap"><h2>{title}</h2>
+      <Segments label="组合图表" value={mode} set={changeMode} items={displays}/></div>
+    <div className="legend"><span>{mode==="assets"?"收盘总资产":planName(p)}</span><span>{mode==="assets"?"累计投入":planName(other.params)}</span></div>
+    <SeriesChart key={mode+planName(p)+p.start+p.end} points={points} comparison={comparison} label={title+"，方向键查看每日明细"}
+      compareLabel={mode==="assets"?"累计投入":"对照"} axis digits={mode==="nav"?3:mode==="assets"?2:1} unit={mode==="nav"?"":mode==="assets"?"万":"%"}/>
+    <p className="chart-caption">{run.stats.start} 至 {run.stats.end} · {number(run.stats.sessions,0)} 个交易日。{subtitle}</p>
+  </section>;
+}
+
+function KPIs({run,other}:{run:LabRun;other:LabRun}) {
+  const s=run.stats,c=other.stats,annual=s.annual_pct!==null;
+  return <section className="panel strip performance lab-kpis" aria-label="组合回测结果" aria-live="polite">
+    <div><span>{annual?"扣费年化":"累计收益"}</span>
+      <b>{change(s.annual_pct??s.return_pct)}</b><small>{annual?"对照 "+percent(c.annual_pct):"不足一年不年化"}</small></div>
+    <div><span>最大回撤</span><b>{change(s.drawdown_pct)}</b><small>对照 {percent(c.drawdown_pct)}</small></div>
+    <div><span>年化波动率</span><b>{volatility(s.volatility_pct)}</b><small>对照 {volatility(c.volatility_pct)}</small></div>
+    <div><span>最长回撤期</span><b>{number(s.longest?.days??0,0)} <em>天</em></b>
+      <small>{s.longest?(s.longest.recovered?"已回到前高":"截至期末未修复"):"无回撤"}</small></div>
+  </section>;
+}
+
+function CashFlows({run}:{run:LabRun}) {
+  const s=run.stats,p=run.params;
+  return <section className="panel lab-savings">
+    <dl>
+      <div><dt>累计投入（元）</dt><dd>{number(s.invested,0)}</dd></div>
+      <div><dt>期末资产（元）</dt><dd>{number(s.ending_value)}</dd></div>
+      <div><dt>扣费盈亏（元）</dt><dd>{change(s.profit,"")}</dd></div>
+      <div><dt>资金加权年化</dt><dd>{change(s.xirr_pct)}</dd></div>
+    </dl>
+    <p className="footnote">{s.worst_gap_day?
+      "有 "+number(s.below_cost_days,0)+" 个交易日收盘资产低于累计投入，"+s.worst_gap_day+" 缺口最大，低了 "+number(s.worst_gap)+" 元。":
+      "区间内收盘资产未低于累计投入。"}{p.monthlyContribution?
+      "次月起每月追加 "+number(p.monthlyContribution,0)+" 元，共 "+s.contributions+" 次。":
+      "以初始本金一次投入，可在回测参数里设置每月追加。"}
+      资金加权年化按每笔资金实际投入的天数计算（XIRR），投入不足一年留空。顶部收益按单位净值计算，剔除追加款的影响。</p>
+  </section>;
+}
+
+function Holding({data,run,other}:{data:LabData;run:LabRun;other:LabRun}) {
+  const [duration,select]=useState<"12"|"36"|"60">(()=>{
+    const complete=data.entries.filter(e=>{
+      const d=data.closes[e.index][0];
+      return d>=run.stats.start&&d<=run.stats.end;
+    }).length-(run.stats.end===data.through?1:0);
+    return complete>=60?"60":complete>=36?"36":"12";
+  });
+  const size=Number(duration);
+  const paths=holdingWindows(run,data,size), reference=holdingWindows(other,data,size);
+  const ordered=paths.slice().sort((a,b)=>a.annual-b.annual);
+  const n=ordered.length;
+  const median=n>0?(ordered[Math.floor(n/2)].annual+ordered[Math.floor((n-1)/2)].annual)/2:null;
+  const wins=paths.filter((v,i)=>v.annual>reference[i].annual+1e-10).length;
+  const independent=paths.filter((_,i)=>i%size===0);
+  const lead=independent.filter((v,i)=>v.annual>reference[i*size].annual+1e-10).length;
+  const s=run.stats;
+  return <div className="split-panels lab-holding">
+    <section className="panel list-panel">
+      <div className="row-between wrap"><h2>连续持有</h2>
+        <Segments label="滚动持有期" value={duration} set={select} items={[["12","一年"],["36","三年"],["60","五年"]]}/></div>
+      {n>0?<><dl className="stat-list">
+        <div><dt>滚动年化中位数</dt><dd>{change(median)}</dd></div>
+        <div><dt>最低年化</dt><dd>{change(ordered[0].annual)}</dd></div>
+        <div><dt>亏损窗口</dt><dd>{paths.filter(v=>v.cumulative<0).length} / {n}</dd></div>
+        <div><dt>跑赢对照 · 全部窗口</dt><dd>{wins} / {n}</dd></div>
+        <div><dt>跑赢对照 · 互不重叠</dt><dd>{lead} / {independent.length}</dd></div>
+      </dl>
+      <p className="footnote">年化最低的一段为 {ordered[0].start} 至 {ordered[0].end}，其间最大回撤 {percent(ordered[0].drawdown)}。
+        从当前账本每月截取 {size} 个完整月，保留原有持仓，末月需有下月记录确认。非重叠样本从首月依次截取，不能视为未来胜率。</p></>:
+        <Message text={"可用完整月份不足 "+size+" 个月，请缩短持有期或扩大回测区间。"}/>}
+    </section>
+    <section className="panel list-panel">
+      <div className="row-between wrap"><h2>回到前高要多久</h2><small className="muted">自然日</small></div>
+      {s.longest?<><div className="table-scroll"><table className="clean-table numeric compact">
+        <thead><tr><th>前高日</th><th>最大跌幅</th><th>收复日</th><th>历时</th></tr></thead>
+        <tbody>{run.episodes.slice().sort((a,b)=>b.days-a.days).slice(0,4).map(e=>
+          <tr key={e.peak}><td>{e.peak}</td><td>{change(e.depth_pct)}</td><td>{e.recovered?e.end:"尚未收复"}</td><td>{e.days} 天</td></tr>)}</tbody>
+      </table></div>
+      <p className="footnote">按历时从长到短列出。最深回撤从 {s.drawdown_peak} 至 {s.drawdown_bottom}。
+        截至 {s.end}，净值{!s.underwater_days?"已回到前高。":"距上次高点 "+s.underwater_days+" 天，仍低 "+number(-s.current_drawdown_pct)+"%。"}</p></>:
+        <Message text="所选区间没有发生回撤。"/>}
+    </section>
+  </div>;
+}
+
+function Annual({run,other}:{run:LabRun;other:LabRun}) {
+  const rows=Object.entries(run.stats.yearly).reverse();
+  const scale=Math.max(.01,...rows.map(([,n])=>Math.abs(n)));
+  return <details className="panel lab-reference">
+    <summary><span>逐年收益 · {rows.length} 个自然年</span><ChevronDown/></summary>
+    <div className="table-scroll"><table className="clean-table numeric">
+      <thead><tr><th>年份</th><th>年度表现</th><th>当前方案</th><th>对照</th><th>收益差（百分点）</th></tr></thead>
+      <tbody>{rows.map(([year,n])=>{
+        const c=other.stats.yearly[year];
+        return <tr key={year}><td>{year}</td><td><span className="lab-year">
+          <i style={{width:Math.abs(n)/scale*50+"%",left:(n>=0?50:50+n/scale*50)+"%",background:n>=0?"var(--red)":"var(--green)"}}/>
+        </span></td><td>{change(n)}</td><td>{change(c)}</td><td>{change(n-c,"")}</td></tr>;
+      })}</tbody></table></div>
+    <p className="footnote">沿用同一账户的期初持仓和现金。首尾年份仅按选定交易日计算，未折算为整年。</p>
+  </details>;
+}
+
+function Workspace({data,months,notice,response}:{data:LabData;months:string[];notice?:string|null;response:LabResponse}) {
+  const [requested,apply]=useView<Scenario>("lab-params",defaults(data));
+  const p=validParams(requested,months)?requested:defaults(data);
+  const [prior,remember]=useState<{params:Scenario;duration:36|60}|null>(null);
+  const [restore,reopen]=useState<{duration:36|60}|null>(null);
+  function moveTo(id:string) {
+    requestAnimationFrame(()=>document.getElementById(id)?.scrollIntoView({block:"start"}));
+  }
+  const {mix,model,start,end,capital,monthlyContribution,frequency,funding,commissionBp,slippageBp,minimum,budgetPct}=p;
+  const books=useMemo(()=>{
+    const settings={start,end,capital,monthlyContribution,frequency,funding,commissionBp,slippageBp,minimum,budgetPct};
+    return mixOptions.flatMap(([m])=>modelOptions.map(([method])=>replayLab(data,{...settings,mix:m,model:method},months)));
+  },[data,months,start,end,capital,monthlyContribution,frequency,funding,commissionBp,slippageBp,minimum,budgetPct]);
+  const run=books.find(b=>b.params.mix===mix&&b.params.model===model)!;
+  const other=books.find(b=>b.params.model==="off"&&(model==="off"?b.params.mix!==mix:b.params.mix===mix))!;
+  function choose(next:Mix,method:Model) { apply({...p,mix:next,model:method}); }
+  const first=data.risk.models.base.records.find(m=>m.forecast_pct!==null)!.date.slice(0,7);
+  const latest=data.through.slice(0,7);
+  const presets=[[months[0],"全区间"],[first,"AI 可用期"],["2023-01","2023 年起"],["2026-01","2026 年起"]];
+  return <div className="stack lab" id="lab-start" tabIndex={-1}>
+    <Heading title="组合回测" subtitle={"历史模拟 · 截至 "+data.through}>
+      <div className="tools"><PaperLink/><Parameters p={p} data={data} months={months} apply={apply}/><Exports data={data} run={run} books={books}/></div>
+    </Heading>
+    {notice&&<div role="status" className="warning">{notice}</div>}
+    {prior&&<div className="row-between wrap lab-return"><span>正在查看逐月建仓中的一段回测</span>
+      <button className="text-btn" type="button" onClick={()=>{
+        apply(prior.params); reopen({duration:prior.duration}); remember(null);moveTo("lab-cohorts");
+      }}>返回逐月对照</button>
+    </div>}
+    <div className="lab-controls">
+      <Segments value={mix} set={m=>choose(m,model)} label="资产组合" items={mixOptions}/>
+      <Segments value={model} set={m=>choose(mix,m)} label="控仓方式" items={modelOptions}/>
+      <label className="lab-range"><CalendarRange aria-hidden/>
+        <select aria-label="快捷回测区间" title={p.start+" 至 "+p.end} value={p.end===latest&&presets.some(([key])=>key===p.start)?start:"custom"}
+          onChange={e=>apply({...p,start:e.target.value,end:latest})}>
+          {presets.map(([value,name])=><option key={name} value={value}>{name}</option>)}
+          <option value="custom" disabled>自选区间</option>
+        </select>
+      </label>
+    </div>
+    <div className="lab-assumptions">
+      <span>{number(capital/10000,Number.isInteger(capital/10000)?0:4)} 万元{monthlyContribution>0?" · 月投 "+number(monthlyContribution,0)+" 元":""} · {freqLabels[frequency]}调仓 · {costLabels[funding]}</span>
+      <span>佣金 {commissionBp} bp · 滑点 {slippageBp} bp · 最低 ¥{minimum}</span>
+    </div>
+    <KPIs run={run} other={other}/>
+    <div className="overview-grid research-grid lab-main"><History run={run} other={other}/><Allocation data={data} run={run}/></div>
+    <CashFlows run={run}/>
+    <Comparisons books={books} run={run} choose={choose}/>
+    <Cohorts key={start+end+(prior?"inspect":"main")} data={data} months={months} p={p} other={other.params}
+      initial={prior?undefined:restore?.duration} review={(row,duration)=>{
+        remember({params:p,duration});apply({...p,start:row.start,end:row.end});moveTo("lab-start");
+      }}/>
+    <Holding key={start+end} data={data} run={run} other={other}/>
+    <Annual run={run} other={other}/>
+    <RiskEvidence data={data} run={run}/>
+    <Paper response={response}/>
+    <Costs run={run}/>
+    <Ledger run={run}/>
+    <Reference data={data}/>
+    <Method data={data} p={p}/>
+  </div>;
+}
+
+export default function Lab() {
+  const {data,error,refresh,busy}=useResource<LabResponse>("/api/research/lab",300000);
+  const study=data?.study;
+  const months=useMemo(()=>{
+    if (!study) return null;
+    try { return validateLab(study); } catch { return null; }
+  },[study]);
+  useEffect(()=>{
+    if (study || error || data?.error) return;
+    const timer=window.setInterval(()=>{ if (!document.hidden) void refresh(); },10000);
+    return ()=>window.clearInterval(timer);
+  },[study,error,data?.error,refresh]);
+  if(data&&study&&months) return <Workspace response={data} data={study} months={months} notice={error??data?.error}/>;
+  return <div className="stack lab">
+    <Heading title="组合回测"><Refresh run={refresh} busy={busy}/></Heading>
+    <section className="panel"><Message text={error||data?.error||(study?"回测数据未通过完整性核验":"正在核对日线、分红与逐月模型…")} action={refresh}/></section>
+  </div>;
+}

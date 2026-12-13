@@ -118,7 +118,7 @@ export function MarketProvider({ children }: { children: React.ReactNode }) {
       refresh();
       invalidateNews();
       invalidateInbox();
-      for (const key of ["/api/session", "/api/etfs", researchURL, "/api/etf-watch",
+      for (const key of ["/api/session", "/api/etfs", researchURL, "/api/research/lab", "/api/etf-watch",
         "/api/push/subscriptions", "/api/positions", "/api/watchlist", "/api/trades", "/api/trades/analytics", "/api/backtests/overnight"]) invalidate(key);
     };
     const retry = () => {
@@ -183,6 +183,7 @@ export function MarketProvider({ children }: { children: React.ReactNode }) {
           else if (type === "news_sources") updateSources(data);
           else if (type === "etf_changed") invalidate("/api/etfs");
           else if (type === "research_changed") invalidate(researchURL);
+          else if (type === "lab_changed") invalidate("/api/research/lab");
           else if (type === "inbox_changed" && Array.isArray(data?.ids)) {
             const read = new Set(data.ids.map(String));
             setToasts(prev => prev.filter(t => !read.has(t.id)));

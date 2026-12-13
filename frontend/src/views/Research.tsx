@@ -366,6 +366,7 @@ export default function ResearchPage() {
   return <div className="stack research" id="research-start" ref={root}>
     <Heading title="年化研究" subtitle={report ? "历史回测 · 截至 " + report.as_of : "同步历史数据"}>
       <div className="tools">
+        <Link href="/lab" className="text-btn">组合回测</Link>
         {report?.forward && <a className="text-btn" href="#forward">登记后跟踪<ChevronDown /></a>}
         {report?.diversification && <a className="text-btn" href="#diversification">跨市场<ChevronDown /></a>}
         {report && <Index report={report} />}

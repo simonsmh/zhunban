@@ -50,7 +50,7 @@ export function refresh(key: string, changed = false): Promise<void> {
       try {
         // Keep the validator beside its payload in memory. A superseded response updates neither.
         const batch = key === chartBatchURL;
-        const prior = key === researchURL || batch ? { value: r.current.data, tag: r.current.tag } : undefined;
+        const prior = key === researchURL || key === "/api/research/lab" || batch ? { value: r.current.data, tag: r.current.tag } : undefined;
         const url = key === "/api/session" && !r.current.stamp ? sessionEntry(location.pathname) : key;
         // Keep the small identity request available if an older server lacks the home projection.
         const response = url !== key
@@ -91,6 +91,7 @@ export function prepareRoute(path: string, session?: Session) {
   if (path === "/" || path === "/news") load("/api/news");
   if (long && (path === "/" || path === "/etf")) load("/api/etfs");
   if (long && path === "/research") load(researchURL, 600_000);
+  if (long && path === "/lab") load("/api/research/lab", 300_000);
 }
 
 export function invalidate(key: string) {

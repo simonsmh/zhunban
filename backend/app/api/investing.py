@@ -16,6 +16,7 @@ from app.db.session import get_db
 from app.services.etf_board import FUNDS, etf_board, retired_since
 from app.services.fuyao import SHANGHAI
 from app.services.research import research
+from app.services.lab import lab
 from app.services.overnight import overnight
 from app.engine.overnight import LABELS
 
@@ -82,6 +83,14 @@ async def remove_watch(symbol: str, db: AsyncSession = Depends(get_db)) -> dict:
         await db.delete(item)
         await db.commit()
     return {"deleted": symbol}
+
+
+@router.get("/research/lab")
+async def read_lab(request: Request) -> Response:
+    headers = {"ETag": lab.etag}
+    if request.headers.get("if-none-match") == lab.etag:
+        return Response(status_code=304, headers=headers)
+    return Response(lab.body, media_type="application/json", headers=headers)
 
 
 @router.get("/research")

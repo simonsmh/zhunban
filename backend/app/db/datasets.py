@@ -8,7 +8,7 @@ import json
 from typing import Any
 import zlib
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 
 from app.db.models import MarketDataset
 from app.db.session import AsyncSessionLocal
@@ -47,6 +47,27 @@ async def save_datasets(data: dict[str, dict], *, insert_only: bool = False) -> 
 
 async def save_dataset(key: str, data: dict[str, Any]) -> None:
     await save_datasets({key: data})
+
+
+async def compare_and_save(key: str, previous: dict | None, data: dict) -> bool:
+    """Reject stale writers during overlapping deployments. A new key is always insert-only."""
+    if previous is None:
+        from sqlalchemy.exc import IntegrityError
+
+        try:
+            await save_datasets({key: data}, insert_only=True)
+            return True
+        except IntegrityError:
+            return False
+    payload = await asyncio.to_thread(_compress, data)
+    async with AsyncSessionLocal.begin() as db:
+        old = await db.scalar(select(MarketDataset.payload).where(MarketDataset.key == key))
+        if old is None or previous != await asyncio.to_thread(lambda: json.loads(zlib.decompress(old))):
+            return False
+        result = await db.execute(update(MarketDataset).where(
+            MarketDataset.key == key, MarketDataset.payload == old,
+        ).values(payload=payload, updated_at=datetime.now(timezone.utc).replace(tzinfo=None)))
+        return result.rowcount == 1
 
 
 async def prune_datasets(prefix: str, keep_from: str) -> None:

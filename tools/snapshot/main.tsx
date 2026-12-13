@@ -1,12 +1,13 @@
 import { useLayoutEffect, useState, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  Bell, ChartNoAxesColumnIncreasing, ChartNoAxesColumn, Flame, Layers3, TrendingUp,
+  Bell, ChartNoAxesColumnIncreasing, ChartNoAxesColumn, Flame, Layers3, TrendingUp, ChartSpline,
   FileDown, Menu, Download, LockKeyhole,
 } from "lucide-react";
 import Home from "@/views/Home";
 import ETF from "@/views/Etf";
 import Research from "@/views/Research";
+import Lab from "@/views/Lab";
 import Market from "@/views/Market";
 import News from "@/views/News";
 import Overnight from "@/components/Overnight";
@@ -18,11 +19,12 @@ const routes = [
   {href: "/", name: "策略总览", icon: ChartNoAxesColumnIncreasing, mobile: "总览", view: Home},
   {href: "/etf", name: "ETF 观察", icon: Layers3, mobile: "ETF", group: "长期投资", view: ETF},
   {href: "/research", name: "年化研究", icon: TrendingUp, mobile: "年化", view: Research},
+  {href: "/lab", name: "组合回测", icon: ChartSpline, view: Lab},
   {href: "/market", name: "市场情绪", icon: Flame, group: "短线交易", view: Market},
   {href: "/backtest", name: "涨停回测", icon: ChartNoAxesColumn, view: Replay},
   {href: "/news", name: "消息中心", icon: Bell, mobile: "消息", view: News},
   {href: "/archive", name: "资料与下载", icon: FileDown, view: Archive},
-].filter(item => item.href !== "/backtest" || data.short);
+].filter(item => (item.href !== "/backtest" || data.short) && (item.href !== "/lab" || data.routes["/api/research/lab"]));
 
 function Replay() {
   const s = data.short!;
@@ -79,6 +81,8 @@ function Archive() {
         查看明细和下载。打开外部原文需要网络。</p>
       <div className="tools">
         <a className="text-btn" href="#/research">年化与逐月入场</a>
+        {Boolean(data.routes["/api/research/lab"])&&<><a className="text-btn" href="#/lab">组合回测与月投</a>
+          <a className="text-btn" href="#/lab#paper">AI 登记后对照</a></>}
         {report.forward && <a className="text-btn" href="#/research#forward">模型登记与目标</a>}
         {report.allocation && <a className="text-btn" href="#/research#allocation">股金债配置</a>}
         {data.short && <a className="text-btn" href="#/backtest">触板与隔夜</a>}

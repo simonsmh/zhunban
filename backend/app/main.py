@@ -43,6 +43,7 @@ from app.services.market_data import (
 from app.services.news_service import sync_live_news_and_announcements, watched_codes
 from app.services.push_service import push_service
 from app.services.research import research
+from app.services.lab import lab
 from app.services.overnight import overnight
 from app.services.ws_manager import ws_manager
 
@@ -239,6 +240,7 @@ async def lifespan(_app: FastAPI):
     await _restore()
     # The full return audit is CPU-bound. Serve the restored market and news immediately.
     restore_task = asyncio.create_task(research.restore(), name="restore-verified-research")
+    lab_task = asyncio.create_task(lab.run(), name="verified-interactive-backtest")
     if settings.redis_url:
         market_service.shared_chart_cache = SharedChartCache(settings.redis_url)
     # Worker tasks do all upstream IO, independent of the initial page and of each other.
@@ -273,7 +275,8 @@ async def lifespan(_app: FastAPI):
     finally:
         scheduler.shutdown(wait=False)
         restore_task.cancel()
-        await asyncio.gather(restore_task, return_exceptions=True)
+        lab_task.cancel()
+        await asyncio.gather(restore_task, lab_task, return_exceptions=True)
         await market_service.stop()
         if market_service.shared_chart_cache:
             await market_service.shared_chart_cache.close()

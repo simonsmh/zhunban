@@ -1,0 +1,354 @@
+// The lab is a read-only, in-memory ledger. Editing a parameter never sends an order or a request.
+export type Mix = "base" | "cross";
+export type Model = "off" | "ai" | "naive";
+export type Scenario = {
+  mix: Mix; model: Model; start: string; end: string; capital: number; monthlyContribution: number;
+  frequency: "monthly" | "quarterly"; funding: "open" | "prefunded";
+  commissionBp: number; slippageBp: number; minimum: number; budgetPct: number;
+};
+export type Forecast = {
+  date: string; signal: string; train_count: number; train_start: string | null; train_end: string | null;
+  forecast_pct: number | null; naive_pct: number | null; realized_pct: number | null;
+  intercept_pct: number | null; contributions_pp: number[] | null;
+};
+type Tail = {mean_pct: number; median_pct: number; worst_pct: number; worst_start: string; worst_end: string;
+  tail_pct: number; losses: number};
+type Windows = {
+  count: number; first: string; last: string; wins: number; ties: number; underperform: number; joint: number;
+  nonoverlap: {count: number; wins: number}; median_points: number; worst_points: number; worst_start: string;
+  worst_end: string; base: Tail; cross: Tail;
+};
+type Drawdown = {peak: string; bottom: string; recovered: string | null; days: number; drawdown_pct: number; current_pct: number};
+type LongTerm = {
+  entries: Record<"36"|"60",Windows>; holding: Record<"36"|"60",Windows>;
+  drawdowns: Record<Mix | "relative", {deepest: Drawdown; longest: Drawdown; open: Drawdown | null}>;
+  concentration: Record<Mix | "relative", {top_years:number[]; share_pct:number; geometric_pct:number; remaining_pct:number}>;
+};
+export type LabData = {
+  schema: string; through: string; origin: string; symbols: string[]; prices_hash: string; data_hash: string;
+  pair_hash: string | null; closes: [string, number, number | null, number, number][];
+  entries: {index: number; open: number[]; amount: (number | null)[]; eligible: boolean[]}[];
+  dividends: Record<string, [number,number,string][]>; split: string;
+  risk: {models: Record<Mix, {records: Forecast[]}>; min_train: number; window: number; protocol: string};
+  durability: {through: string; standard: LongTerm; stress: LongTerm};
+};
+type Arms<T> = Record<"fixed"|"ai"|"naive",T>;
+type PublicRecord = {
+  session:string; signal:string; recorded_at:string; partial:boolean; train_end:string; train_count:number;
+  forecast_pct:number; naive_pct:number; scale:Arms<number>; targets:Arms<Record<string,number>>; hash:string;
+};
+type PaperRun = {
+  cumulative_pct:number; annualized_pct:number|null; volatility_pct:number|null; max_drawdown_pct:number;
+  ending_value:number; cash:number; commission:number; slippage:number; trades:number;
+};
+export type Observation = {
+  schema:"zhunban.ai_shadow.v1"; hash:string; sessions:number; through:string; missed:string[]; skipped:string[];
+  plan:{first:string; signal:string; registered_at:string; hash:string; capital:number; target_pct:number;
+    model:{protocol:string}; prices_hash:string; window:string[]};
+  records:PublicRecord[]; runs:Arms<PaperRun>;
+  evaluation:{count:number; wins:number; ai:{mae_pp:number}|null; naive:{mae_pp:number}|null};
+};
+export type LabResponse = {
+  study: LabData | null; error: string | null; observation?:Observation|null; observation_error?:string|null;
+  evidence?:{session:string; domestic:string|null; cross:string|null; missed:boolean}|null;
+};
+export const mixes = {base:"股债金均衡", cross:"跨市场分散"} as const;
+export const methods = {off:"固定仓位", ai:"AI 控仓", naive:"近月控仓"} as const;
+export const symbols = ["510300.SH", "513500.SH", "518880.SH", "511010.SH"];
+export const funds = ["沪深300", "标普500", "黄金", "国债"];
+export const weights = {base: [40,0,30,30], cross: [20,20,30,30]};
+const ids = [0,1,2,3];
+const calendarDays = (a: string, b: string) => (Date.parse(b) - Date.parse(a)) / 86400000;
+const assert = (ok: boolean) => { if (!ok) throw Error("未通过回测数据与账本核对"); };
+const positive = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v > 0;
+
+export function defaults(data: LabData): Scenario {
+  const start = data.risk.models.base.records.find(r => r.forecast_pct !== null)!.date.slice(0,7);
+  return {mix:"cross", start, end:data.through.slice(0,7), capital:200000, monthlyContribution:0, funding:"prefunded", frequency:"monthly",
+    commissionBp:2.5, slippageBp:2.5, minimum:5, model:"off", budgetPct:10};
+}
+
+export function validateLab(data: LabData) {
+  const {entries,closes,risk} = data;
+  assert(data.schema === "zhunban.lab.v1" && data.symbols.join() === symbols.join() &&
+    data.through === closes.at(-1)?.[0] && entries.length > 0 && risk.min_train === 24 && risk.window === 60);
+  const dates: string[] = [];
+  for (let i=0; i<closes.length; i++) {
+    const [day,...prices] = closes[i];
+    assert(prices.length === 4 && prices.every((v,j) => j === 1 && day === data.split ? v === null : positive(v)));
+    if (!i) continue;
+    const prior = closes[i-1][0];
+    assert(day > prior);
+    if (day.slice(0,7) === prior.slice(0,7)) continue;
+    const m = dates.length;
+    const e = entries[m];
+    assert(e.index === i && e.open.length === 4 && e.open.every(positive) &&
+      e.eligible.length === 4 && e.eligible.every(v => typeof v === "boolean") &&
+      e.amount.length === 4 && e.amount.every(v => v === null || positive(v)));
+    for (const mix of [risk.models.base, risk.models.cross]) {
+      const f = mix.records[m];
+      assert(f.date === day && f.signal === prior && f.train_count <= risk.window);
+      assert(f.forecast_pct === null ? f.train_count < risk.min_train :
+        f.train_end === prior && f.train_count >= risk.min_train && Number.isFinite(f.forecast_pct) &&
+        f.forecast_pct >= 0 && f.naive_pct !== null && f.naive_pct >= 0 && Number.isFinite(f.naive_pct));
+    }
+    dates.push(day.slice(0,7));
+  }
+  assert(dates.length === entries.length && dates[0] === closes[1][0].slice(0,7));
+  return dates;
+}
+
+export function validParams(p: Scenario, months: string[]) {
+  const range = (n:number,min:number,max:number) => Number.isFinite(n) && n >= min && n <= max;
+  return (p.mix === "base" || p.mix === "cross") && ["off","ai","naive"].includes(p.model) &&
+    ["prefunded","open"].includes(p.funding) && ["monthly","quarterly"].includes(p.frequency) &&
+    months.includes(p.start) && months.includes(p.end) && p.start <= p.end &&
+    Number.isInteger(p.capital) && range(p.capital,10000,1000000) &&
+    Number.isInteger(p.monthlyContribution) && range(p.monthlyContribution,0,100000) && range(p.commissionBp,0,50) &&
+    range(p.slippageBp,0,50) && range(p.minimum,0,20) && range(p.budgetPct,6,16);
+}
+
+export type Daily = [day:string, nav:number, cash:number, due:number, ...holdingsAndFlows:number[]];
+// Positions are followed by these independent cash-flow columns. Never infer assets from NAV × initial capital.
+export const FLOW = 8, INVESTED = 9, EQUITY = 10, PROFIT = 11;
+export type Trade = [string, string, number, number, number, number];
+type Decision = {date:string; signal:string; estimate_pct:number|null; multiplier:number; targets:number[];
+  pre_cash:number; contribution:number; cash:number; spent:number; blocked:[string,number][]; shortfalls:[string,number][]};
+type Episode = {peak:string; end:string; recovered:boolean; depth_pct:number; days:number};
+// ACT/365. Contributions are all positive, so future value increases strictly with the rate.
+// Solve in log space to allow losses without stepping across -100%.
+function moneyReturn(daily: Daily[], capital: number) {
+  const end=daily.at(-1)!;
+  const days=calendarDays(daily[1][0],end[0]);
+  if (days<365) return null;
+  const flows=[[capital,days/365]];
+  for (const row of daily) {
+    if (row[FLOW]) flows.push([row[FLOW],calendarDays(row[0],end[0])/365]);
+  }
+  const future=(x:number) => {
+    let amount=0;
+    for (const [value,years] of flows) amount+=value*Math.exp(years*x);
+    return amount;
+  };
+  const asset=end[EQUITY];
+  let lo=-1,hi=1;
+  while (future(lo)>asset && lo>-64) lo*=2;
+  while (future(hi)<asset && hi<64) hi*=2;
+  if (future(lo)>asset || future(hi)<asset) return null;
+  for (let i=0;i<54;i++) {
+    const mid=(lo+hi)/2;
+    if (future(mid)>asset) hi=mid;
+    else lo=mid;
+  }
+  return 100*Math.expm1((lo+hi)/2);
+}
+
+function statistics(daily: Daily[], capital: number) {
+  const last = daily.at(-1)!;
+  const sessions = daily.length - 1;
+  const span = calendarDays(daily[0][0],last[0]);
+  const years: Record<string,[number,number]> = {};
+  const episodes: Episode[] = [];
+  let peak = 1, high = daily[0][0], top = high, bottom = high, depth = 0, loss = 0, underwater = 0;
+  let recovered: string | null = null;
+  let average = 0, m2 = 0, below = 0, gap = 0;
+  let worst: string | null = null;
+  const close = (end:string, done:boolean) => episodes.push({peak:high,end,recovered:done,depth_pct:depth*100,
+    days: calendarDays(high,end)});
+  const drawdown: [string,number][] = [[high,0]];
+  for (let i=1; i<=sessions; i++) {
+    const [day, nav] = daily[i], prev = daily[i-1][1];
+    const profit = daily[i][PROFIT];
+    if (profit<0) below++;
+    if (profit < -gap) { gap=-profit; worst=day; }
+    const change = nav/prev - 1, delta = change - average;
+    average += delta / i;
+    m2 += delta * (change - average);
+    const y = day.slice(0,4);
+    (years[y] ??= [prev,nav])[1] = nav;
+    if (nav >= peak) {
+      if (depth < 0) close(day,true);
+      if (loss < 0 && !recovered) recovered = day;
+      high = day; peak = nav; depth = 0;
+    } else {
+      underwater++;
+      depth = Math.min(depth,nav/peak-1);
+      if (depth < loss) {
+        loss = depth; top = high; bottom = day; recovered = null;
+      }
+    }
+    drawdown.push([day,100*(nav/peak-1)]);
+  }
+  if (depth < 0) close(last[0],false);
+  const sigma = sessions > 1 ? Math.sqrt(m2/(sessions-1)) : 0;
+  const longest = episodes.reduce<Episode|null>((a,b) => !a || b.days>a.days ? b : a,null);
+  return {stats: {
+    start:daily[1][0], end:last[0], sessions, ending_value:last[EQUITY],
+    invested:last[INVESTED], profit:last[PROFIT], contributions:daily.filter(row=>row[FLOW]>0).length,
+    prior:daily[0][0], nav:last[1], annual_days:span, xirr_days:calendarDays(daily[1][0],last[0]),
+    below_cost_days:below, worst_gap:gap, worst_gap_day:worst, xirr_pct:moneyReturn(daily,capital),
+    annual_pct:span>=365 ? 100*(last[1]**(365.2425/span)-1) : null, return_pct:100*(last[1]-1),
+    drawdown_pct:100*loss, drawdown_peak:top, drawdown_bottom:bottom, recovered, high_day:high,
+    current_drawdown_pct:100*(last[1]/peak-1), underwater_days:calendarDays(high,last[0]),
+    underwater_pct:100*underwater/sessions, longest, volatility_pct:sigma*Math.sqrt(252)*100,
+    sharpe:sigma ? average/sigma*Math.sqrt(252) : null,
+    yearly:Object.fromEntries(Object.entries(years).map(([y,[a,b]]) => [y,100*(b/a-1)]))
+  }, drawdown, episodes};
+}
+
+// Float division at a whole-lot boundary can produce 11.999999999999998.
+function lots(x: number) {
+  const n = x/100;
+  return 100*Math.floor(n+Number.EPSILON*Math.max(1,n)*8);
+}
+
+export function replayLab(data: LabData, p: Scenario, months: string[]) {
+  assert(validParams(p,months));
+  const k = months.indexOf(p.start), j = months.indexOf(p.end);
+  const start = data.entries[k].index, stop = data.entries[j+1]?.index ?? data.closes.length;
+  // Exclude the realization of every forecast from the decision inputs.
+  const signals = data.risk.models[p.mix].records.map(f => f.forecast_pct === null || p.model === "off" ? null :
+    p.model === "ai" ? f.forecast_pct : f.naive_pct);
+  const positions = [0,0,0,0], pnl = [0,0,0,0];
+  const pending = new Map<string,number>();
+  const prices = data.closes[start-1].slice(1) as number[];
+  const rate = p.commissionBp/10000, slip = p.slippageBp/10000;
+  let cash = p.capital, equity = cash, income = 0, commission = 0, slippage = 0, turnover = 0, receivable = 0;
+  let floorTrades = 0, blocked = 0, shortfalls = 0, noBonds = 0, cashShare = 0, bondShare = 0;
+  let largest: number | null = null, when: string | null = null, fund: string | null = null;
+  let aboveOne = 0, aboveFive = 0, unknown = 0, next = k;
+  const daily: Daily[] = [[data.closes[start-1][0],1,cash,0,...positions,0,cash,equity,0]];
+  let invested=p.capital, shares=p.capital;
+  // Link each fund's P&L per portfolio unit between cash flows. The five effects sum to TWR.
+  const effects=[0,0,0,0,0], priorProfit=[0,0,0,0,0];
+  const link=()=>{
+    const current=[...pnl,-commission-slippage];
+    for (let t=0;t<current.length;t++) {
+      effects[t]+=100*(current[t]-priorProfit[t])/shares;
+      priorProfit[t]=current[t];
+    }
+  };
+  const trades: Trade[] = [], decisions: Decision[] = [], participation: (number|null)[] = [];
+  for (let i=start; i<stop; i++) {
+    const row = data.closes[i], day = row[0], prior = data.closes[i-1][0];
+    const entry = data.entries[next];
+    const contribution = i!==start && i===entry?.index ? p.monthlyContribution : 0;
+    if (contribution) {
+      link();
+      shares+=contribution/(equity/shares);
+      invested+=contribution; cash+=contribution; equity+=contribution;
+    }
+    const before = cash;
+    if (day === data.split) { positions[1] *= 2; prices[1] /= 2; }
+    for (const [id, per, due] of data.dividends[day] ?? []) {
+      const value = Math.round(positions[id]*per*100)/100;
+      pending.set(due,(pending.get(due)??0)+value);
+      income += value;
+      receivable += value;
+      pnl[id] += value;
+    }
+    if (pending.size) {
+      for (const [due,value] of pending) if (day>=due) {
+        cash += value; receivable -= value; pending.delete(due);
+      }
+      if (!pending.size) receivable=0;
+    }
+    if (entry && i === entry.index) {
+      const estimate = signals[next++];
+      if (i === start || p.frequency === "monthly" || (Number(day.slice(5,7))-1)%3===0) {
+        const scale = estimate && estimate>0 ? Math.min(1,p.budgetPct/estimate) : 1;
+        const targets = weights[p.mix].map((w,id) => lots(equity*w*scale/100/prices[id]));
+        const changes = targets.map((n,id) => n-positions[id]);
+        const d: Decision = {date:day,signal:prior,estimate_pct:estimate,multiplier:scale,targets,pre_cash:before-contribution,contribution,
+          cash:0,spent:0,blocked:[],shortfalls:[]};
+        // Always sell first. The conservative variant still excludes both sale proceeds and
+        // distributions received today from the pool available to finance purchases.
+        for (const side of [-1,1]) for (const id of ids) {
+          let units = changes[id];
+          if (units*side<=0) continue;
+          if (!entry.eligible[id]) { blocked++; d.blocked.push([symbols[id],units]); continue; }
+          const opening = entry.open[id], fill = opening*(1+side*slip);
+          if (units>0) {
+            const available = p.funding === "open" ? cash : before-d.spent;
+            const budget = Math.max(0, Math.min(available-p.minimum, available/(1+rate)));
+            units = Math.min(units,lots(budget/fill));
+            if (units<changes[id]) { d.shortfalls.push([symbols[id],changes[id]-units]); shortfalls++; }
+            if (!units) continue;
+          }
+          const gross = Math.abs(units)*fill, fee = Math.max(p.minimum,gross*rate);
+          if (gross*rate < p.minimum) floorTrades++;
+          if (units>0) d.spent += gross+fee;
+          cash -= units*fill+fee;
+          if (Math.abs(cash)<1e-7) cash=0;
+          positions[id] += units;
+          assert(cash>=0 && positions[id]>=0 && units%100===0);
+          const friction = Math.abs(units)*opening*slip;
+          commission += fee; slippage += friction; turnover += gross;
+          // The close-to-close P&L below uses post-trade holdings. Remove the part of
+          // today's overnight move earned by the units that were only purchased at the open.
+          pnl[id] -= units*(opening-prices[id]);
+          trades.push([day,symbols[id],units,opening,fill,fee]);
+          const amount = entry.amount[id];
+          const ratio = amount ? Math.abs(units)*opening*100/amount : null;
+          participation.push(ratio);
+          if (ratio===null) unknown++;
+          else {
+            if (ratio>1) aboveOne++;
+            if (ratio>5) aboveFive++;
+            if (largest===null || ratio>largest) { largest=ratio; when=day; fund=symbols[id]; }
+          }
+        }
+        assert(p.funding==="open" || d.spent<=before+1e-7);
+        d.cash=cash; decisions.push(d);
+      }
+    }
+    equity = cash+receivable;
+    for (let id=0; id<4; id++) {
+      const close = row[id+1] as number|null;
+      if (close!==null) {
+        pnl[id] += positions[id]*(close-prices[id]);
+        prices[id]=close;
+      }
+      equity += positions[id]*prices[id];
+    }
+    assert(equity>0 && Math.abs(invested+pnl[0]+pnl[1]+pnl[2]+pnl[3]-commission-slippage-equity)<0.0001);
+    daily.push([day,equity/shares,cash,receivable,...positions,contribution,invested,equity,equity-invested]);
+    cashShare += cash/equity; bondShare += positions[3]*prices[3]/equity;
+    if (!positions[3]) noBonds++;
+  }
+  const {stats,drawdown,episodes} = statistics(daily,p.capital);
+  link();
+  assert(Math.abs(effects.reduce((sum,x)=>sum+x,0)-stats.return_pct)<1e-6);
+  return {params:p,daily,trades,participation,decisions,drawdown,episodes,pnl,effects,stats:{
+    ...stats,cash,receivable,positions:Object.fromEntries(ids.filter(i=>positions[i]).map(i=>[symbols[i],positions[i]])),
+    trades:trades.length,decisions:decisions.length,commission,slippage,dividends:income,traded_amount:turnover,
+    cash_pct:100*cashShare/stats.sessions,bond_pct:100*bondShare/stats.sessions,no_bonds:noBonds,
+    blocked,cash_shortfalls:shortfalls,floor_trades:floorTrades,scaled_count:decisions.filter(d=>d.multiplier<1).length,
+    used_same_day_cash:decisions.filter(d=>d.spent>d.pre_cash+d.contribution+1e-7).length,
+    participation_pct:largest,day:when,fund,above_one:aboveOne,above_five:aboveFive,unknown,
+  }};
+}
+
+export type LabRun = ReturnType<typeof replayLab>;
+
+// Windows cut from the same account preserve cash, dividends and actual lot sizes.
+// Exclude the trailing month unless a subsequent month confirms its final trading day.
+export function holdingWindows(run:LabRun, data:LabData, length:number) {
+  const offset = data.entries.find(e=>data.closes[e.index][0]===run.stats.start)!.index;
+  const rows = [];
+  const starts = data.entries.filter(e=>e.index>=offset&&e.index<=offset+run.stats.sessions);
+  for (let m=0;m+length<starts.length;m++) {
+    const a=starts[m].index-offset, b=starts[m+length].index-offset;
+    const prior=run.daily[a], end=run.daily[b];
+    let peak=prior[1],dd=0;
+    for (let i=a+1;i<=b;i++) {
+      const value=run.daily[i][1];
+      peak=Math.max(peak,value);
+      dd=Math.min(dd,value/peak-1);
+    }
+    const factor=end[1]/prior[1];
+    rows.push({start:run.daily[a+1][0],end:end[0],cumulative:100*(factor-1),
+      annual:100*(Math.pow(factor,365.2425/calendarDays(prior[0],end[0]))-1),drawdown:100*dd});
+  }
+  return rows;
+}

@@ -18,7 +18,7 @@ from app.archive_io import load_archive, pack, write_exclusive
 from app.audit_research import audit_paired, reconcile, require, truncate
 from app.db.datasets import read_datasets, save_datasets
 from app.db.session import engine, init_db
-from app.engine import paired
+from app.engine import ai_shadow, lab, paired
 from app.engine.annual import CAPITAL, SYMBOLS, Panel
 from app.engine.forward import advance_tracker, check_plans
 from app.services.fuyao import SHANGHAI
@@ -28,7 +28,8 @@ from app.services.research_data import DATA_FORMAT, WARMUP, data_digest
 
 SCHEMA = "zhunban.research.v2"
 LEGACY_RAW = "research.raw.v1"
-KEYS = (DATA_KEY, TRACK_KEY, LEGACY_RAW, LEGACY_TRACK_KEY, PLAN_KEY, opening_check.OPEN_KEY, paired.KEY)
+KEYS = (DATA_KEY, TRACK_KEY, LEGACY_RAW, LEGACY_TRACK_KEY, PLAN_KEY, opening_check.OPEN_KEY, paired.KEY,
+        lab.PRICE_KEY, ai_shadow.KEY)
 LIMIT = 32 * 1024 * 1024
 RAW_FIELDS = {"assets", "checked", "checked_open", "end", "fetched_at", "format", "hash"}
 TRACK_FIELDS = {"base_date", "base_hash", "data_hash", "definition", "not_before", "registered_at",
@@ -75,7 +76,7 @@ def verify(content: dict) -> dict:
     require(set(content) == {"schema", "datasets"} and content["schema"] == SCHEMA, "归档类型不匹配")
     records = content["datasets"]
     required = {DATA_KEY, TRACK_KEY}
-    require(set(records) - {PLAN_KEY, opening_check.OPEN_KEY, paired.KEY} in (required, required | {LEGACY_RAW, LEGACY_TRACK_KEY}),
+    require(set(records) - {PLAN_KEY, opening_check.OPEN_KEY, paired.KEY, lab.PRICE_KEY, ai_shadow.KEY} in (required, required | {LEGACY_RAW, LEGACY_TRACK_KEY}),
             "缺少研究数据或包含非研究项目")
     raw, state = records[DATA_KEY], records[TRACK_KEY]
     _verify_raw(raw, DATA_FORMAT)
@@ -103,6 +104,13 @@ def verify(content: dict) -> dict:
     if paired.KEY in records:
         require(PLAN_KEY in records, "跨市场观察缺少原目标")
         audit_paired(raw, records[PLAN_KEY]["items"], records[paired.KEY])
+    if lab.PRICE_KEY in records:
+        lab.validate_prices(records[lab.PRICE_KEY])
+    if ai_shadow.KEY in records:
+        require(lab.PRICE_KEY in records and paired.KEY in records, "AI 对照缺少量价或跨市场登记")
+        source = {"plans": records[PLAN_KEY]["items"], "forward": state, "paired": records[paired.KEY],
+                  "openings": records.get(opening_check.OPEN_KEY, {}).get("items", [])}
+        ai_shadow.verify(raw, records[lab.PRICE_KEY], source, records[ai_shadow.KEY])
     if LEGACY_TRACK_KEY in records:
         # This release only superseded an unstarted v1. Never silently migrate an active old series.
         old_raw, old = records[LEGACY_RAW], records[LEGACY_TRACK_KEY]

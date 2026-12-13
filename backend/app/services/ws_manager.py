@@ -71,7 +71,7 @@ class WebSocketManager:
     async def broadcast(self, event_type: str, payload: Any, *, recipient: Access | None = None,
                         strategy: str | None = None) -> int:
         public = event_type in {"market_overview", "market_patch", "news_changed", "news_sources",
-                                "etf_changed", "research_changed"}
+                                "etf_changed", "research_changed", "lab_changed"}
         if not public and recipient is None:
             return 0
         message = json.dumps({"type": event_type, "data": payload}, ensure_ascii=False, default=str)

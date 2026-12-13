@@ -5,7 +5,7 @@ import { useLinkStatus } from "next/link";
 import Link from "@/components/WorkspaceLink";
 import { usePathname, useRouter } from "next/navigation";
 import {
-  Bell, Bookmark, ChartNoAxesColumnIncreasing, ChartNoAxesColumn, ChevronRight, Flame, Layers, Layers3, List, LoaderCircle,
+  Bell, Bookmark, ChartNoAxesColumnIncreasing, ChartNoAxesColumn, ChevronRight, Flame, Layers, Layers3, List, LoaderCircle, ChartSpline,
   LogOut, Menu, ShieldCheck, ShieldAlert, TrendingUp, X, type LucideIcon,
 } from "lucide-react";
 import { request } from "@/lib/api";
@@ -19,6 +19,7 @@ const routes: Route[] = [
   { href: "/", name: "策略总览", icon: ChartNoAxesColumnIncreasing, mobile: "总览" },
   { href: "/etf", name: "ETF 观察", icon: Layers3, mobile: "ETF", group: "长期投资" },
   { href: "/research", name: "年化研究", icon: TrendingUp, mobile: "年化" },
+  { href: "/lab", name: "组合回测", icon: ChartSpline },
   { href: "/market", name: "市场情绪", icon: Flame, group: "短线交易" },
   { href: "/watchlist", name: "预案与指令", icon: List },
   { href: "/portfolio", name: "持仓与归因", icon: Layers },
@@ -33,7 +34,7 @@ function accessRequired(path: string, session: Session | undefined) {
   if (!session) return true;
   if (!session.account && !session.public_market) return true;
   if (restricted.includes(path)) return !session.strategies.includes("short");
-  if (!session.public_market && (path === "/etf" || path === "/research")) return !session.strategies.includes("long");
+  if (!session.public_market && (path === "/etf" || path === "/research" || path === "/lab")) return !session.strategies.includes("long");
   return path === "/alerts" && !session.actions.includes("subscribe");
 }
 
