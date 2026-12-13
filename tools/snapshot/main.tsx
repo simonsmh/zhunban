@@ -153,6 +153,7 @@ function App() {
   }, []);
   useLayoutEffect(() => {
     document.title = "准板 · " + (route?.name || "在线账户功能") + " · 离线快照";
+    if (part.pathname === "/lab" && Number.isFinite(history.state?.valuationReturn)) return;
     if (!part.hash) scrollTo(0, 0);
     // A nested link such as #/etf?code=513500.SH#disclosure must land after the fund panel mounts.
     let inner = 0;
@@ -182,7 +183,7 @@ function App() {
       <footer><div><i />离线快照 · 只读</div><p>{data.asof}</p></footer>
     </aside>
     </SmallScreenNav>
-    <main className="page-area"><View key={part.pathname + part.search} /></main>
+    <main className="page-area"><View key={part.pathname === "/news" ? part.pathname : part.pathname + part.search} /></main>
     <nav className="bottom-bar" aria-label="底部导航">{routes.filter(r => r.mobile).map(r => link(r, true))}
       <button className="nav-link" ref={menuToggle} aria-haspopup="dialog" data-current={!!route&&!route.mobile} aria-label="全部功能" aria-expanded={menu} onClick={() => toggle(!menu)}>
         <Menu />更多

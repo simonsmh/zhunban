@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState, type ComponentProps } from "react";
 import { readFundChart, chartBatchURL, type ChartBatch } from "@/lib/fundCharts";
 import type { Etfs, Research } from "@/lib/investing";
+import type { LabResponse } from "@/lib/lab";
 import type { MarketOverview, KlineResponse } from "@/lib/types";
 
 type Measurement = { net_pnl: number; return_pct: number; triggered: number; valued_at_end: number };
@@ -36,6 +37,13 @@ export function useView<T>(key: string, initial: T) {
 function read(key: string) {
   if (!key) return;
   if (key === "/api/research?view=screen") return data.routes["/api/research"];
+  if (key === "/api/research/lab") {
+    // Older captures already contain the dated NAV in their ETF board. A
+    // frozen copy can never wait for another background publication.
+    const lab = data.routes[key] as LabResponse | undefined;
+    const basis = data.routes["/api/etfs"].disclosures?.["513500.SH"]?.basis;
+    return lab && { ...lab, observation_checking: false, valuation: lab.valuation ?? { "513500.SH": basis } };
+  }
   if (Object.hasOwn(data.routes, key)) return data.routes[key];
   if (key.startsWith("/api/etfs/")) {
     const code = key.split("?")[0].split("/")[3];

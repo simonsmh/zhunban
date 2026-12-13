@@ -14,6 +14,7 @@ import Cohorts from "@/components/LabCohorts";
 import Liquidity, { showLiquidity } from "@/components/LabLiquidity";
 import Paper from "@/components/LabPaper";
 import LabInputs from "@/components/LabInputs";
+import LabDifference from "@/components/LabDifference";
 import LabSections, { locateSection } from "@/components/LabSections";
 import { useResource, useView } from "@/lib/resource";
 import { number, percent, type Point } from "@/lib/investing";
@@ -49,7 +50,7 @@ function History({run,other}:{run:LabRun;other:LabRun}) {
 
 function KPIs({run,other}:{run:LabRun;other:LabRun}) {
   const s=run.stats,c=other.stats,annual=s.annual_pct!==null;
-  return <section className="panel strip performance lab-kpis" data-large={Math.max(s.ending_value,Math.abs(s.profit))>=1000000} aria-label="组合回测结果" aria-live="polite">
+  return <section className="strip performance lab-kpis" data-large={Math.max(s.ending_value,Math.abs(s.profit))>=1000000} aria-label="组合回测结果" aria-live="polite">
     <div><span>期末资产（元）</span><b>{number(s.ending_value)}</b>
       <small>投入 {number(s.invested,0)}</small></div>
     <div><span>扣费盈亏（元）</span><b>{change(s.profit,"")}</b>
@@ -203,6 +204,12 @@ function Workspace({data,months,notice,response,regional}:{data:LabData;months:s
   const auto=regional?books[p.region==="fixed"?1:0]:books.find(b=>b.params.mix===autoMix&&b.params.model==="off")!;
   const selected=books.find(b=>b!==run&&code(b)===compare);
   const other=selected||auto;
+  const completeMonths = Math.min(months.length-1,months.indexOf(end)+1) - months.indexOf(start);
+  function swap() {
+    setCompare(code(run));
+    // Retain the editable custom weights even if the reference is a standard mix.
+    apply({...p, mix:other.params.mix, model:other.params.model, region:other.params.region});
+  }
   function choose(next:Mix,method:Model) {
     if (compare===next+"-"+method) setCompare("");
     apply({...p,mix:next,model:method});
@@ -281,7 +288,11 @@ function Workspace({data,months,notice,response,regional}:{data:LabData;months:s
       <strong>股票合计 40%</strong> · 沪深300 与标普500 各占 10% 至 30%，黄金与国债各占 30%。仅调整两地比例，未叠加总仓位控制。
     </div>}
     <ExecutionNote run={run} other={other} canLimit={canLimit}/>
-    <KPIs run={run} other={other}/>
+    <div className="panel lab-outcome">
+      <KPIs run={run} other={other}/>
+      <LabDifference run={run} other={other} swap={swap} canCompareStarts={completeMonths>36}
+        data={data} basis={response.valuation?.["513500.SH"]}/>
+    </div>
     <LabSections/>
     <div className="overview-grid research-grid lab-main" id="lab-trend" tabIndex={-1} role="region" aria-label="收益走势">
       <History run={run} other={other}/><Allocation data={data} run={run}/>
@@ -315,11 +326,23 @@ export default function Lab() {
     if (!study) return null;
     try { return validateLab(study); } catch { return null; }
   },[study]);
+  // During a cold start the study and the verified registration are published
+  // separately. A network can allow HTTP reads while blocking the live socket.
+  const checking = data && (!study ? !data.error : !!data.observation_checking);
   useEffect(()=>{
-    if (study || error || data?.error) return;
-    const timer=window.setInterval(()=>{ if (!document.hidden) void refresh(); },10000);
-    return ()=>window.clearInterval(timer);
-  },[study,error,data?.error,refresh]);
+    if (!checking || error) return;
+    let delay = 1500;
+    let cancelled = false;
+    const check = async () => {
+      if (!document.hidden && navigator.onLine) {
+        await refresh();
+        delay = Math.min(10000, delay * 2);
+      }
+      if (!cancelled) timer = window.setTimeout(check, document.hidden ? 10000 : delay);
+    };
+    let timer = window.setTimeout(check, delay);
+    return ()=>{ cancelled = true; window.clearTimeout(timer); };
+  },[checking,error,refresh]);
   if(data&&study&&months) return <Workspace key={regional?"region":"main"} regional={regional} response={data} data={study} months={months} notice={error??data?.error}/>;
   return <div className="stack lab">
     <Heading title={regional?"两地分配":"组合回测"}><Refresh run={refresh} busy={busy}/></Heading>

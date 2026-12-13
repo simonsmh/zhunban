@@ -3,7 +3,7 @@
 import type { ComponentProps } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { isMarketPath } from "@/lib/marketPaths";
+import { isMarketPath, pushMarketURL } from "@/lib/marketPaths";
 
 type Props = Omit<ComponentProps<typeof Link>, "href" | "onNavigate"> & { href: string };
 
@@ -15,8 +15,6 @@ export default function WorkspaceLink({ href, prefetch, ...props }: Props) {
   return <Link {...props} href={href} prefetch={local ? false : prefetch ?? false}
     onNavigate={local ? event => {
       event.preventDefault();
-      if (location.pathname + location.search + location.hash !== href) {
-        window.history.pushState(null, "", href);
-      }
+      pushMarketURL(href);
     } : undefined} />;
 }

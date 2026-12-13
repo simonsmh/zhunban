@@ -97,6 +97,8 @@ export default function Paper({response}:{response:LabResponse}) {
       <div className="row-between wrap"><p className="footnote">本期登记摘要 <code title={record.hash}>{record.hash.slice(0,16)}…</code></p>
         <button type="button" className="text-btn" onClick={()=>locateSection("lab-start")}><ArrowUp/>返回回测</button>
       </div>
-    </div>:!error&&<p className="footnote">{state?"观察与历史行情版本不一致，暂停展示。":"正在核对盘前登记。未满足日历和价格条件时不会补写历史目标。"}</p>}
+    </div>:!error&&<p className="footnote" role="status">{state?"观察与历史行情版本不一致，暂停展示。":
+      response.observation_checking?"正在核对已保存的 AI 登记，完成后自动显示。上方历史回测可继续使用。":
+      "暂无符合条件的盘前登记。日历或价格未通过核验时不会补写历史目标。"}</p>}
   </section>;
 }

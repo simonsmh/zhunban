@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Command, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import type { Report } from "@/lib/investing";
+import { pushSection } from "@/lib/marketPaths";
 
 type Chapter = { id: string; name: string; description: string; available?: boolean };
 
@@ -69,8 +70,7 @@ function Directory({ report }: { report: Report }) {
     if (visible || !pending.current) return;
     const id = pending.current;
     pending.current = null;
-    const hash = (location.hash.startsWith("#/") ? "#/research#" : "#") + id;
-    if (location.hash !== hash) location.hash = hash;
+    pushSection("/research", id);
     reveal(id);
   }}>
     <DialogTrigger render={<Button variant="outline" className="research-index" aria-label="研究目录"/>}>

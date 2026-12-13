@@ -33,6 +33,12 @@ class Paper:
         self.error: str | None = None
         self._version = None
 
+    @property
+    def checking(self) -> bool:
+        # A loaded study and its independently checked observation can arrive
+        # in different publications while a worker is restoring its archive.
+        return self._version is None and self.error is None
+
     async def refresh(self, report: dict) -> None:
         pair = report.get("paired")
         plans = report.get("plans")

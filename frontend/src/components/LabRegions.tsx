@@ -3,6 +3,7 @@
 import { useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent } from "react";
 import { ArrowLeft, ArrowLeftRight } from "lucide-react";
 import { number } from "@/lib/investing";
+import { pushSection } from "@/lib/marketPaths";
 import { fundColors, type LabData, type LabRun } from "@/lib/lab";
 import { regionalSignals, regionLabels, type Region, type RegionalSignal } from "@/lib/regions";
 import { change, ScenarioTable } from "./LabEvidence";
@@ -24,8 +25,7 @@ export function useRegionalView() {
 }
 
 export function showLab(regional:boolean) {
-  const prefix=location.hash.startsWith("#/")?"/lab":"";
-  location.hash=prefix+(regional?(prefix?"#":"")+"region":"");
+  pushSection("/lab",regional?"region":"");
   scrollTo(0,0);
 }
 

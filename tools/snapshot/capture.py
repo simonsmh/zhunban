@@ -85,6 +85,7 @@ def public(client: httpx.Client, routes: dict, files: dict) -> None:
     report = get("/api/research")["report"]
     check(report and report["periods"], "需要已核验的研究数据")
     lab = get("/api/research/lab")
+    check(not lab.get("observation_checking"), "盘前登记仍在核对，完成后再生成离线版")
     book = lab.get("study")
     check(book and book.get("schema") == "zhunban.lab.v1" and book["through"] <= report["as_of"]
           and len(book["entries"]) == len(book["risk"]["models"]["cross"]["records"]),

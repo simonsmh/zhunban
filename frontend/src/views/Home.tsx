@@ -1,5 +1,6 @@
 "use client";
 
+import { useMemo } from "react";
 import { BriefcaseBusiness, Calculator, ChevronRight, ShieldCheck, Zap } from "lucide-react";
 import Link from "@/components/WorkspaceLink";
 import { GroupTable, Heading, Message, PricePanel, Refresh, Segments } from "@/components/Investing";
@@ -7,6 +8,7 @@ import { useMarket, useSession } from "@/components/MarketProvider";
 import { direction, localTime, number, percent, type FundChart, type News } from "@/lib/investing";
 import { useBoard } from "@/lib/board";
 import { fundChartKey } from "@/lib/fundCharts";
+import { groupHeadlines, sourceCount, sourceLabel } from "@/lib/headlines";
 import { funds as assetNames, symbols } from "@/lib/lab";
 import { useResource, useView } from "@/lib/resource";
 
@@ -32,7 +34,16 @@ export default function Home() {
   const risk = market?.risk;
   const closed = risk?.cycle_label === "非交易时段";
   const status = closed ? "休市 · 暂停信号" : risk?.risk_p0_veto ? "防守 · 暂停信号" : !risk ? "等待行情" : risk.cycle_label;
-  const headlines = feed.data?.items.filter(x => x.priority === 2).slice(0, 3) ?? session?.home?.headlines;
+  const messages = feed.data?.items;
+  const initial = session?.home?.headlines;
+  const headlines = useMemo(() => {
+    // The lightweight first response lacks full summaries and risk tags.
+    if (!messages) return initial?.map(item => ({ item, note: "" }));
+    return groupHeadlines(messages).filter(row => row.item.priority === 2).slice(0, 3).map(({ item, related }) => {
+      const count = sourceCount(item);
+      return { item, note: related ? " · 2 条相近报道" : count > 1 ? " 等 " + count + " 家" : "" };
+    });
+  }, [messages, initial]);
   const label = market?.freshness_tag === "非今日快照" && board?.date === date && board?.slot === "15:00"
     ? "收盘行情" : market?.freshness_tag;
   const stale = Object.values(feed.data?.sources ?? session?.home?.sources ?? {}).filter(s => s.stale).length;
@@ -69,10 +80,10 @@ export default function Home() {
           </div>
           {feed.error && <small className="warning">{feed.error}</small>}
           {!feed.error && stale > 0 && <Link prefetch={false} href="/news" className="warning">{stale} 个快讯源采集间隔过长，消息可能不全</Link>}
-          {headlines?.length ? <ol className="timeline">{headlines.map(item => (
+          {headlines?.length ? <ol className="timeline">{headlines.map(({ item, note }) => (
             <li key={item.id}>
               <Link prefetch={false} href={`/news?event=${item.id}`}>
-                <span><time>{localTime(item.published_at)}</time> · {item.source_name.split(" ")[0]}
+                <span><time>{localTime(item.published_at)}</time> · {sourceLabel(item.source_name)}{note}
                   {item.important && <em>重要</em>}</span>
                 <strong>{item.title}</strong>
               </Link>

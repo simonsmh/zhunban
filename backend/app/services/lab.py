@@ -10,11 +10,13 @@ import httpx
 
 from app.config import get_settings
 from app.db.datasets import read_dataset, save_datasets
+from app.engine.fixed import ETF
 from app.engine.lab import PRICE_KEY as KEY, SYMBOLS, project, validate_prices
 from app.engine.risk_model import CUT, PRIOR
 from app.services.transport import provider_tls
 from app.services.ai_shadow import Paper
 from app.services.fund_data import east_bars
+from app.services.fund_disclosures import disclosures
 from app.services.lab_turnover import Turnover
 from app.services.ws_manager import ws_manager
 from app.services.research import DATA_KEY, encode, research
@@ -51,12 +53,16 @@ class Lab:
 
     def _publish(self, error: str | None) -> None:
         self._error = error
-        identity = (self._version, error, self.paper.error, self.paper.evidence,
+        # A same-date close and NAV are a display-only valuation check. Keep
+        # them outside study inputs, registered forecasts and trading rules.
+        basis = disclosures.data.get(ETF, {}).get("basis")
+        identity = (self._version, error, self.paper.error, self.paper.evidence, self.paper.checking, basis,
                     self.paper.state and self.paper.state["hash"])
         if identity == self._published:
             return
         self._published = identity
         meta = encode({"error": error, "observation": self.paper.state, "evidence": self.paper.evidence,
+                       "valuation": {ETF: basis} if basis else {}, "observation_checking": self.paper.checking,
                        "observation_error": self.paper.error})
         self.body = b'{"study":' + self._study + b',' + meta[1:]
         self.etag = f'W/"{sha256(self.body).hexdigest()}"'

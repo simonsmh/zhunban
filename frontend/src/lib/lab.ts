@@ -1,5 +1,6 @@
 // The lab is a read-only, in-memory ledger. Editing a parameter never sends an order or a request.
 import { localRisk, PROTOCOL } from "./localRisk";
+import type { EtfDisclosure } from "./investing";
 import { pairRisk, regionalSignals, type Region } from "./regions";
 
 export type Preset = "base" | "cross";
@@ -55,6 +56,8 @@ export type Observation = {
 };
 export type LabResponse = {
   study: LabData | null; error: string | null; observation?:Observation|null; observation_error?:string|null;
+  observation_checking?: boolean;
+  valuation?: Record<string, EtfDisclosure["basis"]>;
   evidence?:{session:string; domestic:string|null; cross:string|null; missed:boolean}|null;
 };
 export const mixes = {base:"股债金均衡", cross:"跨市场分散", custom:"自定配比"} as const;

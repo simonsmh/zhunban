@@ -11,7 +11,7 @@ import {
 import { SearchControl, WorkspaceFinder } from "./WorkspaceFinder";
 import { SmallScreenNav } from "./SmallScreenNav";
 import { request } from "@/lib/api";
-import { isMarketPath } from "@/lib/marketPaths";
+import { isMarketPath, pushMarketURL } from "@/lib/marketPaths";
 import { prepareRoute, readAlerts, useResource } from "@/lib/resource";
 import type { Session } from "@/lib/investing";
 import { useMarket, useSession } from "./MarketProvider";
@@ -109,7 +109,8 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   useLayoutEffect(() => {
     const y = scroll.get(pathname);
-    if (!location.hash) window.scrollTo({ top: location.search ? 0 : y ?? 0, behavior: "instant" });
+    if (!location.hash || (pathname === "/lab" && location.hash === "#region"))
+      window.scrollTo({ top: location.search ? 0 : y ?? 0, behavior: "instant" });
     const save = () => scroll.set(pathname, window.scrollY);
     const key = (e: KeyboardEvent) => { if (e.key === "Escape") setMenu(false); };
     const open = () => { setMenu(false); dialog.current?.showModal(); };
@@ -136,10 +137,23 @@ export function AppShell({ children }: { children: ReactNode }) {
     scroll.delete(target);
     prepareRoute(target, session);
     if (isMarketPath(pathname) && isMarketPath(target)) {
-      if (location.pathname + location.search + location.hash !== href)
-        window.history.pushState(null, "", href);
+      pushMarketURL(href);
       window.scrollTo({ top: 0, behavior: "instant" });
     } else router.push(href);
+  }
+  function section(event: MouseEvent<HTMLDivElement>) {
+    if (!isMarketPath(pathname) || event.defaultPrevented || event.metaKey || event.ctrlKey ||
+      event.shiftKey || event.altKey || event.button !== 0 || !(event.target instanceof Element)) return;
+    const a = event.target.closest<HTMLAnchorElement>('a[href^="#"]');
+    if (!a || a.target || a.hasAttribute("download")) return;
+    const node = document.getElementById(a.hash.slice(1));
+    if (!node) return;
+    event.preventDefault();
+    pushMarketURL(a.hash);
+    if (node instanceof HTMLDetailsElement) node.open = true;
+    if (node.tabIndex < 0) node.tabIndex = -1;
+    node.focus({ preventScroll: true });
+    node.scrollIntoView({ block: "start" });
   }
   const link = ({href, name, icon, mobile}: Route, small = false) => {
     const active = pathname === href;
@@ -159,7 +173,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   };
 
   return (
-    <div className="workspace">
+    <div className="workspace" onClick={section}>
       <a href="#workspace-main" className="skip-nav">跳到主要内容</a>
       <WorkspaceFinder routes={routes.filter(r=> !accessRequired(r.href, session))} go={find}
         funds={!accessRequired("/etf", session)}/>

@@ -7,6 +7,7 @@ import { ArrowUp, Bell, ChevronDown, ExternalLink, Search, X } from "lucide-reac
 import { useSession } from "@/components/MarketProvider";
 import { Heading, Message, Refresh, Segments } from "@/components/Investing";
 import { api } from "@/lib/api";
+import { groupHeadlines, sourceCount, sourceLabel, type Headline } from "@/lib/headlines";
 import { localTime, type News } from "@/lib/investing";
 import { useResource, useView } from "@/lib/resource";
 import type { NewsEventItem } from "@/lib/types";
@@ -22,7 +23,7 @@ export default function NewsPage() {
 function Query() {
   const params = useSearchParams();
   const event = Number(params.get("event"));
-  return <Feed key={event} event={Number.isSafeInteger(event) && event > 0 ? event : 0} />;
+  return <Feed event={Number.isSafeInteger(event) && event > 0 ? event : 0} />;
 }
 
 function storyMatches(item: NewsEventItem, mode: Mode) {
@@ -31,10 +32,6 @@ function storyMatches(item: NewsEventItem, mode: Mode) {
   if (mode === "flash") return item.priority === 2;
   if (mode === "risk") return !!item.risk_tags.length;
   return true;
-}
-
-function sourceLabel(name: string) {
-  return name.replace(/ 7×24(?: 快讯)?$/, "");
 }
 
 function providerTime(stamp: string) {
@@ -94,13 +91,31 @@ function SourceDelay({ items, sources }: News) {
   </div>;
 }
 
-const Story = memo(function Story({ item, selected = false }: { item: NewsEventItem; selected?: boolean }) {
-  const [expanded, toggle] = useState(selected);
-  const stamp = item.published_at;
-  const source = sourceLabel(item.source_name);
-  const sources: NewsEventItem["origins"] = item.origins.length ? item.origins : [{name:item.source_name,url:item.origin_url,id:String(item.id),published_at:stamp}];
+function ReportDetails({ item, permalink = false }: { item: NewsEventItem; permalink?: boolean }) {
+  const sources: NewsEventItem["origins"] = item.origins.length ? item.origins :
+    [{name:item.source_name,url:item.origin_url,id:String(item.id),published_at:item.published_at}];
   const lead = "【" + item.title + "】";
   const summary = item.summary?.startsWith(lead) ? item.summary.slice(lead.length) : item.summary;
+  return <>
+    {summary && summary !== item.title && <p>{summary}</p>}
+    {sources.map(o => {
+      const delay = item.priority === 2 ? elapsed(o.published_at, o.observed_at) : null;
+      return <div className="tools story-source" key={o.name + o.id}>
+        <a href={o.url} target="_blank" rel="noopener noreferrer" className="text-btn">{o.name}<ExternalLink /></a>
+        {permalink && <Link href={"/news?event=" + item.id} className="text-btn report-link"
+          aria-label={"定位" + sourceLabel(o.name) + "的报道"}>定位此条</Link>}
+        <span>发布于 {providerTime(o.published_at)}</span>
+        {o.observed_at && <span>采集于 {providerTime(o.observed_at)}</span>}
+        {delay !== null && <span>相隔 {delayText(delay)}</span>}
+      </div>;
+    })}
+  </>;
+}
+
+const Story = memo(function Story({ item, related, selected = false }: Headline & { selected?: boolean }) {
+  const [expanded, toggle] = useState(selected);
+  const stamp = item.published_at;
+  const count = sourceCount(item);
   return <article className="story" data-active={expanded}>
     <button type="button" id={"headline-" + item.id} className="story-title" aria-expanded={expanded}
       aria-labelledby={"meta-" + item.id + " title-" + item.id} aria-describedby={"time-" + item.id} onClick={() => toggle(!expanded)}>
@@ -111,37 +126,35 @@ const Story = memo(function Story({ item, selected = false }: { item: NewsEventI
         {item.priority === 1 && <span className="tag neutral">公告</span>}
         {item.stock_code && <span>{item.stock_name} {item.stock_code}</span>}
         {item.risk_tags.map(tag => <span key={tag} className="tag">{tag}</span>)}
-        <span>{source}</span>
-        {sources.length > 1 && <span>{sources.length} 个来源</span>}
+        <span>{sourceLabel(item.source_name)}</span>
+        {related ? <span className="report-note">2 条相近报道</span> : count > 1 && <span>{count} 个来源</span>}
       </span>
       <ChevronDown aria-hidden />
     </button>
     {expanded && <div className="story-detail">
-      {summary && summary !== item.title && <p>{summary}</p>}
-      {sources.map(o => {
-        const delay = item.priority === 2 ? elapsed(o.published_at, o.observed_at) : null;
-        return <div className="tools story-source" key={o.name + o.id}>
-          <a href={o.url} target="_blank" rel="noopener noreferrer" className="text-btn">{o.name}<ExternalLink /></a>
-          <span>发布于 {providerTime(o.published_at)}</span>
-          {o.observed_at && <span>采集于 {providerTime(o.observed_at)}</span>}
-          {delay !== null && <span>相隔 {delayText(delay)}</span>}
-        </div>;
-      })}
+      <ReportDetails item={item} permalink={!!related && !selected} />
+      {related && <div className="related-report">
+        <strong>{related.title}</strong>
+        <ReportDetails item={related} permalink />
+      </div>}
     </div>}
   </article>;
 });
 
-function Stories({ items, filtered, limit }: { items: NewsEventItem[]; filtered: NewsEventItem[]; limit: number }) {
+function Stories({ items, filtered, limit }: { items: NewsEventItem[]; filtered: Headline[]; limit: number }) {
   // Mount after the initial read. Changes in the filters or merged sources are not arrivals.
   const [seen, acknowledge] = useState(() => new Set(items.map(x => x.id)));
   const visible = filtered.slice(0, limit);
-  const arrivals = visible.filter(x => !seen.has(x.id));
+  const arrivals = visible.flatMap(({ item, related }) => (related ? [item, related] : [item])
+    .filter(report => !seen.has(report.id)).map(report => ({ id: report.id, row: item.id })));
   function showNew() {
     const next = new Set(items.filter(x => seen.has(x.id)).map(x => x.id));
-    for (const item of arrivals) next.add(item.id);
+    for (const report of arrivals) next.add(report.id);
     acknowledge(next);
     requestAnimationFrame(() => {
-      const headline = document.getElementById("headline-" + arrivals[0].id);
+      const first = arrivals[0];
+      const headline = document.getElementById("headline-" + first.row);
+      if (first.id !== first.row && headline?.getAttribute("aria-expanded") === "false") headline.click();
       headline?.focus({ preventScroll: true });
       headline?.scrollIntoView({ block: "start" });
     });
@@ -152,23 +165,33 @@ function Stories({ items, filtered, limit }: { items: NewsEventItem[]; filtered:
         <ArrowUp />查看 {arrivals.length} 条新消息
       </button>}
     </div>
-    {visible.map(item => <Story key={item.id} item={item} />)}
+    {visible.map(row => <Story key={row.item.id} {...row} />)}
   </div>;
 }
 
 function Feed({event}: {event: number}) {
   const [filters, set] = useView<Filters>("feed", { mode:"all", search:"", source:"", limit:30 });
+  const [separate, showSeparate] = useView("news-separate-reports", false);
   const [, suggest] = useView("news-alert-keyword", "");
   const { data: session } = useSession();
   const feed = useResource<News>("/api/news");
   const canSubscribe = session?.actions.includes("subscribe");
   const { data: unread } = useResource<{count:number}>(canSubscribe ? "/api/alerts/unread" : "");
   const items = feed.data?.items;
-  const [pinned, pin] = useState(!!event);
+  const pinned = !!event;
   const [status, note] = useState("");
-  const chosen = items?.find(item => item.id === event);
+  const groups = useMemo(() => groupHeadlines(items || []), [items]);
+  const current = pinned ? groups.find(row => row.item.id === event || row.related?.id === event) : undefined;
+  const chosen = current?.item.id === event ? current.item : current?.related;
+  const related = current?.item.id === event ? current.related : current?.item;
   const single = useResource<News>(pinned && (items || feed.error) && !chosen ? "/api/news?event_id=" + event : "", 300000);
   const selected = chosen || single.data?.items.find(x => x.id === event);
+  const selectedId = selected?.id;
+  useEffect(() => {
+    if (!selectedId || location.hash) return;
+    document.getElementById("headline-" + selectedId)?.focus({ preventScroll: true });
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }, [selectedId]);
   const sources = useMemo(() => Array.from(new Set(items?.flatMap(x => x.origins.length ?
     x.origins.map(o => o.name) : [x.source_name]))), [items]);
   const outages = Object.entries(feed.data?.sources ?? {}).filter(([, s]) => !s.ok || s.stale);
@@ -176,21 +199,43 @@ function Feed({event}: {event: number}) {
   const canSuggest = canSubscribe && keyword && Array.from(keyword).length <= 32 && !/[,，、;；]/.test(keyword);
   const query = keyword.normalize("NFKC").toLowerCase();
   const filtering = filters.mode !== "all" || !!filters.search || !!filters.source;
-  const filtered = useMemo(() => (items || []).filter(x => (!pinned || x.id !== event) &&
-    storyMatches(x, filters.mode) && (!filters.source || (x.origins.length ?
-      x.origins.some(s => s.name === filters.source) : x.source_name === filters.source)) &&
-    (!query || [x.title, x.summary, x.stock_name, x.stock_code, ...x.risk_tags].join(" ").normalize("NFKC").toLowerCase().includes(query))),
-    [filters.mode, filters.source, query, items, pinned, event]);
-  const change = (patch: Partial<Filters>) => { pin(false); set({ ...filters, limit:30, ...patch }); };
+  const pairs = (items?.length ?? 0) - groups.length - (related ? 1 : 0);
+  const filtered = useMemo<Headline[]>(() => {
+    if (!filtering && !separate) return current ? groups.filter(row => row !== current) : groups;
+    // Search and filters always inspect each original report independently.
+    return (items || []).filter(x => x !== chosen && x !== related &&
+      storyMatches(x, filters.mode) && (!filters.source || (x.origins.length ?
+        x.origins.some(s => s.name === filters.source) : x.source_name === filters.source)) &&
+      (!query || [x.title, x.summary, x.stock_name, x.stock_code, ...x.risk_tags].join(" ").normalize("NFKC").toLowerCase().includes(query)))
+      .map(item => ({ item }));
+  }, [filtering, separate, current, groups, items, chosen, related, filters.mode, filters.source, query]);
+  const reportCount = filtered.reduce((count, row) => count + (row.related ? 2 : 1), 0);
+  function closePinned() {
+    if (!pinned) return;
+    // Standalone snapshots keep their entire route inside the fragment.
+    const offline = location.hash.startsWith("#/news?");
+    const url = offline ? new URL(location.hash.slice(1), "https://offline.invalid") : new URL(location.href);
+    url.searchParams.delete("event");
+    const target = url.pathname + url.search + url.hash;
+    if (offline) location.replace("#" + target);
+    else window.history.replaceState(null, "", target);
+  }
+  const change = (patch: Partial<Filters>) => { closePinned(); set({ ...filters, limit:30, ...patch }); };
   const write = session?.actions.includes("write");
   const loaded = !!items;
   useEffect(() => {
-    if (!loaded || location.hash !== "#sources") return;
-    const info = document.getElementById("sources");
-    if (info instanceof HTMLDetailsElement) {
-      info.open = true;
-      info.scrollIntoView({block: "start"});
+    if (!loaded) return;
+    function revealSources() {
+      if (location.hash !== "#sources") return;
+      const info = document.getElementById("sources");
+      if (info instanceof HTMLDetailsElement) {
+        info.open = true;
+        info.scrollIntoView({block: "start"});
+      }
     }
+    revealSources();
+    window.addEventListener("hashchange", revealSources);
+    return () => window.removeEventListener("hashchange", revealSources);
   }, [loaded]);
   async function reload() {
     if (write) {
@@ -219,8 +264,8 @@ function Feed({event}: {event: number}) {
     </p>}
     {(feed.error || status) && <p className={feed.error || status.includes("失败") ? "warning" : "muted"} role="status">{feed.error || status}</p>}
     {pinned && <section className="panel pinned">
-      <div className="row-between"><h2>当前消息</h2><button className="text-btn" onClick={() => pin(false)}>收起</button></div>
-      {selected ? <Story item={selected} selected /> :
+      <div className="row-between"><h2>当前消息</h2><button className="text-btn" onClick={closePinned}>收起</button></div>
+      {selected ? <Story key={selected.id} item={selected} related={related} selected /> :
         <Message text={single.error || (single.data ? "未找到消息或当前工作区无权查看" : "读取消息…")} />}
     </section>}
     <section className="panel list-panel news-list" aria-label="消息列表">
@@ -238,8 +283,12 @@ function Feed({event}: {event: number}) {
       </div>
       <div className="row-between wrap news-results">
         <div className="tools">
-          <span className="footnote" role="status">{items ? (filtering ? "匹配 " : "共 ") + filtered.length + " 条" :
+          <span className="footnote" role="status">{items ? (filtering ? "匹配 " : "共 ") + reportCount + " 条" :
             feed.error ? "暂时无法读取消息" : "正在读取消息…"}</span>
+          {!filtering && pairs > 0 && <button type="button" className="text-btn"
+            title={pairs + " 组相近报道"} onClick={() => showSeparate(!separate)}>
+            {separate ? "折叠相近报道" : "逐条显示"}
+          </button>}
           {filtering && <button type="button" className="text-btn" onClick={() => change({ mode:"all", source:"", search:"" })}>
             <X />清除筛选
           </button>}
@@ -259,7 +308,7 @@ function Feed({event}: {event: number}) {
         filtering ? "没有匹配的消息，请更换关键词或清除筛选。" : "暂无消息"} />}
       {filtered.length > filters.limit && <button className="button more" onClick={() => set({...filters,limit:filters.limit+40})}>
         加载更多</button>}
-      <p className="footnote">最多显示最近 250 条消息，按北京时间倒序排列。同日同标题合并来源。重要标记来自消息源或风险关键词，风险标签仅供筛选，详情以原文为准。</p>
+      <p className="footnote">最多显示最近 250 条消息，按北京时间倒序排列。同日同标题合并来源。相近报道可展开核对原文，筛选时逐条显示。重要标记来自消息源或风险关键词，风险标签仅供筛选，详情以原文为准。</p>
     </section>
   </div>;
 }
