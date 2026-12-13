@@ -64,6 +64,17 @@ function Breadth({ point }: { point: MarketBreadth }) {
   </section>;
 }
 
+// Use the same eight inputs required by calc_emotion_temperature. A zero is a real value.
+function missingTemperatureInputs(market: MarketOverview) {
+  const fields: [number | null, string][] = [
+    [market.up_count, "上涨家数"], [market.down_count, "下跌家数"],
+    [market.seal_rate, "封板率"], [market.max_streak, "最高连板"],
+    [market.streak_2plus_count, "连板家数"], [market.yesterday_lu_avg_pct, "昨涨停平均溢价"],
+    [market.limit_down_count, "跌停家数"], [market.big_loss_count, "大幅回落家数"],
+  ];
+  return fields.filter(([value]) => value == null).map(([, name]) => name);
+}
+
 function snapshotFor(market: MarketOverview | null): KlineResponse | undefined {
   if (!market?.intraday_source || !market.intraday_series?.length) return;
   const points = market.intraday_series.flatMap(({ label, value, vwap, volume }) =>
@@ -101,6 +112,7 @@ function Market({ initial }: { initial: string }) {
       <section className="panel list-panel market-chart">
         <LocalKlineChart
           code={active.code} title={active.name} isIndex scenarioKey={market.scenario}
+          observedAt={market.observed_at} marketDay={market.trade_date}
           intradaySnapshot={active.code === "000001" ? snapshot : undefined}
           waitForIntradaySnapshot={active.code === "000001" && market.freshness_tag === "初始化中"}
           defaultPeriod="intraday" height={285} />
@@ -111,7 +123,8 @@ function Market({ initial }: { initial: string }) {
           <h2><ShieldCheck />短线风控</h2>
           <span className={veto && !closed ? "tag" : "tag neutral"}>{closed ? "休市 · 暂停信号" : veto ? "P0 已锁定" : "P0 放行"}</span>
         </div>
-        <EmotionGauge temp={market.emotion_temp} cycleCode={market.risk.cycle_code} cycleLabel={market.risk.cycle_label} />
+        <EmotionGauge temp={market.emotion_temp} cycleCode={market.risk.cycle_code} cycleLabel={market.risk.cycle_label}
+          missingInputs={missingTemperatureInputs(market)} />
         <dl className="facts">
           <div><dt>总仓位上限</dt><dd>{market.risk.total_pos_cap}%</dd></div>
           <div><dt>{market.account ? "有效单票上限" : "市场单票上限"}</dt>

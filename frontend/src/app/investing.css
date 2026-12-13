@@ -167,7 +167,16 @@
 .market .market-numbers .facts { grid-template-columns: repeat(5, minmax(0,1fr)); }
 .market-numbers .facts > div + div { border-left: 1px solid var(--line); padding-left: clamp(10px,1.6vw,24px); }
 .market-chart { justify-content: space-between; }
-.market-chart .space-y-2 .text-xs { font-size: 19px; }
+.market-chart .space-y-2 .font-bold.text-xs { font-size: 19px; }
+.candle-tools button {
+  display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px;
+  border: 1px solid #dce3ed; border-radius: 6px; background: white; color: #475569; cursor: pointer;
+}
+.candle-tools button:disabled { cursor: default; opacity: .42; }
+.candle-tools button:enabled:hover { color: #2047c4; background: #f1f5ff; }
+@media (pointer: coarse) {
+  .candle-tools button { width: 40px; height: 40px; }
+}
 .market-chart .space-y-2 :is(button, .font-num) { font-size: 13px; }
 .census .segments button { font-size: 14px; padding-inline: 14px; }
 .bins { display: grid; grid-template-columns: repeat(21,minmax(0,1fr)); height: 148px; margin-block: 15px 24px;

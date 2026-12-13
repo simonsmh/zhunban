@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
-import { RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
+import { ChevronLeft, ChevronRight, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
 import { api } from "@/lib/api";
 import type { IntradayBar, KlineBar, KlineResponse } from "@/lib/types";
 
@@ -10,6 +10,8 @@ interface LocalKlineChartProps {
   title?: string;
   isIndex?: boolean;
   scenarioKey?: string;
+  observedAt?: string;
+  marketDay?: string;
   defaultPeriod?: "intraday" | "day";
   height?: number;
   limitUpPrice?: number | null;
@@ -27,11 +29,33 @@ const SOURCE_TEXT: Record<string, string> = {
   missing: "数据缺失",
 };
 
+function plotBounds(width: number) {
+  // Leave room for a 5-digit index, its decimals and the axis inset on narrow screens.
+  const padL = 8;
+  return { padL, plotW: Math.max(40, width - padL - 60) };
+}
+
+function lastSample(data: KlineResponse) {
+  return (data.trade_date ?? "") + (data.intraday.at(-1)?.time ?? "");
+}
+
+type ChartResult = { key: string; data: KlineResponse | null; delayed: boolean };
+
+function updateSeries(prior: ChartResult | null, key: string, next: KlineResponse | null): ChartResult {
+  if (prior?.key === key && prior.data?.status === "OK" &&
+      (next?.status !== "OK" || lastSample(next) < lastSample(prior.data))) {
+    return { ...prior, delayed: true };
+  }
+  return { key, data: next, delayed: false };
+}
+
 export function LocalKlineChart({
   code,
   title,
   isIndex = false,
   scenarioKey = "",
+  observedAt = "",
+  marketDay = "",
   defaultPeriod = "intraday",
   height = 240,
   limitUpPrice = null,
@@ -39,8 +63,9 @@ export function LocalKlineChart({
   waitForIntradaySnapshot = false,
 }: LocalKlineChartProps) {
   const [period, setPeriod] = useState<"intraday" | "day">(defaultPeriod);
-  const [result, setResult] = useState<{ key: string; data: KlineResponse | null } | null>(null);
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [result, setResult] = useState<ChartResult | null>(null);
+  const [cursor, setCursor] = useState<{ key: string; stamp: string } | null>(null);
+  const [retry, setRetry] = useState(0);
   const [visibleCount, setVisibleCount] = useState<number>(48);
   const [panOffset, setPanOffset] = useState<number>(0);
   const requestKey = `${scenarioKey}:${code}:${period}:${isIndex}`;
@@ -49,36 +74,51 @@ export function LocalKlineChart({
   const payload = snapshot ?? (result?.key === requestKey ? result.data : null);
   const loading = !snapshot && result?.key !== requestKey;
 
+  const marker = observedAt.slice(0, period === "intraday" ? 16 : 15);
+  const delayed = Boolean(payload?.status === "OK" && (
+    (!snapshot && result?.delayed) || (marketDay && payload.trade_date && payload.trade_date < marketDay)
+  ));
+
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const dragRef = useRef<{ active: boolean; startX: number; startOffset: number }>({
-    active: false,
+  const dragRef = useRef({
+    pointer: -1,
     startX: 0,
     startOffset: 0,
   });
 
-  // Fetch data from backend data service and store locally for zero-dependency local redraw
+  // Use the feed's exchange timestamp as a clock. No foreground polling timers,
+  // requests for offscreen watchlist charts, or fetches for a complete WS snapshot.
   useEffect(() => {
-    if (!needsRequest) return;
+    const target = wrapperRef.current;
+    if (!needsRequest || !target) return;
     let cancelled = false;
-    void (async () => {
+    let inView = false;
+    let pending = false;
+    async function load() {
+      if (cancelled || !inView || document.hidden || pending) return;
+      pending = true;
       try {
         const res = await api.getMarketKline(code, period, isIndex, 90, scenarioKey);
-        if (!cancelled) {
-          setResult({ key: requestKey, data: res });
-          setHoverIdx(null);
-          setPanOffset(0);
-        }
+        if (!cancelled) setResult(prior => updateSeries(prior, requestKey, res));
       } catch {
-        if (!cancelled) {
-          setResult({ key: requestKey, data: null });
-        }
+        if (!cancelled) setResult(prior => updateSeries(prior, requestKey, null));
+      } finally {
+        pending = false;
       }
-    })();
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      inView = entry.isIntersecting;
+      if (inView) void load();
+    }, { rootMargin: "160px" });
+    observer.observe(target);
+    document.addEventListener("visibilitychange", load);
     return () => {
       cancelled = true;
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", load);
     };
-  }, [code, period, isIndex, scenarioKey, needsRequest, requestKey]);
+  }, [code, period, isIndex, scenarioKey, needsRequest, requestKey, marker, retry]);
 
   const allBars: KlineBar[] = useMemo(() => payload?.bars ?? [], [payload]);
   const allIntraday: IntradayBar[] = useMemo(() => payload?.intraday ?? [], [payload]);
@@ -93,17 +133,38 @@ export function LocalKlineChart({
     return allBars.slice(start, end);
   }, [allBars, visibleCount, panOffset]);
 
-  const activeBar: KlineBar | null = useMemo(() => {
-    if (period !== "day" || visibleBars.length === 0) return null;
-    if (hoverIdx !== null && visibleBars[hoverIdx]) return visibleBars[hoverIdx];
-    return visibleBars[visibleBars.length - 1];
-  }, [period, visibleBars, hoverIdx]);
+  const size = period === "intraday" ? allIntraday.length : visibleBars.length;
+  const cursorKey = requestKey + (period === "intraday" ? payload?.trade_date ?? "" : "");
+  // Find the same candle after a feed update, even when providers include different auction minutes.
+  const selected = cursor?.key !== cursorKey ? -1 : period === "intraday"
+    ? allIntraday.findIndex(pt => pt.time === cursor.stamp)
+    : visibleBars.findIndex(bar => bar.date === cursor.stamp);
+  const hoverIdx = selected >= 0 ? selected : null;
+  const at = hoverIdx ?? Math.max(0, size - 1);
+  const activeBar = period === "day" ? visibleBars[at] : null;
+  const activeIntraday = period === "intraday" ? allIntraday[at] : null;
+  const average = isIndex && payload?.source === "tencent_intraday" ? "时均" : "均";
+  const valueText = activeIntraday
+    ? `${payload?.trade_date ?? ""} ${activeIntraday.time}，价 ${activeIntraday.price.toFixed(2)}，${average} ${activeIntraday.vwap.toFixed(2)}，量 ${activeIntraday.volume}`
+    : activeBar
+      ? `${activeBar.date}，开 ${activeBar.open}，高 ${activeBar.high}，低 ${activeBar.low}，收 ${activeBar.close}，涨跌幅 ${activeBar.pct_change}%`
+      : undefined;
 
-  const activeIntraday: IntradayBar | null = useMemo(() => {
-    if (period !== "intraday" || allIntraday.length === 0) return null;
-    if (hoverIdx !== null && allIntraday[hoverIdx]) return allIntraday[hoverIdx];
-    return allIntraday[allIntraday.length - 1];
-  }, [period, allIntraday, hoverIdx]);
+  function selectPoint(index: number) {
+    const i = Math.max(0, Math.min(size - 1, index));
+    const stamp = period === "intraday" ? allIntraday[i]?.time : visibleBars[i]?.date;
+    if (stamp) setCursor(old => old?.key === cursorKey && old.stamp === stamp ? old : { key: cursorKey, stamp });
+  }
+
+  const selectedPoint = hoverIdx !== null;
+  useEffect(() => {
+    if (!selectedPoint) return;
+    const clear = (event: PointerEvent) => {
+      if (!wrapperRef.current?.contains(event.target as Node)) setCursor(null);
+    };
+    document.addEventListener("pointerdown", clear, true);
+    return () => document.removeEventListener("pointerdown", clear, true);
+  }, [selectedPoint]);
 
   const drawChart = useCallback(() => {
     const canvas = canvasRef.current;
@@ -128,11 +189,9 @@ export function LocalKlineChart({
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
-    const padL = 8;
-    const padR = width < 420 ? 48 : 58;
+    const { padL, plotW } = plotBounds(width);
     const padT = 10;
     const padB = 20;
-    const plotW = Math.max(40, width - padL - padR);
     const totalPlotH = Math.max(80, height - padT - padB);
     const priceH = Math.floor(totalPlotH * 0.72);
     const volTop = padT + priceH + 8;
@@ -140,7 +199,7 @@ export function LocalKlineChart({
 
     const isMissing = !payload || payload.status === "MISSING";
     if (isMissing) {
-      ctx.fillStyle = "#94A3B8";
+      ctx.fillStyle = "#64748B";
       ctx.font = "12px Inter, sans-serif";
       ctx.textAlign = "center";
       ctx.fillText(loading ? "加载行情中…" : "暂无可核验的行情", width / 2, height / 2);
@@ -162,7 +221,7 @@ export function LocalKlineChart({
 
     if (period === "intraday") {
       if (allIntraday.length === 0) {
-        ctx.fillStyle = "#94A3B8";
+        ctx.fillStyle = "#64748B";
         ctx.font = "12px Inter, sans-serif";
         ctx.textAlign = "center";
         ctx.fillText("暂无分时数据", width / 2, height / 2);
@@ -278,13 +337,13 @@ export function LocalKlineChart({
       }
 
       // Bottom time labels
-      ctx.fillStyle = "#94A3B8";
+      ctx.fillStyle = "#64748B";
       ctx.textAlign = "center";
-      const labelIndices = [0, Math.floor(n / 2), n - 1];
+      const labelIndices = n === 1 ? [0] : n === 2 ? [0, 1] : [0, Math.floor(n / 2), n - 1];
       labelIndices.forEach((idx, pos) => {
         if (allIntraday[idx]) {
           const x = xOf(idx);
-          ctx.textAlign = pos === 0 ? "left" : pos === 2 ? "right" : "center";
+          ctx.textAlign = n === 1 ? "center" : pos === 0 ? "left" : idx === n - 1 ? "right" : "center";
           ctx.fillText(allIntraday[idx].time, x, height - 4);
         }
       });
@@ -318,7 +377,7 @@ export function LocalKlineChart({
 
     // DAILY K-LINE CANDLESTICKS
     if (visibleBars.length === 0) {
-      ctx.fillStyle = "#94A3B8";
+      ctx.fillStyle = "#64748B";
       ctx.font = "12px Inter, sans-serif";
       ctx.textAlign = "center";
       ctx.fillText("暂无日K线数据", width / 2, height / 2);
@@ -342,7 +401,7 @@ export function LocalKlineChart({
     const yOf = (p: number) => padT + ((maxP - p) / rangeP) * priceH;
     const n = visibleBars.length;
     const step = plotW / n;
-    const candleW = Math.max(3, Math.min(14, step * 0.66));
+    const candleW = Math.max(1.2, Math.min(14, step * 0.66));
     const xCenter = (i: number) => padL + i * step + step / 2;
 
     // Optional limit-up reference line
@@ -425,10 +484,11 @@ export function LocalKlineChart({
     }
 
     // Bottom dates
-    ctx.fillStyle = "#94A3B8";
-    [0, Math.floor(n / 2), n - 1].forEach((idx, pos) => {
+    ctx.fillStyle = "#64748B";
+    const dayLabels = n === 1 ? [0] : n === 2 ? [0, 1] : [0, Math.floor(n / 2), n - 1];
+    dayLabels.forEach((idx, pos) => {
       if (visibleBars[idx]) {
-        ctx.textAlign = pos === 0 ? "left" : pos === 2 ? "right" : "center";
+        ctx.textAlign = n === 1 ? "center" : pos === 0 ? "left" : idx === n - 1 ? "right" : "center";
         ctx.fillText(visibleBars[idx].date.slice(5), xCenter(idx), height - 4);
       }
     });
@@ -474,29 +534,67 @@ export function LocalKlineChart({
     };
   }, []);
 
-  const updateHoverByClientX = (clientX: number) => {
-    const wrapper = wrapperRef.current;
-    if (!wrapper) return;
-    const rect = wrapper.getBoundingClientRect();
-    const padL = 8;
-    const padR = rect.width < 420 ? 48 : 58;
-    const plotW = Math.max(40, rect.width - padL - padR);
-    const relX = Math.min(plotW, Math.max(0, clientX - rect.left - padL));
-    const len = period === "intraday" ? allIntraday.length : visibleBars.length;
-    if (len <= 0) return;
-    const idx = Math.min(len - 1, Math.max(0, Math.floor((relX / plotW) * len)));
-    setHoverIdx(idx);
-  };
+  function pick(clientX: number) {
+    const canvas = canvasRef.current;
+    if (!canvas || !size) return;
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width) return;
+    const { padL, plotW } = plotBounds(canvas.clientWidth);
+    const chartX = (clientX - rect.left) * canvas.clientWidth / rect.width - padL;
+    const ratio = Math.min(1, Math.max(0, chartX / plotW));
+    selectPoint(period === "intraday" ? Math.round(ratio * (size - 1)) : Math.floor(ratio * size));
+  }
 
-  const handleWheel = (e: React.WheelEvent) => {
-    if (period !== "day" || allBars.length === 0) return;
-    if (Math.abs(e.deltaY) < 4) return;
+  const maxOffset = Math.max(0, allBars.length - visibleBars.length);
+  const offset = Math.min(maxOffset, panOffset);
+  function moveTo(next: number) {
+    setPanOffset(Math.min(maxOffset, Math.max(0, next)));
+    setCursor(null);
+  }
+  function zoom(delta: number) {
+    const next = Math.max(16, Math.min(allBars.length, Math.min(visibleCount, allBars.length) + delta));
+    setVisibleCount(next);
+    setPanOffset(Math.min(offset, Math.max(0, allBars.length - next)));
+    setCursor(null);
+  }
+  // Only an explicitly focused K-line consumes the wheel. Page and browser zoom keep their defaults.
+  const wheelZoom = useEffectEvent((event: WheelEvent) => {
+    if (period !== "day" || !size || document.activeElement !== wrapperRef.current ||
+        event.ctrlKey || event.metaKey || Math.abs(event.deltaY) < 4) return;
+    if (event.deltaY > 0 ? size >= allBars.length : size <= 16) return;
+    event.preventDefault();
+    zoom(event.deltaY > 0 ? 6 : -6);
+  });
+  useEffect(() => {
+    const el = wrapperRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => wheelZoom(e);
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
+
+  function switchPeriod(next: "day" | "intraday") {
+    if (next === period) return;
+    setPeriod(next);
+    moveTo(0);
+  }
+  function onKey(e: React.KeyboardEvent) {
+    if (e.altKey || e.ctrlKey || e.metaKey || !size) return;
+    switch (e.key) {
+      case "Home": selectPoint(0); break;
+      case "End": selectPoint(size - 1); break;
+      case "ArrowLeft": case "ArrowDown": selectPoint(at - 1); break;
+      case "ArrowRight": case "ArrowUp": selectPoint(at + 1); break;
+      case "PageDown": selectPoint(at - 10); break;
+      case "PageUp": selectPoint(at + 10); break;
+      case "Escape": setCursor(null); break;
+      default: return;
+    }
     e.preventDefault();
-    setVisibleCount((prev) => {
-      const next = e.deltaY > 0 ? prev + 6 : prev - 6;
-      return Math.min(allBars.length, Math.max(16, next));
-    });
-  };
+  }
+  function endDrag(e: React.PointerEvent<HTMLDivElement>) {
+    if (dragRef.current.pointer === e.pointerId) dragRef.current.pointer = -1;
+  }
 
   return (
     <div className="space-y-2">
@@ -507,8 +605,9 @@ export function LocalKlineChart({
           <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200/80 text-[11px]">
             <button
               type="button"
-              onClick={() => setPeriod("intraday")}
-              className={`px-2.5 py-0.5 rounded-md font-semibold cursor-pointer transition-colors ${
+              aria-pressed={period === "intraday"}
+              onClick={() => switchPeriod("intraday")}
+              className={`min-h-8 min-w-11 px-2.5 py-1 rounded-md font-semibold cursor-pointer transition-colors ${
                 period === "intraday"
                   ? "bg-white text-slate-900 shadow-2xs"
                   : "text-slate-500 hover:text-slate-800"
@@ -518,8 +617,9 @@ export function LocalKlineChart({
             </button>
             <button
               type="button"
-              onClick={() => setPeriod("day")}
-              className={`px-2.5 py-0.5 rounded-md font-semibold cursor-pointer transition-colors ${
+              aria-pressed={period === "day"}
+              onClick={() => switchPeriod("day")}
+              className={`min-h-8 min-w-11 px-2.5 py-1 rounded-md font-semibold cursor-pointer transition-colors ${
                 period === "day"
                   ? "bg-white text-slate-900 shadow-2xs"
                   : "text-slate-500 hover:text-slate-800"
@@ -529,54 +629,38 @@ export function LocalKlineChart({
             </button>
           </div>
           {payload?.source && (
-            <span className="text-[10px] text-slate-400">
+            <span className="text-xs text-slate-600">
               {SOURCE_TEXT[payload.source] || payload.source}{payload.trade_date && " · " + payload.trade_date}
+              {delayed && <span className="ml-2 text-amber-800">图表尚未更新</span>}
             </span>
           )}
         </div>
 
-        {/* Zoom / Reset controls for Day K-line (PC + Mobile touch friendly) */}
         {period === "day" && allBars.length > 0 && (
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => setVisibleCount((c) => Math.max(16, c - 10))}
-              className="p-1 rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 cursor-pointer"
-              title="放大K线"
-            >
-              <ZoomIn className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setVisibleCount((c) => Math.min(allBars.length, c + 10))}
-              className="p-1 rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 cursor-pointer"
-              title="缩小K线"
-            >
-              <ZoomOut className="w-3.5 h-3.5" />
-            </button>
-            {panOffset > 0 && (
-              <button
-                type="button"
-                onClick={() => setPanOffset(0)}
-                className="p-1 rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 cursor-pointer"
-                title="回到最新"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-              </button>
-            )}
+          <div role="group" aria-label="日K图范围" className="candle-tools flex gap-1">
+            <button type="button" title="较早交易日" aria-label="较早交易日" disabled={offset >= maxOffset}
+              onClick={() => moveTo(offset + Math.floor(size / 2))}><ChevronLeft size={16} /></button>
+            <button type="button" title="较晚交易日" aria-label="较晚交易日" disabled={!offset}
+              onClick={() => moveTo(offset - Math.floor(size / 2))}><ChevronRight size={16} /></button>
+            <button type="button" title="放大K线" aria-label="放大K线" disabled={size <= 16}
+              onClick={() => zoom(-10)}><ZoomIn size={16} /></button>
+            <button type="button" title="缩小K线" aria-label="缩小K线" disabled={size >= allBars.length}
+              onClick={() => zoom(10)}><ZoomOut size={16} /></button>
+            <button type="button" title="回到最新" aria-label="回到最新" disabled={!offset}
+              onClick={() => moveTo(0)}><RotateCcw size={16} /></button>
           </div>
         )}
       </div>
 
       {/* Live OHLCV / MA / VWAP Readout Strip */}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-num bg-slate-50/90 border border-slate-100 rounded-lg px-2.5 py-1.5 min-h-[28px]">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-num bg-slate-50/90 border border-slate-100 rounded-lg px-2.5 py-1.5 min-h-[28px]">
         {loading ? (
-          <span className="text-slate-400">正在获取行情…</span>
+          <span className="text-slate-600">正在获取行情…</span>
         ) : period === "intraday" && activeIntraday ? (
           <>
             <span className="text-slate-500">{activeIntraday.time}</span>
             <span className="font-bold text-slate-900">价 {activeIntraday.price.toFixed(2)}</span>
-            <span className="text-amber-600 font-semibold">均 {activeIntraday.vwap.toFixed(2)}</span>
+            <span className="text-amber-800 font-semibold">{average} {activeIntraday.vwap.toFixed(2)}</span>
             <span className="text-slate-500">量 {Math.round(activeIntraday.volume).toLocaleString()}</span>
           </>
         ) : period === "day" && activeBar ? (
@@ -594,48 +678,53 @@ export function LocalKlineChart({
             {activeBar.ma20 !== null && <span className="text-slate-600">MA20 {activeBar.ma20.toFixed(2)}</span>}
           </>
         ) : (
-          <span className="text-slate-400">—（暂无数据）</span>
+          <span className="text-slate-600">暂无可核验的行情</span>
+        )}
+        {needsRequest && !loading && (delayed || !size) && (
+          <button type="button" className="text-blue-700 underline cursor-pointer" onClick={() => setRetry(n => n + 1)}>重新获取</button>
         )}
       </div>
 
       {/* Pure Local Canvas Surface */}
       <div
         ref={wrapperRef}
-        className="relative w-full select-none touch-pan-y cursor-crosshair rounded-xl border border-slate-100 bg-white overflow-hidden"
+        className="relative w-full select-none touch-pan-y touch-pinch-zoom cursor-crosshair rounded-xl ring-1 ring-slate-100 bg-white overflow-hidden focus-visible:outline-2 focus-visible:outline-blue-600"
         style={{ height }}
-        onWheel={handleWheel}
-        onMouseDown={(e) => {
-          if (period === "day") {
-            dragRef.current = { active: true, startX: e.clientX, startOffset: panOffset };
+        role={size ? "slider" : undefined}
+        tabIndex={size ? 0 : undefined}
+        aria-label={size ? `${title ?? code}${period === "intraday" ? "分时" : "日K"}，方向键逐点查看` : undefined}
+        aria-valuemin={size ? 0 : undefined}
+        aria-valuemax={size ? size - 1 : undefined}
+        aria-valuenow={size ? at : undefined}
+        aria-valuetext={valueText}
+        onKeyDown={onKey}
+        onBlur={() => setCursor(null)}
+        onPointerDown={e => {
+          if (!e.isPrimary || e.button !== 0 || !size) return;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          if (period === "day" && e.pointerType === "mouse") {
+            dragRef.current = { pointer: e.pointerId, startX: e.clientX, startOffset: offset };
           }
+          pick(e.clientX);
         }}
-        onMouseMove={(e) => {
-          if (dragRef.current.active && period === "day" && wrapperRef.current) {
-            const dx = e.clientX - dragRef.current.startX;
-            const stepPx = Math.max(4, wrapperRef.current.clientWidth / Math.max(16, visibleCount));
-            const deltaBars = Math.round(dx / stepPx);
-            const maxOffset = Math.max(0, allBars.length - Math.min(allBars.length, visibleCount));
-            setPanOffset(Math.min(maxOffset, Math.max(0, dragRef.current.startOffset + deltaBars)));
-          }
-          updateHoverByClientX(e.clientX);
+        onPointerMove={e => {
+          if (!e.isPrimary) return;
+          if (dragRef.current.pointer === e.pointerId && period === "day" && size) {
+            const step = plotBounds(e.currentTarget.clientWidth).plotW / size;
+            const delta = Math.round((e.clientX - dragRef.current.startX) / step);
+            moveTo(dragRef.current.startOffset + delta);
+          } else if (e.pointerType === "mouse" || e.buttons) pick(e.clientX);
         }}
-        onMouseUp={() => {
-          dragRef.current.active = false;
-        }}
-        onMouseLeave={() => {
-          dragRef.current.active = false;
-          setHoverIdx(null);
-        }}
-        onTouchStart={(e) => {
-          if (e.touches[0]) updateHoverByClientX(e.touches[0].clientX);
-        }}
-        onTouchMove={(e) => {
-          if (e.touches[0]) updateHoverByClientX(e.touches[0].clientX);
-        }}
-        onTouchEnd={() => setHoverIdx(null)}
+        onPointerUp={endDrag}
+        onLostPointerCapture={endDrag}
+        onPointerCancel={e => { endDrag(e); setCursor(null); }}
+        onPointerLeave={e => { if (e.pointerType === "mouse") setCursor(null); }}
       >
-        <canvas ref={canvasRef} className="block w-full h-full" />
+        <canvas ref={canvasRef} aria-hidden="true" className="block w-full h-full" />
       </div>
+      {average === "时均" && period === "intraday" && (
+        <p className="footnote">时均线为分时指数点位的算术平均。</p>
+      )}
     </div>
   );
 }

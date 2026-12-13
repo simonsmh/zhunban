@@ -1,15 +1,16 @@
 "use client";
 
 import React from "react";
-import { isMissing, MISSING_TEXT } from "@/lib/format";
+import { isMissing } from "@/lib/format";
 
 interface EmotionGaugeProps {
   temp: number | null;
   cycleCode: string;
   cycleLabel: string;
+  missingInputs: string[];
 }
 
-export function EmotionGauge({ temp, cycleCode, cycleLabel }: EmotionGaugeProps) {
+export function EmotionGauge({ temp, cycleCode, cycleLabel, missingInputs }: EmotionGaugeProps) {
   const missing = isMissing(temp);
   const clamped = missing ? 0 : Math.min(100, Math.max(0, temp));
 
@@ -61,7 +62,7 @@ export function EmotionGauge({ temp, cycleCode, cycleLabel }: EmotionGaugeProps)
 
   return (
     <div className="relative flex flex-col items-center justify-center w-full py-1">
-      <svg viewBox="0 0 240 132" className="w-full max-w-[260px] overflow-visible">
+      <svg aria-hidden="true" viewBox="0 0 240 132" className="w-full max-w-[260px] overflow-visible">
         {/* Background zone tracks: Ice (0-25), Launch (25-75), Climax (75-100) */}
         <path
           d={arcSegment(0, 24)}
@@ -122,10 +123,10 @@ export function EmotionGauge({ temp, cycleCode, cycleLabel }: EmotionGaugeProps)
       <div className="-mt-12 flex flex-col items-center text-center">
         <div
           className={`font-num font-bold tracking-tight ${
-            missing ? "text-slate-400 text-sm py-2" : "text-3xl text-slate-900"
+            missing ? "text-slate-600 text-sm py-2" : "text-3xl text-slate-900"
           }`}
         >
-          {missing ? MISSING_TEXT : `${clamped.toFixed(1)}°`}
+          {missing ? "情绪温度暂缺" : `${clamped.toFixed(1)}°`}
         </div>
         <span
           className={`mt-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${badgeStyle}`}
@@ -133,6 +134,11 @@ export function EmotionGauge({ temp, cycleCode, cycleLabel }: EmotionGaugeProps)
           {cycleLabel}
         </span>
       </div>
+      {missing && missingInputs.length > 0 && (
+        <p className="footnote mt-2 px-1 text-center">
+          尚缺{missingInputs.join("、")}
+        </p>
+      )}
     </div>
   );
 }

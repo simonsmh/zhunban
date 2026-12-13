@@ -787,6 +787,8 @@ export default function WatchlistPage() {
                           title={`${item.stock_name}（${item.stock_code}）`}
                           isIndex={false}
                           scenarioKey={overview?.scenario || ""}
+                          observedAt={overview?.observed_at}
+                          marketDay={overview?.trade_date}
                           defaultPeriod="intraday"
                           height={210}
                           limitUpPrice={item.limit_up_price}
