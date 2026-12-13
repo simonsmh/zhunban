@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import { Heading, Message, Refresh, Segments, SeriesChart } from "@/components/Investing";
 import { costLabels, Exports, freqLabels, Parameters, planName } from "@/components/LabControls";
 import { Allocation, change, Comparisons, Costs, Ledger, Method, Reference, RiskEvidence } from "@/components/LabEvidence";
 import { LossHelp, YieldHelp } from "@/components/MetricHelp";
+import DrawdownChart from "@/components/DrawdownChart";
 import { RegionalComparison, RegionalEvidence, RegionLink, regionOptions, showLab, useRegionalView } from "@/components/LabRegions";
 import LabReview, {type Receipt} from "@/components/LabReview";
 import type { Region } from "@/lib/regions";
@@ -14,41 +15,59 @@ import Cohorts from "@/components/LabCohorts";
 import Liquidity, { showLiquidity } from "@/components/LabLiquidity";
 import Paper from "@/components/LabPaper";
 import LabInputs from "@/components/LabInputs";
+import StrategyHelp from "@/components/LabStrategyHelp";
 import LabDifference from "@/components/LabDifference";
 import LabSections, { locateSection } from "@/components/LabSections";
 import { useResource, useView } from "@/lib/resource";
 import { number, percent, type Point } from "@/lib/investing";
-import { defaults, regionalDefaults, EQUITY, INVESTED, funds, fundColors, holdingWindows, replayLab, validateLab, validParams,
+import { defaults, regionalDefaults, EQUITY, INVESTED, funds, fundColors, holdingWindows, labOption, validateLab, validParams,
   type LabData, type LabResponse, type LabRun, type Mix, type Model, type Scenario } from "@/lib/lab";
 
 const modelOptions = [["off","固定仓位"],["ai","AI 控仓"],["naive","近月控仓"]] as const;
 const mixOptions = [["base","股债金均衡"],["cross","跨市场分散"]] as const;
 const displays = [["nav","净值"],["dd","回撤"],["cash","现金"],["assets","资产"]] as const;
+type Display = (typeof displays)[number][0];
 const chartPoints=(run:LabRun,mode:string):Point[]=>mode==="dd"?run.drawdown:run.daily.map(row=>
   [row[0],mode==="cash"?row[2]*100/row[EQUITY]:mode==="assets"?row[EQUITY]/10000:row[1]]);
 
-const code=(b:LabRun)=>b.params.region??b.params.mix+"-"+b.params.model;
+const code=({params}: {params:Scenario})=>params.region??params.mix+"-"+params.model;
 
-function History({run,other}:{run:LabRun;other:LabRun}) {
-  const [mode,changeMode]=useView<"nav"|"dd"|"cash"|"assets">(run.params.region?"region-chart":"lab-chart","nav");
+// New amounts must update both ledgers and the four totals together. Defer
+// the charts and secondary comparisons, keeping stale controls inactive.
+function Analysis({run,other,children}: {run:LabRun;other:LabRun;children:ReactNode}) {
+  const view=useMemo(()=>({run,other,children}),[run,other,children]);
+  const displayed=useDeferredValue(view);
+  // Making an active row inert would drop keyboard focus on each selection.
+  const [within,focus]=useState(false);
+  const busy=!within && (run!==displayed.run || other!==displayed.other);
+  return <div className="stack lab-analysis" aria-busy={busy} inert={busy}
+    onFocusCapture={()=>focus(true)}
+    onBlurCapture={e=>{if (!e.currentTarget.contains(e.relatedTarget)) focus(false);}}>
+    {busy?displayed.children:children}
+  </div>;
+}
+
+function History({run,other,mode,changeMode}:{run:LabRun;other:LabRun;mode:Display;changeMode:(mode:Display)=>void}) {
   const points=useMemo(()=>chartPoints(run,mode),[run,mode]);
   const comparison=useMemo(()=>mode==="assets"?
     run.daily.map((row):Point=>[row[0],row[INVESTED]/10000]):chartPoints(other,mode),[run,other,mode]);
   const p=run.params;
   const title=mode==="nav"?"组合净值":mode==="dd"?"历史回撤":mode==="assets"?"资产与投入":"现金占比";
   const subtitle=mode==="nav"?p.monthlyContribution?"以建仓前收净值 1 为起点，追加资金不计收益。":"以建仓前一交易日的净值 1 为起点。":mode==="dd"?
-    "每日收盘净值相对历史最高点的跌幅。":mode==="assets"?"收盘总资产与累计入金的差额为扣费盈亏。":"可用现金占收盘总资产的比例，不含应收分红。";
+    "两条线各自对比历次收盘高点，放大后仍沿用原区间高点。":mode==="assets"?"收盘总资产与累计入金的差额为扣费盈亏。":"可用现金占收盘总资产的比例，不含应收分红。";
   return <section className="panel chart-panel">
     <div className="row-between wrap"><h2>{title}</h2>
       <Segments label="组合图表" value={mode} set={changeMode} items={displays}/></div>
     <div className="legend"><span>{mode==="assets"?"收盘总资产":planName(p)}</span><span>{mode==="assets"?"累计投入":planName(other.params)}</span></div>
-    <SeriesChart key={mode+planName(p)+p.start+p.end} points={points} comparison={comparison} label={title+"，方向键查看每日明细"}
-      compareLabel={mode==="assets"?"累计投入":"对照"} axis digits={mode==="nav"?3:mode==="assets"?2:1} unit={mode==="nav"?"":mode==="assets"?"万":"%"}/>
-    <p className="chart-caption">{run.stats.start} 至 {run.stats.end} · {number(run.stats.sessions,0)} 个交易日。{subtitle}</p>
+    {mode==="dd"?<DrawdownChart key={planName(p)+p.start+p.end} stats={run.stats} ledger={run.daily}
+      points={points} comparison={comparison} label={title}/>:
+      <SeriesChart key={mode+planName(p)+p.start+p.end} points={points} comparison={comparison} label={title+"，方向键查看每日明细"}
+        compareLabel={mode==="assets"?"累计投入":"对照"} axis digits={mode==="nav"?3:mode==="assets"?2:1} unit={mode==="nav"?"":mode==="assets"?"万":"%"}/>}
+    <p className="chart-caption">{mode!=="dd"&&<>{run.stats.start} 至 {run.stats.end} · {number(run.stats.sessions,0)} 个交易日。</>}{subtitle}</p>
   </section>;
 }
 
-function KPIs({run,other}:{run:LabRun;other:LabRun}) {
+function KPIs({run,other,seeLoss}:{run:LabRun;other:LabRun;seeLoss:()=>void}) {
   const s=run.stats,c=other.stats,annual=s.annual_pct!==null;
   return <section className="strip performance lab-kpis" data-large={Math.max(s.ending_value,Math.abs(s.profit))>=1000000} aria-label="组合回测结果" aria-live="polite">
     <div><span>期末资产（元）</span><b>{number(s.ending_value)}</b>
@@ -57,7 +76,7 @@ function KPIs({run,other}:{run:LabRun;other:LabRun}) {
       <small>对照 {(c.profit>0?"+":"")+number(c.profit)}</small></div>
     <div><YieldHelp stats={s} deposits={s.contributions>0}/>
       <b>{change(s.annual_pct??s.return_pct)}</b><small>{annual?"对照 "+percent(c.annual_pct):"不足一年不年化"}</small></div>
-    <div><LossHelp stats={s}/><b>{change(s.drawdown_pct)}</b><small>对照 {percent(c.drawdown_pct)}</small></div>
+    <div><LossHelp stats={s} inspect={seeLoss}/><b>{change(s.drawdown_pct)}</b><small>对照 {percent(c.drawdown_pct)}</small></div>
   </section>;
 }
 
@@ -109,7 +128,8 @@ function Holding({data,run,other}:{data:LabData;run:LabRun;other:LabRun}) {
     return complete>=60?"60":complete>=36?"36":"12";
   });
   const size=Number(duration);
-  const paths=holdingWindows(run,data,size), reference=holdingWindows(other,data,size);
+  const paths=useMemo(()=>holdingWindows(run,data,size),[run,data,size]);
+  const reference=useMemo(()=>holdingWindows(other,data,size),[other,data,size]);
   const ordered=paths.slice().sort((a,b)=>a.annual-b.annual);
   const n=ordered.length;
   const median=n>0?(ordered[Math.floor(n/2)].annual+ordered[Math.floor((n-1)/2)].annual)/2:null;
@@ -163,11 +183,12 @@ function Annual({run,other}:{run:LabRun;other:LabRun}) {
   </details>;
 }
 
-function Workspace({data,months,notice,response,regional}:{data:LabData;months:string[];notice?:string|null;response:LabResponse;regional:boolean}) {
+function Workspace({data,months,notice,response,regional,switching}:{data:LabData;months:string[];notice?:string|null;response:LabResponse;regional:boolean;switching:boolean}) {
   const initial=regional?regionalDefaults(data):defaults(data);
   const [requested,apply]=useView<Scenario>(regional?"region-params":"lab-params",initial);
   const p=validParams(requested,months)?requested:initial;
   const [compare,setCompare]=useView(regional?"region-reference":"lab-reference","");
+  const [mode,changeMode]=useView<Display>(regional?"region-chart":"lab-chart","nav");
   const [,applyOther]=useView<Scenario>(regional?"lab-params":"region-params",initial);
   const [,compareOther]=useView(regional?"lab-reference":"region-reference","");
   const [receipt,rememberReceipt]=useView<Receipt|null>("lab-review",null);
@@ -194,16 +215,17 @@ function Workspace({data,months,notice,response,regional}:{data:LabData;months:s
     ...(liquidityPct?{liquidityPct}:{})}),
     [start,end,capital,monthlyContribution,frequency,funding,commissionBp,slippageBp,minimum,budgetPct,liquidityPct]);
   const standard=useMemo(()=>regional?
-    regionOptions.map(([region])=>replayLab(data,{...settings,mix:"cross",model:"off",region},months)):
-    mixOptions.flatMap(([m])=>modelOptions.map(([method])=>replayLab(data,{...settings,mix:m,model:method},months))),
+    regionOptions.map(([region])=>labOption(data,{...settings,mix:"cross",model:"off",region},months)):
+    mixOptions.flatMap(([m])=>modelOptions.map(([method])=>labOption(data,{...settings,mix:m,model:method},months))),
     [data,months,settings,regional]);
   const books=useMemo(()=>weights?[...standard,...modelOptions.map(([method])=>
-    replayLab(data,{...settings,mix:"custom",model:method,weights},months))]:standard,[data,months,settings,standard,weights]);
-  const run=books.find(b=>b.params.mix===mix&&b.params.model===model&&b.params.region===p.region)!;
+    labOption(data,{...settings,mix:"custom",model:method,weights},months))]:standard,[data,months,settings,standard,weights]);
+  const current=books.find(b=>b.params.mix===mix&&b.params.model===model&&b.params.region===p.region)!;
+  const run=current.read();
   const autoMix=model!=="off"?mix:mix==="cross"?"base":"cross";
   const auto=regional?books[p.region==="fixed"?1:0]:books.find(b=>b.params.mix===autoMix&&b.params.model==="off")!;
-  const selected=books.find(b=>b!==run&&code(b)===compare);
-  const other=selected||auto;
+  const selected=books.find(b=>b!==current&&code(b)===compare);
+  const other=(selected||auto).read();
   const completeMonths = Math.min(months.length-1,months.indexOf(end)+1) - months.indexOf(start);
   function swap() {
     setCompare(code(run));
@@ -224,7 +246,7 @@ function Workspace({data,months,notice,response,regional}:{data:LabData;months:s
   }
   const comparison=<label className="lab-benchmark">对照<select aria-label="对照方案" value={selected?compare:""} onChange={e=>setCompare(e.target.value)}>
     <option value="">自动 · {planName(auto.params)}</option>
-    {books.filter(b=>b!==run).map(b=><option key={code(b)} value={code(b)}>{planName(b.params)}</option>)}
+    {books.filter(b=>b!==current).map(b=><option key={code(b)} value={code(b)}>{planName(b.params)}</option>)}
   </select></label>;
   const first=data.risk.models.base.records.find(m=>m.forecast_pct!==null)!.date.slice(0,7);
   return <div className="stack lab" id="lab-start" tabIndex={-1}>
@@ -253,7 +275,10 @@ function Workspace({data,months,notice,response,regional}:{data:LabData;months:s
         <div className="lab-controls">
           {p.region?<div className="lab-choice">
             <span>两地股票分配</span>
-            <Segments value={p.region} set={allocate} label="两地股票分配" items={regionOptions}/>
+            <div className="lab-methods">
+              <Segments value={p.region} set={allocate} label="两地股票分配" items={regionOptions}/>
+              <StrategyHelp run={run}/>
+            </div>
           </div>:<>
             <div className="lab-choice">
               <span>资产组合</span>
@@ -264,7 +289,10 @@ function Workspace({data,months,notice,response,regional}:{data:LabData;months:s
             </div>
             <div className="lab-choice">
               <span>控仓方式</span>
-              <Segments value={model} set={m=>choose(mix,m)} label="控仓方式" items={modelOptions}/>
+              <div className="lab-methods">
+                <Segments value={model} set={m=>choose(mix,m)} label="控仓方式" items={modelOptions}/>
+                <StrategyHelp run={run}/>
+              </div>
             </div>
           </>}
         </div>
@@ -289,16 +317,18 @@ function Workspace({data,months,notice,response,regional}:{data:LabData;months:s
     </div>}
     <ExecutionNote run={run} other={other} canLimit={canLimit}/>
     <div className="panel lab-outcome">
-      <KPIs run={run} other={other}/>
+      <KPIs run={run} other={other} seeLoss={()=>{changeMode("dd");moveTo("lab-trend");}}/>
       <LabDifference run={run} other={other} swap={swap} canCompareStarts={completeMonths>36}
         data={data} basis={response.valuation?.["513500.SH"]}/>
     </div>
-    <LabSections/>
+    {!switching&&<><LabSections/>
+    <Analysis run={run} other={other}>
     <div className="overview-grid research-grid lab-main" id="lab-trend" tabIndex={-1} role="region" aria-label="收益走势">
-      <History run={run} other={other}/><Allocation data={data} run={run}/>
+      <History run={run} other={other} mode={mode} changeMode={changeMode}/><Allocation data={data} run={run}/>
     </div>
     <CashFlows run={run}/>
-    {regional?<RegionalComparison books={books} run={run} choose={allocate}/>:<Comparisons books={books} run={run} choose={choose}/>}
+    {regional?<RegionalComparison books={books.map(book=>book.read())} run={run} choose={allocate}/>:
+      <Comparisons options={books} run={run} choose={choose}/>}
     {regional&&<RegionalEvidence data={data} run={run}/>}
     {canLimit&&<Liquidity data={data} months={months} run={run}
       select={limit=>apply({...p,liquidityPct:limit||undefined})}
@@ -315,11 +345,13 @@ function Workspace({data,months,notice,response,regional}:{data:LabData;months:s
     <Costs run={run}/>
     {!regional&&<Reference data={data}/>}
     <Method data={data} p={p}/>
+    </Analysis></>}
   </div>;
 }
 
 export default function Lab() {
   const regional=useRegionalView();
+  const switching=useDeferredValue(regional)!==regional;
   const {data,error,refresh,busy}=useResource<LabResponse>("/api/research/lab",300000);
   const study=data?.study;
   const months=useMemo(()=>{
@@ -343,7 +375,7 @@ export default function Lab() {
     let timer = window.setTimeout(check, delay);
     return ()=>{ cancelled = true; window.clearTimeout(timer); };
   },[checking,error,refresh]);
-  if(data&&study&&months) return <Workspace key={regional?"region":"main"} regional={regional} response={data} data={study} months={months} notice={error??data?.error}/>;
+  if(data&&study&&months) return <Workspace key={regional?"region":"main"} regional={regional} switching={switching} response={data} data={study} months={months} notice={error??data?.error}/>;
   return <div className="stack lab">
     <Heading title={regional?"两地分配":"组合回测"}><Refresh run={refresh} busy={busy}/></Heading>
     <section className="panel"><Message text={error||data?.error||(study?"回测数据未通过完整性核验":"正在核对日线、分红与逐月模型…")} action={refresh}/></section>

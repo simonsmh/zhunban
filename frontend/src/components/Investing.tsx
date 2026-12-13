@@ -54,8 +54,9 @@ function chartGeometry(points: Point[], comparison?: Point[]) {
 }
 
 /** A chart built from the actual daily observations, with one shared axis and accessible cursor. */
-export function SeriesChart({ points, comparison, label, digits = 3, unit = "", axis = false, compareLabel }: {
+export function SeriesChart({ points, comparison, label, digits = 3, unit = "", axis = false, compareLabel, band, precision = digits }: {
   points: Point[]; comparison?: Point[]; label: string; digits?: number; unit?: string; axis?: boolean; compareLabel?: string;
+  band?: { start: number; end: number; bottom: number }; precision?: number;
 }) {
   const fill = useId();
   const [at, setAt] = useState<number | null>(null);
@@ -83,14 +84,14 @@ export function SeriesChart({ points, comparison, label, digits = 3, unit = "", 
   const left = (x(idx) / 7) + "%";
   const ratio = intraday && comparison && comparison[idx][1] > 0 && points[idx][1] > 0
     ? number(points[idx][1] / comparison[idx][1]) + " 倍" : null;
-  const compareText = comparison ? (compareLabel ? compareLabel + " " : intraday ? "前日 " : "基准 ") + number(comparison[idx][1], digits) + unit : "";
+  const compareText = comparison ? (compareLabel ? compareLabel + " " : intraday ? "前日 " : "基准 ") + number(comparison[idx][1], precision) + unit : "";
   const pointAt = (e: React.PointerEvent<HTMLDivElement>) => {
     const box = e.currentTarget.getBoundingClientRect();
     setAt(Math.max(0, Math.min(points.length - 1, Math.round((points.length - 1) * (e.clientX - box.left) / box.width))));
   };
   return <div className={axis ? "series with-axis" : "series"} role="slider" tabIndex={0} aria-label={label}
     aria-valuemin={0} aria-valuemax={points.length - 1} aria-valuenow={idx}
-    aria-valuetext={points[idx][0] + " · " + number(points[idx][1], digits) + unit + (compareText ? " · " + compareText : "") + (ratio ? " · " + ratio : "")}
+    aria-valuetext={points[idx][0] + " · " + number(points[idx][1], precision) + unit + (compareText ? " · " + compareText : "") + (ratio ? " · " + ratio : "")}
     onKeyDown={key} onBlur={() => setAt(null)} onPointerCancel={() => setAt(null)}
     onPointerLeave={e => { if (e.pointerType !== "touch") setAt(null); }}
     onPointerDown={e => { e.currentTarget.focus({ preventScroll: true }); pointAt(e); }} onPointerMove={pointAt}>
@@ -101,12 +102,16 @@ export function SeriesChart({ points, comparison, label, digits = 3, unit = "", 
           <stop offset="0%" stopColor="#6297ff" stopOpacity=".36" />
           <stop offset="100%" stopColor="#6297ff" stopOpacity=".095" />
         </linearGradient></defs>
+        {band && <rect x={x(band.start)} width={x(band.end)-x(band.start)} height="200" fill="#fff0d4" />}
         {[0, 50, 100, 150, 200].map(v => <path key={v} d={`M0 ${v}H700`} stroke="#cbd5e2"
           strokeDasharray={v === 200 ? "none" : "4 3"} vectorEffect="non-scaling-stroke" />)}
         <path d={line + "L700 200H0Z"} fill={`url(#${fill})`} />
         {compare && <path d={compare} fill="none" stroke="#65748c" strokeWidth="1.6" strokeDasharray="5 3" vectorEffect="non-scaling-stroke" />}
         <path d={line} fill="none" stroke="#1e42ed" strokeWidth="2" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
       </svg>
+      {band && <i aria-hidden className="series-low" style={{
+        left:x(band.bottom)/7+"%", top:y(points[band.bottom][1])/2+"%",
+      }}/>}
       {cursor && <>
         <div className="chart-cursor" style={{ left }}>
           {comparison && <i className="comparison-dot" style={{ top: `${y(comparison[idx][1]) / 2}%` }} />}
@@ -115,7 +120,7 @@ export function SeriesChart({ points, comparison, label, digits = 3, unit = "", 
         <div className={`chart-tooltip${comparison ? " paired" : ""}`}
           style={{ left: idx > last / 2 ? `max(0px, ${left} - 10px - var(--tip))` : `min(100% - var(--tip), ${left} + 10px)` }}>
           <small>{cursor[0]}</small>
-          <strong>{number(cursor[1], digits)}{unit}</strong>
+          <strong>{number(cursor[1], precision)}{unit}</strong>
           {comparison && <span>{compareText}</span>}
           {ratio && <span>量比 {ratio}</span>}
         </div>

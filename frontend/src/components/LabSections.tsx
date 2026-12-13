@@ -11,10 +11,18 @@ const sections = [
   ["lab-orders", "调仓明细", "明细"],
 ] as const;
 
-export function locateSection(id: string) {
+export function locateSection(id: string, retry = 0) {
   const target = document.getElementById(id);
-  target?.scrollIntoView({ block: "start" });
-  target?.focus({ preventScroll: true });
+  if (!target) return;
+  // A change in dates can replace this section after the totals have painted.
+  if (target.closest("[inert]")) {
+    if (retry < 30) requestAnimationFrame(() => locateSection(id, retry + 1));
+    return;
+  }
+  if (id === "lab-start") window.scrollTo({ top: 0 });
+  else target.scrollIntoView({ block: "start" });
+  const focus = target instanceof HTMLDetailsElement ? target.querySelector("summary") : target;
+  focus?.focus({ preventScroll: true });
 }
 
 export default function LabSections() {

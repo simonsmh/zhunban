@@ -30,7 +30,7 @@ const routes: Route[] = [
   { href: "/alerts", name: "提醒订阅", icon: Bookmark },
 ];
 const restricted = ["/portfolio", "/watchlist", "/backtest"];
-const scroll = new Map<string, number>();
+const scroll = new Map<number | string, number>();
 
 function accessRequired(path: string, session: Session | undefined) {
   if (!session) return true;
@@ -108,10 +108,14 @@ export function AppShell({ children }: { children: ReactNode }) {
   const displayVeto = short && risk?.risk_p0_veto && risk.cycle_label !== "非交易时段";
 
   useLayoutEffect(() => {
-    const y = scroll.get(pathname);
+    const entry = history.state?.workspaceVisit ?? pathname;
+    const y = scroll.get(entry);
     if (!location.hash || (pathname === "/lab" && location.hash === "#region"))
       window.scrollTo({ top: location.search ? 0 : y ?? 0, behavior: "instant" });
-    const save = () => scroll.set(pathname, window.scrollY);
+    const save = () => {
+      scroll.set(entry, window.scrollY);
+      if (scroll.size > 80) scroll.delete(scroll.keys().next().value!);
+    };
     const key = (e: KeyboardEvent) => { if (e.key === "Escape") setMenu(false); };
     const open = () => { setMenu(false); dialog.current?.showModal(); };
     window.addEventListener("zb:login", open);
@@ -128,13 +132,13 @@ export function AppShell({ children }: { children: ReactNode }) {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
     setMenu(false);
     // Explicit menu choices start at the top. History restores the position where the reader left.
-    scroll.delete(href);
+    if (!isMarketPath(pathname) || !isMarketPath(href)) scroll.delete(href);
     if (href === pathname) window.scrollTo({ top: 0, behavior: "instant" });
   };
   function find(href: string) {
     setMenu(false);
     const target = href.split(/[?#]/, 1)[0];
-    scroll.delete(target);
+    if (!isMarketPath(pathname) || !isMarketPath(target)) scroll.delete(target);
     prepareRoute(target, session);
     if (isMarketPath(pathname) && isMarketPath(target)) {
       pushMarketURL(href);

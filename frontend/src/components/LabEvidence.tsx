@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState, type ReactNode } from "react";
+import type { LabOption } from "@/lib/lab";
 import { Activity, ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { locateSection } from "./LabSections";
 import { Segments } from "@/components/Investing";
@@ -107,8 +108,9 @@ export function ScenarioTable({books,run,choose}:{books:LabRun[];run:LabRun;choo
   </>;
 }
 
-type Results = {books:LabRun[];run:LabRun;choose:(mix:Mix,model:Model)=>void};
-export function Comparisons({books,run,choose}:Results) {
+type Results = {options:LabOption[];run:LabRun;choose:(mix:Mix,model:Model)=>void};
+export function Comparisons({options,run,choose}:Results) {
+  const books=options.map(book=>book.read());
   const p=run.params, ai=books.find(b=>b.params.mix===p.mix&&b.params.model==="ai")!;
   const fixed=books.find(b=>b.params.mix===p.mix&&b.params.model==="off")!;
   const diff=relative(ai.stats.annual_pct,fixed.stats.annual_pct);

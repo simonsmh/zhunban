@@ -1,10 +1,11 @@
 "use client";
 
-import { useState, type FormEvent, type ReactNode, type Ref } from "react";
+import { useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type Ref } from "react";
 import { Download, RotateCcw, SlidersHorizontal, X } from "lucide-react";
 import { defaults, regionalDefaults, EQUITY, FLOW, INVESTED, PROFIT, methods, mixes, mixWeights, liquidityLevels, symbols, validParams, type LabData, type LabRun, type Scenario } from "@/lib/lab";
 import { number } from "@/lib/investing";
 import { bookRecords, exportBook } from "@/lib/labBook";
+import type { LabOption } from "@/lib/lab";
 import { orders } from "@/lib/liquidity";
 import { regionLabels } from "@/lib/regions";
 
@@ -16,23 +17,31 @@ export function Sheet({title,icon,children,onClose,pressed,trigger}:{
   title:string;icon:ReactNode;pressed?:boolean;children:(close:()=>void)=>ReactNode;onClose?:()=>void;
   trigger?:Ref<HTMLButtonElement>;
 }) {
-  const [sheet, bind] = useState<HTMLDialogElement|null>(null);
+  const sheet = useRef<HTMLDialogElement>(null);
+  const [active, show] = useState<HTMLDialogElement | null>(null);
+  useLayoutEffect(() => {
+    if (active && !active.open) {
+      active.showModal();
+      active.scrollTo({top:0});
+    }
+  }, [active]);
+  function close() {
+    active?.close();
+    show(null);
+    onClose?.();
+  }
   return <>
-    <button ref={trigger} className="button" type="button" aria-haspopup="dialog" aria-pressed={pressed} onClick={()=>{
-      if (!sheet) return;
-      sheet.showModal();
-      sheet.scrollTo({top:0});
-    }}>
+    <button ref={trigger} className="button" type="button" aria-haspopup="dialog" aria-pressed={pressed} onClick={()=>show(sheet.current)}>
       {icon}{title}
     </button>
-    <dialog ref={bind} aria-label={title} className="lab-sheet" onClose={onClose}
-      onClick={e=>{ if(e.target===e.currentTarget) sheet?.close(); }}>
-      <div>
+    <dialog ref={sheet} aria-label={title} className="lab-sheet" onCancel={e=>{e.preventDefault();close();}}
+      onClick={e=>{ if(e.target===e.currentTarget) close(); }}>
+      {active&&<div>
         <div className="row-between"><h2>{title}</h2>
-          <button type="button" className="icon-btn" aria-label="关闭" onClick={()=>sheet?.close()}><X/></button>
+          <button type="button" className="icon-btn" aria-label="关闭" onClick={close}><X/></button>
         </div>
-        {children(()=>sheet?.close())}
-      </div>
+        {children(close)}
+      </div>}
     </dialog>
   </>;
 }
@@ -133,7 +142,11 @@ export function download(name:string,text:string) {
   setTimeout(()=>URL.revokeObjectURL(url),15000);
 }
 const round=(value:number|null,digits=6)=>value==null?"":Number(value.toFixed(digits));
-export function Exports({data,run,books}:{data:LabData;run:LabRun;books:LabRun[]}) {
+type ExportProps={data:LabData;run:LabRun;books:LabOption[]};
+export function Exports(props:ExportProps) {
+  return <Sheet title="导出" icon={<Download/>}>{close=><ExportOptions {...props} close={close}/>}</Sheet>;
+}
+function ExportOptions({data,run,books,close}:ExportProps & {close:()=>void}) {
   const p=run.params;
   const {regional,records}=bookRecords(data,run);
   const custom=books.length>6;
@@ -169,14 +182,14 @@ export function Exports({data,run,books}:{data:LabData;run:LabRun;books:LabRun[]
     ["组合","仓位","起点","截止","本金","调仓","资金",regional?"日均股票占比（%）":"目标波动（%）","佣金bp","滑点bp","最低佣金","年化（%）","累计（%）","最大回撤（%）","波动（%）","夏普","期末资产","费用","成交数","最长回撤天数","月追加","累计投入","扣费盈亏","资金加权年化XIRR（%）",
       ...(custom?symbols.map(s=>s+" 初始权重（%）"):[]),
       ...(p.liquidityPct?["前日成交额上限（%）","限量买入笔数","限量卖出笔数","缺前日成交额笔数","占当天成交额最高（%）"]:[])],
-    ...books.map(({stats:s,params:b})=>[b.region?"两地股票":mixes[b.mix],b.region?regionLabels[b.region]:methods[b.model],s.start,s.end,p.capital,freqLabels[p.frequency],
+    ...books.map(book=>book.read()).map(({stats:s,params:b})=>[b.region?"两地股票":mixes[b.mix],b.region?regionLabels[b.region]:methods[b.model],s.start,s.end,p.capital,freqLabels[p.frequency],
       costLabels[p.funding],regional?round(s.stock_pct??null):p.budgetPct,p.commissionBp,p.slippageBp,p.minimum,round(s.annual_pct),round(s.return_pct),round(s.drawdown_pct),
       round(s.volatility_pct),round(s.sharpe),round(s.ending_value,4),round(s.commission+s.slippage,4),s.trades,s.longest?.days??0,p.monthlyContribution,s.invested,round(s.profit,4),round(s.xirr_pct),
       ...(custom?mixWeights(b):[]),
       ...(p.liquidityPct?[p.liquidityPct,s.limited_buys,s.limited_sells,s.missing_prior,round(s.participation_pct)]:[])]),
   ]);
   const audit=()=>JSON.stringify(exportBook(data,run));
-  return <Sheet title="导出" icon={<Download/>}>{close=><>
+  return <>
     <p>{planName(p)}{ratios&&" · "+mixWeights(p).join(" / ")+" %"} · {run.stats.start} 至 {run.stats.end}
       {p.liquidityPct?" · 前日限额 "+p.liquidityPct+"%":""}</p>
     <div className="lab-exports">
@@ -191,5 +204,5 @@ export function Exports({data,run,books}:{data:LabData;run:LabRun;books:LabRun[]
     </div>
     {p.liquidityPct?<p>委托表每笔以份额计，买入为正、卖出为负。拟交易份额等于实际模拟成交加上开盘、限量和资金三个环节未成交的份额。</p>:null}
     <p>完整账本含参数、模型预测、调仓记录、现金和成交。净值首行是建仓前收盘。{regional?"两地配比按整个账户的百分比记录，训练期内两地各占 20%。":"波动预测的最后一个月可能尚未结算。"}</p>
-  </>}</Sheet>;
+  </>;
 }

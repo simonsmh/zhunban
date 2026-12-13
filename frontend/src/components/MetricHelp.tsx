@@ -1,24 +1,33 @@
 "use client";
 
-import type { ReactNode } from "react";
-import { CircleHelp } from "lucide-react";
+import { useRef, useState, type ReactNode } from "react";
+import { ChartLine, CircleHelp } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverDescription, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { number, percent, type Result } from "@/lib/investing";
 
-function Explain({ label, title, description, children }: {
+function Explain({ label, title, description, children, inspect }: {
   label: string;
   title: string;
   description: string;
   children: ReactNode;
+  inspect?: () => void;
 }) {
-  return <Popover>
+  const [open, show] = useState(false);
+  const moved = useRef(false);
+  return <Popover open={open} onOpenChange={next=>{ if (next) moved.current = false; show(next); }}>
     <PopoverTrigger className="metric-trigger" aria-label={label + "怎么算"}>
       {label}<CircleHelp aria-hidden/>
     </PopoverTrigger>
-    <PopoverContent className="metric-detail" sideOffset={6}>
+    <PopoverContent className="metric-detail" sideOffset={6} finalFocus={()=>!moved.current}>
       <PopoverTitle>{title}</PopoverTitle>
       <PopoverDescription>{description}</PopoverDescription>
       <p>{children}</p>
+      {inspect && <Button className="metric-plot" variant="outline" onClick={()=>{
+        moved.current = true;
+        show(false);
+        inspect();
+      }}><ChartLine/>在图上看回撤</Button>}
     </PopoverContent>
   </Popover>;
 }
@@ -35,10 +44,10 @@ export function YieldHelp({ stats: s, deposits = false }: { stats: YieldStats; d
   </Explain>;
 }
 
-type LossStats = Pick<Result, "drawdown_peak" | "drawdown_bottom" | "drawdown_pct" | "recovered" | "end">;
-export function LossHelp({ stats: s }: { stats: LossStats }) {
+export type LossStats = Pick<Result, "drawdown_peak" | "drawdown_bottom" | "drawdown_pct" | "recovered" | "end">;
+export function LossHelp({ stats: s, inspect }: { stats: LossStats; inspect?: () => void }) {
   const loss = Math.abs(s.drawdown_pct);
-  return <Explain label="最大回撤" title="从高点跌下来，最多跌了多少？"
+  return <Explain label="最大回撤" title="从高点跌下来，最多跌了多少？" inspect={loss ? inspect : undefined}
     description={loss ? s.drawdown_peak + " 至 " + s.drawdown_bottom + "，组合净值从前高下跌了 " +
       (loss < .01 ? "不到 0.01" : number(loss)) + "%。" : "这段时间，组合收盘净值没有从前高回落。"}>
     {loss > 0 && (s.recovered ? "净值在 " + s.recovered + " 回到这一高点。" : "截至 " + s.end + "，净值仍未回到这一高点。")}

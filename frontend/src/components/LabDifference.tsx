@@ -54,7 +54,6 @@ function showStarts() {
   if (!(section instanceof HTMLDetailsElement)) return;
   section.open = true;
   locateSection("lab-cohorts");
-  section.querySelector("summary")?.focus({ preventScroll: true });
 }
 
 type Valuation = { data: LabData; basis?: EtfDisclosure["basis"]; run: LabRun; other: LabRun };
@@ -123,14 +122,14 @@ export default function LabDifference({ run, other, swap, canCompareStarts, data
   const residual = gap - rows.reduce((total, item) => total + item.delta, 0);
   return <details className="lab-difference" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>
-      <span className="diff-lead">比对照</span>
       <span className="diff-summary">
+        <span className="diff-lead">相比 {planName(other.params)}</span>
         <strong className={direction(gap)}>{profitText(profit, reference)}</strong>
         <span>{dd ? "回撤" + (dd > 0 ? "小 " : "大 ") + number(Math.abs(dd) / 100) + " 个百分点" : "回撤相同"}</span>
       </span>
       <span className="diff-more"><span>盈亏拆解</span><ChevronDown aria-hidden/></span>
     </summary>
-    <div className="diff-body">
+    {open && <div className="diff-body">
       <div className="diff-pair">
         <div><span>当前</span><strong>{planName(run.params)}</strong></div>
         <div><span>对照</span><strong>{planName(other.params)}</strong></div>
@@ -165,6 +164,6 @@ export default function LabDifference({ run, other, swap, canCompareStarts, data
         <button type="button" className="text-btn" onClick={() => saveDifference(run, other)}><Download/>导出盈亏差额</button>
         {canCompareStarts && <button type="button" className="text-btn" onClick={showStarts}>换个起点比较<ArrowRight/></button>}
       </div>
-    </div>
+    </div>}
   </details>;
 }

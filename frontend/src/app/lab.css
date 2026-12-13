@@ -1,5 +1,10 @@
 /* Interactive portfolio replay shares the workspace shell and financial color conventions. */
 .lab .page-heading { flex-wrap:wrap; gap:12px; }
+.lab .page-heading .heading-name time { white-space:nowrap; }
+@media (max-width:800px) {
+  .lab .page-heading .heading-name { flex-basis:100%; }
+  .lab .page-heading .lab-tools { width:100%; justify-content:space-between; }
+}
 .lab .page-heading .tools { gap:10px; }
 .lab-pieces div, .lab-actions, .lab-compare button, .lab-model strong {
   display:flex; align-items:center;
@@ -120,8 +125,6 @@ body:has(.lab-sheet[open]) { overflow:hidden; }
   .lab .lab-sheet .button,.lab .lab-actions .text-btn { font-size:var(--text-ui); min-height:42px; }
 }
 @media(max-width:550px) {
-  .lab .page-heading > div:first-child { flex-basis:100%; }
-  .lab .page-heading .tools { width:100%; justify-content:space-between; }
   .lab .lab-main .segments button { padding-inline:10px; }
   .lab .lab-sheet .lab-fields { gap:10px; }
   .lab .lab-sheet .lab-fields.three { grid-template-columns:1fr 1fr; }
@@ -390,6 +393,26 @@ body:has(.lab-sheet[open]) { overflow:hidden; }
 .lab-setup .segments button,.lab-setup .button { padding:7px 9px; font-size:var(--text-ui); }
 .lab-setup .segments button { min-height:calc(var(--control-height) - 2px); }
 .lab-setup .button { min-height:var(--control-height); }
+.lab-methods { display:grid; grid-template-columns:minmax(0,1fr) var(--control-height); gap:4px; }
+.lab .lab-setup .lab-methods .segments { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); }
+.lab .lab-setup .lab-methods .segments button { padding-inline:3px; }
+.strategy-help { display:grid; place-items:center; border-radius:8px; color:#455a79; min-height:var(--control-height); }
+.strategy-help svg { width:19px; height:19px; }
+.strategy-help:hover, .strategy-help[aria-expanded=true] { color:var(--focus); background:#eef4ff; }
+.metric-detail.strategy-info { width:min(374px,calc(100vw - 24px)); max-height:min(84dvh,var(--available-height)); }
+.strategy-info[data-slot=dialog-content] { max-height:calc(100dvh - 28px); overflow:auto; gap:7px;
+  padding:16px 14px; font-size:var(--text-ui); line-height:1.65; }
+.strategy-info [data-slot=dialog-title] { font-size:var(--text-emphasis); padding-right:34px; font-weight:650; }
+.strategy-info [data-slot=dialog-close] { width:40px; height:40px; right:5px; top:5px; }
+.strategy-info [data-slot=dialog-description] { font-size:inherit; color:var(--muted); line-height:inherit; }
+.strategy-info dl > div { display:grid; grid-template-columns:5em 1fr; gap:5px; padding:6px 8px; border-radius:7px; }
+.strategy-info dt { font-weight:600; }
+.strategy-info dl > div[aria-current=true] { background:#ecf2ff; color:#1d4198; }
+.strategy-example { border-top:1px solid var(--line); padding-top:9px; display:grid; gap:4px; }
+.strategy-example b { font-weight:650; }
+.strategy-example p { color:#3b4d6d; }
+.strategy-info [data-slot=popover-description] { color:var(--muted); }
+.strategy-info { overscroll-behavior:contain; }
 .lab-assumptions { display:flex; gap:8px 16px; align-items:center; justify-content:space-between;
   border-top:1px solid var(--line); padding-top:10px; color:var(--muted); font-size:var(--text-note); }
 .lab-assumptions > div { display:flex; align-items:center; gap:4px 16px; flex-wrap:wrap; }
@@ -435,6 +458,9 @@ body:has(.lab-sheet[open]) { overflow:hidden; }
   .lab-setup .lab-money input[data-amount],.lab-period > span { padding-inline:5px; letter-spacing:-.03em; }
   .lab-money[data-slot=field-group] { grid-template-columns:1fr 1fr 1.1fr; gap:6px; }
   .lab-period svg { width:13px; }
+}
+@container calculator (max-width:285px) {
+  .lab-money [data-slot=field-label] { font-size:var(--text-micro); letter-spacing:0; }
 }
 @media (max-width:740px) {
   .lab-sections { column-gap:6px; justify-content:space-between; margin-block:0; }
@@ -511,6 +537,8 @@ body:has(.lab-sheet[open]) { overflow:hidden; }
 
 /* The comparison stays beside the two results, using the same ledger amounts. */
 .lab-outcome { container: outcome / inline-size; padding-bottom:0; }
+@keyframes pending-analysis { to { opacity:.55; } }
+.lab-analysis[aria-busy=true] { animation:pending-analysis 0s 120ms forwards; }
 .lab-difference { border-top:1px solid var(--line); margin-top:14px; font-size:var(--text-ui); }
 .lab-difference summary, .diff-summary, .diff-more, .diff-pair, .diff-pair > div {
   display:flex; align-items:center; gap:10px;
@@ -549,6 +577,8 @@ body:has(.lab-sheet[open]) { overflow:hidden; }
 .diff-valuation .text-btn { gap:4px; color:#244fb4; min-height:40px; font-size:var(--text-note); }
 .diff-body .warning { color:#915007; }
 @container outcome (max-width:680px) {
+  .diff-summary { gap:2px 12px; }
+  .diff-summary .diff-lead { flex-basis:100%; }
   .diff-pair { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:5px 8px; font-size:var(--text-note); }
   .diff-pair > div { gap:8px; }
   .diff-pair .button { grid-column:2; grid-row:1/3; padding-inline:8px; font-size:var(--text-note); }
@@ -572,7 +602,7 @@ body:has(.lab-sheet[open]) { overflow:hidden; }
   .diff-more > span { display:none; }
 }
 @container outcome (max-width:328px) {
-  .diff-summary { display:grid; }
+  .diff-summary { column-gap:8px; }
   .diff-pair .button svg { display:none; }
   .diff-valuation { padding-inline:10px; }
   .diff-valuation .row-between { gap:6px; }

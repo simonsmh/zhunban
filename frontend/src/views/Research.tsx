@@ -1,9 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useMemo, useState } from "react";
 import Link from "@/components/WorkspaceLink";
 import ResearchIndex from "@/components/ResearchIndex";
 import { LossHelp, YieldHelp } from "@/components/MetricHelp";
+import DrawdownChart from "@/components/DrawdownChart";
 import Attribution from "@/components/Attribution";
 import AllocationStudy from "@/components/AllocationStudy";
 import PairedStudy from "@/components/PairedObservation";
@@ -14,7 +16,7 @@ import { ArrowUp, Bell, Calculator, CalendarCheck2, ChevronDown, Download, Info 
 import { Heading, Message, Refresh, Segments, SeriesChart } from "@/components/Investing";
 import { API_BASE } from "@/lib/api";
 import { researchURL } from "@/lib/research";
-import { direction, localTime, number, percent, type Period, type Point, type Report, type Research, type Result, type Rule } from "@/lib/investing";
+import { direction, localTime, number, percent, type Period, type PlanSnapshot, type Point, type Report, type Research, type Result, type Rule } from "@/lib/investing";
 import { useResource, useView } from "@/lib/resource";
 
 const periods = [["validation", "2023 至今"], ["development", "2017–2022"], ["early", "2014–2016"],
@@ -42,8 +44,10 @@ function metric(value: number, suffix = "%") {
   return <span className={direction(value)}>{suffix === "%" ? percent(value) : (value > 0 ? "+" : "") + number(value) + suffix}</span>;
 }
 
-function Chart({ run, benchmark }: { run: Result; benchmark: Result }) {
-  const [display, set] = useView<"nav" | "drawdown">("research-chart", "nav");
+type Display = (typeof displays)[number][0];
+function Chart({ run, benchmark, display, set }: {
+  run: Result; benchmark: Result; display: Display; set: (v: Display) => void;
+}) {
   const dd = display === "drawdown";
   const line = useMemo(() => dd ? drawdown(run.curve) : run.curve, [dd, run]);
   const comparison = useMemo(() => run === benchmark ? undefined :
@@ -54,8 +58,9 @@ function Chart({ run, benchmark }: { run: Result; benchmark: Result }) {
       <Segments value={display} set={set} items={displays} label="回测曲线" />
     </div>
     <div className="legend"><span>{run.label}</span>{comparison && <span>{benchmark.label} · 基准</span>}</div>
-    <SeriesChart key={run.id + run.start + display} points={line} comparison={comparison} axis digits={dd ? 1 : 3}
-      unit={dd ? "%" : ""} label={run.label + (dd ? "每日回撤" : "每日净值") + "，方向键查看交易日"} />
+    {dd ? <DrawdownChart key={run.id + run.start + run.end} stats={run} points={line} comparison={comparison} label={run.label + "每日回撤"}/> :
+      <SeriesChart key={run.id + run.start} points={line} comparison={comparison} axis digits={3}
+        label={run.label + "每日净值，方向键查看交易日"} />}
     <p className="chart-caption">{explanations[run.id]}</p>
   </section>;
 }
@@ -80,15 +85,24 @@ function Ledger({ run, report, period }: { run: Result; report: Report; period: 
   </section>;
 }
 
-function Targets({ report, selected, choose }: { report: Report; selected: Rule; choose: (id: Rule) => void }) {
-  const [chosenDate, selectDate] = useState("");
+type TargetProps = {
+  report: Report; selected: Rule; choose: (id: Rule) => void;
+  fund: string; matches: Rule[]; date?: PlanSnapshot; selectDate: (session: string) => void;
+};
+
+function allocation(weight: number) {
+  return number(weight * 100, Number.isInteger(weight * 100) ? 0 : 2) + "%";
+}
+
+function Targets({ report, selected, choose, fund, matches, date, selectDate }: TargetProps) {
   const plans = report.plans;
-  const date = plans?.find(p => p.session === chosenDate) || plans?.at(-1);
   const download = useMemo(() => "data:application/json;charset=utf-8," +
     encodeURIComponent(JSON.stringify(plans, null, 2)), [plans]);
-  if (!date || !plans || !report.forward) return null;
+  if (!date || !plans || !report.forward) return fund ?
+    <p role="status">暂无已登记的配置，无法核对这只基金的目标占比。</p> : null;
   const evidence = report.openings?.find(r => r.target_hash === date.hash);
   const weights = date.weights[selected];
+  const fundName = Object.hasOwn(report.universe, fund) ? report.universe[fund] : "";
   const cash = Math.max(0, 1 - Object.values(weights).reduce((a,b) => a+b,0));
   const pieces = Object.entries(report.universe).map(([symbol, name], i) =>
     ({ symbol, name, weight: weights[symbol] || 0, color: ["#2453cd","#7548a7","#00857a","#c03f65","#b36e09","#54718e"][i] }));
@@ -102,17 +116,31 @@ function Targets({ report, selected, choose }: { report: Report; selected: Rule;
         {plans.length > 1 && <select aria-label="查看过往登记" value={date.session} onChange={e => selectDate(e.target.value)}>
           {plans.slice().reverse().map(p => <option key={p.session} value={p.session}>{p.session}</option>)}
         </select>}
-        <select aria-label="跟踪策略" value={selected} onChange={e => choose(e.target.value as Rule)}>
+        <select aria-label="跟踪策略" aria-describedby={fund ? "target-fund" : undefined}
+          value={selected} onChange={e => choose(e.target.value as Rule)}>
           {strategies.map(r => <option key={r} value={r}>{report.periods.full.runs[r].label}
-            {r === "defensive" || r === "hive" ? "（探索）" : ""}</option>)}
+            {r === "defensive" || r === "hive" ? "（探索）" : ""}
+            {fundName && r === "benchmark" ? "（基准）" : ""}
+            {fundName && (matches.includes(r) ? " · " + allocation(date.weights[r][fund]) : " · 未配置")}</option>)}
         </select>
       </div>
     </div>
+    {fund && <div id="target-fund" className="target-fund" role="status">
+      {fundName ? <>
+        <strong>{fundName} <small>{fund}</small></strong>
+        {!matches.length ? "本次登记的所有方案均未配置" :
+          matches.includes(selected) ? "当前目标占比 " + allocation(weights[fund]) : "当前方案未配置"}
+        {matches.length > 1 && <span>共 {matches.length} 个方案有配置</span>}
+        {matches.length === 1 && matches[0] !== selected && <span>
+          {report.periods.full.runs[matches[0]].label} · {allocation(date.weights[matches[0]][fund])}
+        </span>}
+      </> : (fund === "unknown" ? "这只基金" : fund) + " 不在当前年化模型的研究范围内。"}
+    </div>}
     <div aria-hidden className="target-bar">{visible.map(p => <i key={p.symbol} style={{width: p.weight * 100 + "%",background:p.color}} />)}</div>
     <ul className="target-legend" aria-live="polite">{visible.map(p => <li key={p.symbol}>
       <i style={{background:p.color}} />
       {p.symbol === "cash" ? p.name :
-        <Link className="fund-link" prefetch={false} href={"/etf?code=" + p.symbol}>{p.name}</Link>} <b>{number(100*p.weight,Number.isInteger(p.weight*100) ? 0 : 2)}%</b>
+        <Link className="fund-link" prefetch={false} href={"/etf?code=" + p.symbol}>{p.name}</Link>} <b>{allocation(p.weight)}</b>
     </li>)}</ul>
     <div className="row-between wrap">
       <p className="footnote">用 {date.signal} 收盘数据计算，{localTime(date.recorded_at,true)} 留档。只表示模型比例，实际模拟仓位还受开盘价、整手和费用影响。</p>
@@ -142,9 +170,15 @@ function Targets({ report, selected, choose }: { report: Report; selected: Rule;
   </section>;
 }
 
-function FollowUp({ report, selected, choose }: { report: Report; selected: Rule; choose: (id: Rule) => void }) {
+function FollowUp(props: TargetProps) {
+  const { report, selected, fund } = props;
   const track = report.forward;
-  if (!track) return report.forward_warning ? <div className="warning" role="status">{report.forward_warning}</div> : null;
+  useEffect(() => {
+    if (!track && fund && location.hash.endsWith("#forward")) document.getElementById("forward")?.scrollIntoView();
+  }, [track, fund]);
+  if (!track) return report.forward_warning || fund ? <div id="forward" className="warning" role="status">
+    {report.forward_warning || "暂无登记记录，无法核对这只基金的目标占比。"}
+  </div> : null;
   const current = track.runs[selected];
   return <section id="forward" className="panel list-panel forward">
     <div className="row-between wrap">
@@ -155,7 +189,7 @@ function FollowUp({ report, selected, choose }: { report: Report; selected: Rule
     <p>{!current ? "从 " + track.not_before + " 起，等待首个有效交易日收盘。" :
       current.start + " 至 " + current.end + "，使用登记时的规则逐日核算。"}
       每条策略和基准各从 {number(report.capital/10000,0)} 万元现金开始，按实际行情模拟交易。满一年后才显示年化。</p>
-    <Targets report={report} selected={selected} choose={choose} />
+    <Targets {...props} />
     {current && <>
       <div className="table-scroll"><table className="clean-table numeric">
         <thead><tr><th>策略</th><th>累计收益</th><th>扣费年化</th><th>最大回撤</th><th>期末资产（元）</th><th>调仓流水</th></tr></thead>
@@ -226,9 +260,28 @@ function StrategyTable({ runs, rule, choose }: { runs: Record<Rule, Result>; rul
   </section>;
 }
 
-function Results({ report }: { report: Report }) {
+function Results({ report, fund }: { report: Report; fund: string }) {
+  const [display, changeChart] = useView<Display>("research-chart", "nav");
+  function showDrawdown() {
+    changeChart("drawdown");
+    requestAnimationFrame(() => {
+      const chart = document.getElementById("strategy-chart");
+      chart?.focus({ preventScroll:true });
+      chart?.scrollIntoView({ block:"start" });
+    });
+  }
   const [period, setPeriod] = useView<Period>("research-period", "validation");
-  const [rule, setRule] = useView<Rule>("research-rule", "balanced");
+  const [saved, save] = useView<Rule>("research-rule", "balanced");
+  const [manual, setManual] = useView<Rule | null>("research-fund-rule:" + fund, null);
+  const [chosenDate, selectDate] = useView("research-target-date:" + fund, "");
+  const date = report.plans?.find(p => p.session === chosenDate) || report.plans?.at(-1);
+  const inModel = Object.hasOwn(report.universe, fund);
+  const matches = date && report.forward && inModel
+    ? strategies.filter(id => date.weights[id][fund] > 0) : [];
+  // Keep a fund-specific choice across Back without overwriting the general
+  // research view. The chart, comparison, and targets always use the same rule.
+  const rule = manual ?? (matches.length && !matches.includes(saved) ? matches[0] : saved);
+  const setRule = inModel ? setManual : save;
   const data = report.periods[period];
   const runs = data.runs;
   const run = runs[rule], base = runs.benchmark;
@@ -247,13 +300,13 @@ function Results({ report }: { report: Report }) {
     </div>
     <section className="panel strip performance">
       <div><YieldHelp stats={run}/><b>{metric(run.annual_pct)}</b><small>基准 {percent(base.annual_pct)}</small></div>
-      <div><LossHelp stats={run}/><b>{metric(run.drawdown_pct)}</b><small>基准 {percent(base.drawdown_pct)}</small></div>
+      <div><LossHelp stats={run} inspect={showDrawdown}/><b>{metric(run.drawdown_pct)}</b><small>基准 {percent(base.drawdown_pct)}</small></div>
       <div><span>累计收益</span><b>{metric(run.return_pct)}</b><small>初始 {number(report.capital/10000,0)} 万元</small></div>
       <div><span>{latestYear} 年{ongoing && "至今"}</span><b>{metric(run.yearly[latestYear])}</b>
         <small>基准 {percent(base.yearly[latestYear])}</small></div>
     </section>
     <div className="overview-grid research-grid">
-      <Chart run={run} benchmark={base} />
+      <Chart run={run} benchmark={base} display={display} set={changeChart} />
       <section className="panel analysis-panel">
         <h2>风险与成本</h2>
         <dl className="stat-list">
@@ -277,7 +330,8 @@ function Results({ report }: { report: Report }) {
       <div><h2>期末回撤</h2><p>{metric(run.current_drawdown_pct)}<small>距最近高点 {run.underwater_days} 天</small></p></div>
     </section>
     <Attribution run={run} report={report} />
-    <FollowUp report={report} selected={rule} choose={setRule} />
+    <FollowUp report={report} selected={rule} choose={setRule} fund={fund} matches={matches}
+      date={date} selectDate={selectDate} />
     <PairedStudy report={report} />
     <EntryMonths report={report} period={period} run={run} />
     {report.diversification && <DiversificationStudy study={report.diversification} />}
@@ -325,8 +379,16 @@ function Results({ report }: { report: Report }) {
 }
 
 export default function ResearchPage() {
+  return <Suspense fallback={<Message text="读取年化研究…" />}><ResearchScreen /></Suspense>;
+}
+
+function ResearchScreen() {
+  const query = (useSearchParams().get("fund") || "").normalize("NFKC").trim().toUpperCase();
+  const requested = query && !/^\d{6}(?:\.(SH|SZ))?$/.test(query) ? "unknown" : query;
   const { data, error, refresh, busy } = useResource<Research>(researchURL, 600000);
   const report = data?.report;
+  const fund = report && requested.length === 6
+    ? Object.keys(report.universe).find(code => code.slice(0, 6) === requested) || requested : requested;
   const available = Boolean(report);
   // Repair a missed startup event without polling the full report once it is ready.
   useEffect(() => {
@@ -343,11 +405,11 @@ export default function ResearchPage() {
         <Refresh run={refresh} busy={busy} />
       </div>
     </Heading>
-    {report && <ResearchIndex report={report}/>}
+    {report && <ResearchIndex key={fund} report={report}/>}
     {(error || data?.error || behind) && <div className="warning" role="status">
       {error || data?.error || "等待最新交易日核验"}{report && "，保留上次结果"}
     </div>}
-    {report ? <Results report={report} /> : <section className="panel">
+    {report ? <Results key={fund} report={report} fund={fund} /> : <section className="panel">
       <Message text={error || data?.error || "正在核验日线、分红和折算，请稍候…"} action={refresh} />
     </section>}
   </div>;

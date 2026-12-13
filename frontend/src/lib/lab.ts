@@ -262,7 +262,7 @@ export function replayLab(data: LabData, p: Scenario, months: string[]) {
   // Exclude the realization of every forecast from the decision inputs.
   const allocation = mixWeights(p);
   const regions = p.region ? regionalSignals(data) : null;
-  const signals = modelRows(data,p).map(f => f.forecast_pct === null || p.model === "off" ? null :
+  const signals = p.model === "off" ? null : modelRows(data,p).map(f => f.forecast_pct === null ? null :
     p.model === "ai" ? f.forecast_pct : f.naive_pct);
   const positions = [0,0,0,0], pnl = [0,0,0,0];
   const pending = new Map<string,number>();
@@ -312,7 +312,8 @@ export function replayLab(data: LabData, p: Scenario, months: string[]) {
     }
     if (entry && i === entry.index) {
       const region = regions?.[next];
-      const estimate = signals[next++];
+      const estimate = signals ? signals[next] : null;
+      next++;
       if (i === start || p.frequency === "monthly" || (Number(day.slice(5,7))-1)%3===0) {
         const scale = estimate && estimate>0 ? Math.min(1,p.budgetPct/estimate) : 1;
         const targetWeights=region&&p.region?region[p.region]:allocation;
@@ -389,7 +390,10 @@ export function replayLab(data: LabData, p: Scenario, months: string[]) {
       equity += positions[id]*prices[id];
     }
     assert(equity>0 && Math.abs(invested+pnl[0]+pnl[1]+pnl[2]+pnl[3]-commission-slippage-equity)<0.0001);
-    daily.push([day,equity/shares,cash,receivable,...positions,contribution,invested,equity,equity-invested]);
+    // This is the hottest allocation in a replay. Write the four existing
+    // holding columns directly, without iterating and resizing every row.
+    daily.push([day,equity/shares,cash,receivable,positions[0],positions[1],positions[2],positions[3],
+      contribution,invested,equity,equity-invested]);
     cashShare += cash/equity; bondShare += positions[3]*prices[3]/equity;
     if (p.region) stockShare+=(positions[0]*prices[0]+positions[1]*prices[1])/equity;
     if (!positions[3]) noBonds++;
@@ -411,6 +415,14 @@ export function replayLab(data: LabData, p: Scenario, months: string[]) {
 }
 
 export type LabRun = ReturnType<typeof replayLab>;
+
+// Options belong to exactly one immutable set of prices and parameters.
+// The visible pair, the full table and exports share the same calculation.
+export function labOption(data: LabData, params: Scenario, months: string[]) {
+  let result: LabRun | undefined;
+  return { params, read: () => result ??= replayLab(data, params, months) };
+}
+export type LabOption = ReturnType<typeof labOption>;
 
 // Windows cut from the same account preserve cash, dividends and actual lot sizes.
 // Exclude the trailing month unless a subsequent month confirms its final trading day.

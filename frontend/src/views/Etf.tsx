@@ -46,8 +46,8 @@ function Board({ code, group }: { code: string; group: string }) {
   const byCode = useMemo(() => new Map(watches.data?.items.map(w => [w.symbol, w])), [watches.data]);
   const [stored, keep] = useView<View>("etf", { tab: "groups", group: "", code: "", search: "", sort: "amount", desc: true });
   const [entered, edit] = useState<View | null>(() => group
-    ? { ...stored, group, tab: "funds", search: "" } : null);
-  const view = entered || stored;
+    ? { ...stored, group, tab: "funds", search: "", code: "" } : null);
+  const list = entered || stored;
   const [offlineCode, setOfflineCode] = useState<string | null>(null);
   const active = offlineCode ?? code;
   const [expandedFor, expand] = useState<string | null>(null);
@@ -57,16 +57,35 @@ function Board({ code, group }: { code: string; group: string }) {
   const results = useRef<HTMLDivElement>(null);
   const detailPane = useRef<HTMLDivElement>(null);
   const origin = useRef<{ button: HTMLElement; top: number; scrollTop: number; scrollLeft: number } | null>(null);
-  function change(patch: Partial<View>) {
-    const next = { ...view, ...patch };
-    keep(next);
-    if (entered) edit(next);
-    if (!("code" in patch)) results.current?.querySelector(".table-scroll")?.scrollTo(0, 0);
-  }
 
-  const selected = board?.items.find(f => active
-    ? f.thscode === active || f.thscode.slice(0, 6) === active
-    : f.thscode === (view.code || board.anchor.thscode));
+  const terms = normalize(list.search);
+  const filtered = useMemo(() => {
+    const words = terms.split(/\s+/);
+    const result = (board?.items || []).filter(f => {
+      if (list.tab === "watch" && !byCode.has(f.thscode)) return false;
+      if (list.group === "research" ? !f.research : list.group && list.group !== f.group) return false;
+      if (!terms) return true;
+      const profile = board?.profiles?.items[f.thscode];
+      const text = normalize([f.thscode, f.name, f.group, profile?.name, profile?.target].join(" "));
+      return words.every(word => text.includes(word));
+    });
+    return result.sort((a, b) => {
+      const x = a[list.sort], y = b[list.sort];
+      if (x == null && y == null) return a.thscode.localeCompare(b.thscode);
+      if (x == null || y == null) return x == null ? 1 : -1;
+      return (list.desc ? y - x : x - y) || a.thscode.localeCompare(b.thscode);
+    });
+  }, [terms, board, byCode, list.group, list.sort, list.desc, list.tab]);
+
+  // Explicit links and peer choices can fall outside the previous filter. Show the
+  // requested symbol in the list too, keeping the original list available for Back.
+  const linked = active ? board?.items.find(f => f.thscode === active || f.thscode.slice(0, 6) === active) : undefined;
+  const outside = linked && list.tab !== "groups" && !filtered.includes(linked);
+  const view: View = outside ? { ...list, tab: "funds", group: "", search: linked.thscode } : list;
+  const rows = outside ? [linked] : filtered;
+  const selected = active ? linked : view.tab === "groups"
+    ? board?.items.find(f => f.thscode === (view.code || board.anchor.thscode))
+    : rows.find(f => f.thscode === view.code) ?? rows[0];
   const isAnchor = selected?.thscode === board?.anchor.thscode;
   // Only load archived series after entering a fund list. Keep live prices on the lighter board feed.
   const version = view.tab !== "groups" && board?.chart_version && !constrainedNetwork() ? board.chart_version : "";
@@ -77,30 +96,19 @@ function Board({ code, group }: { code: string; group: string }) {
   const local = useMemo(() =>
     !isAnchor && selected && batch?.version === version && version ? readFundChart(batch, selected) : undefined,
     [isAnchor, selected, batch, version]);
-  // While the pack is in flight, or in data-saving mode, fetch this chart independently.
+  // A packed chart is instant. Wait for typing to stop before the single-symbol
+  // fallback, unless the user has explicitly opened the fund.
   const key = selected && board && !isAnchor && !local ? fundChartKey(selected, board) : "";
-  const detail = useResource<FundChart>(key, 600000);
+  const preview = !active && terms ? key : "";
+  const [settled, setSettled] = useState("");
+  useEffect(() => {
+    if (!preview) return;
+    const timer = window.setTimeout(() => setSettled(preview), 350);
+    return () => window.clearTimeout(timer);
+  }, [preview, terms]);
+  const detail = useResource<FundChart>(preview && preview !== settled ? "" : key, 600000);
   const chart = isAnchor ? board?.anchor : local || detail.data;
   const reload = () => Promise.all([resource.refresh(), detail.refresh(), watches.refresh()]);
-
-  const terms = normalize(view.search);
-  const rows = useMemo(() => {
-    const words = terms.split(/\s+/);
-    const result = (board?.items || []).filter(f => {
-      if (view.tab === "watch" && !byCode.has(f.thscode)) return false;
-      if (view.group === "research" ? !f.research : view.group && view.group !== f.group) return false;
-      if (!terms) return true;
-      const profile = board?.profiles?.items[f.thscode];
-      const text = normalize([f.thscode, f.name, f.group, profile?.name, profile?.target].join(" "));
-      return words.every(word => text.includes(word));
-    });
-    return result.sort((a, b) => {
-      const x = a[view.sort], y = b[view.sort];
-      if (x == null && y == null) return a.thscode.localeCompare(b.thscode);
-      if (x == null || y == null) return x == null ? 1 : -1;
-      return (view.desc ? y - x : x - y) || a.thscode.localeCompare(b.thscode);
-    });
-  }, [terms, board, byCode, view.group, view.sort, view.desc, view.tab]);
 
   // The archive has a hash router. Its local selections should never rewrite the file URL.
   function navigate(symbol: string) {
@@ -112,12 +120,28 @@ function Board({ code, group }: { code: string; group: string }) {
     if (symbol && !active) history.pushState({ fromFundList: true }, "", url);
     else history.replaceState({ fromFundList: Boolean(symbol && history.state?.fromFundList) }, "", url);
   }
+  function remember(next: View) {
+    keep(next);
+    if (entered) edit(next);
+  }
+  function change(patch: Partial<View>) {
+    const next = { ...view, ...patch };
+    if (patch.group && patch.group !== view.group) next.code = "";
+    else if (linked) next.code = linked.thscode;
+    remember(next);
+    results.current?.querySelector(".table-scroll")?.scrollTo(0, 0);
+    if (active && ("search" in patch || "group" in patch || "tab" in patch)) {
+      origin.current = null;
+      if (expanded) expand("");
+      navigate("");
+    }
+  }
   function choose(item: Fund, button?: HTMLElement) {
     if (button) {
       const table = button.closest(".table-scroll");
       origin.current = { button, top: window.scrollY, scrollTop: table?.scrollTop ?? 0, scrollLeft: table?.scrollLeft ?? 0 };
     }
-    change({ code: item.thscode });
+    if (filtered.includes(item)) remember({ ...list, code: item.thscode });
     if (active === item.thscode) {
       expand(null);
       window.scrollTo({ top: 0, behavior: "instant" });
@@ -125,7 +149,7 @@ function Board({ code, group }: { code: string; group: string }) {
     } else navigate(item.thscode);
   }
   function back() {
-    change({ code: selected?.thscode || "" });
+    if (!outside) remember({ ...list, code: selected?.thscode || "" });
     if (!origin.current && results.current) origin.current = { button: results.current, top: 0, scrollTop: 0, scrollLeft: 0 };
     if (history.state?.fromFundList) history.back();
     else navigate("");
@@ -148,7 +172,8 @@ function Board({ code, group }: { code: string; group: string }) {
       const { button, top, scrollTop, scrollLeft } = origin.current;
       origin.current = null;
       window.scrollTo({ top, behavior: "instant" });
-      const target = button.isConnected ? button : results.current;
+      // A peer outside the filter temporarily replaces the original row.
+      const target = button.isConnected ? button : document.getElementById(button.id) || results.current;
       target?.closest(".table-scroll")?.scrollTo(scrollLeft, scrollTop);
       target?.focus({ preventScroll: true });
       if (target !== results.current) target?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
@@ -159,18 +184,15 @@ function Board({ code, group }: { code: string; group: string }) {
     const switching = Boolean(active && !results.current?.offsetWidth);
     const tab = !switching && view.tab === "watch" && allowed ? "watch" : "funds";
     change({ tab, group: switching ? "" : view.group, search: value });
-    if (switching) {
-      origin.current = null;
-      navigate("");
-    }
   }
   function handleResultsKey(event: KeyboardEvent) {
     if (event.nativeEvent.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
     if (!["ArrowDown", "ArrowUp", "Enter", "Home", "End"].includes(event.key)) return;
     const buttons = Array.from(results.current?.querySelectorAll<HTMLButtonElement>(".fund-name, .group-table .table-link") || []);
-    if (event.target === search.current && event.key === "Enter" && terms && rows[0]) {
+    if (event.target === search.current && event.key === "Enter" && view.search.trim() && rows[0]) {
       event.preventDefault();
-      choose(rows[0], buttons[0]);
+      const row = selected ?? rows[0];
+      choose(row, buttons[rows.indexOf(row)]);
       return;
     }
     const index = buttons.indexOf(event.target as HTMLButtonElement);
@@ -196,7 +218,7 @@ function Board({ code, group }: { code: string; group: string }) {
       <div className="warning" role="status">{resource.error || board?.error || "交易日或报价时间待核验，以下为最近快照"}</div>}
     {board ? <>
       {watches.error && <div className="warning" role="status">{watches.error} · 自选状态待核验</div>}
-      {(active || view.code) && !selected && <div className="warning">当前目录没有此基金<button className="text-btn" onClick={back}>重置选择</button></div>}
+      {active && !selected && <div className="warning">当前目录没有此基金<button className="text-btn" onClick={back}>重置选择</button></div>}
       <div className="fund-work" data-detail={!!(selected && active)} data-expanded={expanded}>
         <section className="panel list-panel fund-directory" id="etf-list" aria-label="基金清单" onKeyDown={handleResultsKey}>
           <div className="fund-lookup">
@@ -207,7 +229,7 @@ function Board({ code, group }: { code: string; group: string }) {
               onFocus={e => { if (!results.current?.offsetWidth) e.currentTarget.select(); }}
               onChange={e => filter(e.target.value)} /></label>
             <span className="sr-only" id="fund-search-help">输入后自动筛选，可用上下方向键选择，按回车查看基金详情。</span>
-            <button type="button" className="button fund-expand" aria-expanded={expanded}
+            <button type="button" className="button fund-expand" aria-expanded={expanded} disabled={!selected && !expanded}
               onClick={() => expand(expanded ? null : active)}>{expanded ? <><Minimize2 />收起清单</> : <><Maximize2 />展开清单</>}</button>
           </div>
           <div className="fund-results" ref={results} tabIndex={-1}>
@@ -232,7 +254,7 @@ function Board({ code, group }: { code: string; group: string }) {
                   <option value="research">年化研究标的</option>
                   {board.groups.map(g => <option key={g.name}>{g.name}</option>)}
                 </select>
-                {(terms || view.group) && <button className="text-btn" onClick={() => change({group:"",search:""})}><X />清除筛选</button>}
+                {(view.search.trim() || view.group) && <button className="text-btn" onClick={() => change({group:"",search:""})}><X />清除筛选</button>}
                 <span className="muted" role="status">{rows.length} 只</span>
                 {rows.length > 0 && <button type="button" className="text-btn fund-columns" aria-controls="fund-quotes"
                   onClick={() => setVolume(!volume)}><ArrowLeftRight />{volume ? "看涨跌" : "看量比"}</button>}
@@ -249,7 +271,7 @@ function Board({ code, group }: { code: string; group: string }) {
                   </tr></thead>
                   <tbody>{rows.map(row => <tr key={row.thscode} data-selected={selected === row}
                     onClick={e => choose(row, e.currentTarget.querySelector("button") ?? undefined)}>
-                    <td><button type="button" className="fund-name" aria-current={selected === row || undefined}>
+                    <td><button type="button" className="fund-name" id={"fund-row-" + row.thscode} aria-current={selected === row || undefined}>
                       {byCode.has(row.thscode) && <Star fill="currentColor" aria-label="已自选" />}
                       {row.name}<small>{row.thscode}{row.research && " · 研究标的"}{row.retirement ? " · 停牌清算" : row.price == null && (row.last_date ? " · 截至 " + row.last_date : " · 暂缺")}</small>
                     </button>{row.group !== view.group && <small className="fund-row-group">分组 · {row.group}</small>}</td>
@@ -358,7 +380,7 @@ function FundInfo({ row, board, watch, canSee, canWrite, loaded }: {
     {status && <p role="status" className="footnote">{status}</p>}
     <div className="tools fund-links">
       <Link href="/alerts" className="text-btn"><Bell />订阅 ETF 提醒<ChevronRight /></Link>
-      {row.research && <Link className="text-btn" href="/research#forward">查看年化模型配置<ChevronRight /></Link>}
+      {row.research && <Link className="text-btn" href={`/research?fund=${encodeURIComponent(row.thscode)}#forward`}>查看年化模型配置<ChevronRight /></Link>}
       {row.supplement && <>
         <Link prefetch={false} className="text-btn" href="/research#diversification">跨市场分散<ChevronRight /></Link>
         <Link prefetch={false} className="text-btn" href="/research#replication">同指数复核<ChevronRight /></Link>

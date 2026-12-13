@@ -52,6 +52,7 @@
 .etf .fund-results .funds th button { width: 100%; text-align: right; }
 .etf .fund-results .funds tbody tr { cursor:pointer; }
 .etf .fund-results .funds tbody tr:hover .fund-name { color:var(--active-ink); }
+.etf .fund-results .fund-name[aria-current="true"] { color: #2453cd; }
 .etf .funds th button svg { vertical-align: text-bottom; }
 .etf .fund-name { min-height: var(--control-height); width: 100%; white-space: normal; }
 .etf .fund-name small, .etf .fund-peers small { font-size: var(--text-note); }
@@ -171,3 +172,15 @@
   .etf .fund-directory { max-height: none; position: static; }
   .etf .fund-results > .table-scroll { max-height: 80dvh; }
 }
+
+/* Context carried from a fund's detail page to its registered model weights. */
+.research .target-book .tools { max-width: 100%; }
+.research .target-book select { min-width: 0; max-width: 100%; }
+.research .target-fund {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
+  font-size: var(--text-ui);
+}
+.research .target-fund :is(small, span) { color: var(--muted); font-size: var(--text-note); font-weight: 400; }
