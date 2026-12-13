@@ -398,6 +398,8 @@ async def prepare_limit_up_backtest(
             continue
         coverage.excluded.append(candidate)
 
+    # Provider and archive iteration order can differ for stocks touching the limit in the same minute.
+    histories.sort(key=lambda item: (item[0].entry_date, item[0].simulated_entry.order_at, item[0].code))
     coverage.included_samples = len(histories)
     coverage.included_sessions = len({entry.session_date for entry, _ in histories})
     coverage.excluded.sort(key=lambda row: (row.buy_date, row.stock_code))

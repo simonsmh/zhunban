@@ -33,7 +33,7 @@ from app.api.schemas import (
     WatchlistUpdate,
 )
 from app.config import get_settings
-from app.access import Access, auth_router, current_access, identify, public_workspace
+from app.access import Access, auth_router, current_access, identify, public_workspace, remember_browser
 from app.db.models import AlertHistory, NewsEvent, Position, PushSubscription, TradeLog, WatchlistCandidateBatch, WatchlistPlan
 from app.db.position_tracking import get_exit_tracking_parameters, save_exit_tracking_parameters
 from app.db.session import scoped_session, get_db
@@ -119,7 +119,7 @@ async def health() -> dict[str, Any]:
         "ws_clients": ws_manager.active_count,
         "scenario": market_service.scenario,
         "data_source": market_service.latest_snapshot.data_source,
-        "timestamp": datetime.now().isoformat(),
+        "timestamp": datetime.now(MARKET_TIMEZONE).isoformat(),
     }
 
 
@@ -1477,6 +1477,7 @@ async def send_test_push(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
 @router.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket) -> None:
     await ws_manager.connect(websocket)
+    remember_browser(current_access.get())
     try:
         await websocket.send_text(
             json.dumps(
@@ -1492,7 +1493,8 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 await websocket.close(code=1008)
                 break
             if msg == "ping":
-                await websocket.send_text(json.dumps({"type": "pong", "ts": datetime.now().isoformat()}))
+                remember_browser(current_access.get())
+                await websocket.send_text(json.dumps({"type": "pong", "ts": datetime.now(MARKET_TIMEZONE).isoformat()}))
     except (WebSocketDisconnect, RuntimeError):
         pass
     finally:

@@ -67,7 +67,7 @@ export interface FundChart {
   turnover?: { source: string; day: string; previous: string; times: string[]; latest: number[]; prior: number[] };
 }
 export interface EtfDisclosure {
-  basis?: { day: string; close: number; nav: number; gap_pct: number };
+  basis?: { day: string; close: number; nav: number; gap_pct: number; source?: string };
   attempt?: string;
   checked?: string;
   nav_attempt?: string;
@@ -287,6 +287,7 @@ export interface Diversification {
 }
 
 export interface PairedObservation {
+  tencent_days?: string[];
   plan: {
     registered_at: string; signal: string; first: string; close: number; fund: string;
     hash: string; protocol: string; target_hash: string; window: [string, string]; capital: number;

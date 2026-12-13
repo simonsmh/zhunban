@@ -14,7 +14,8 @@ import httpx
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.access import Access, grants
+from app.access import Access
+from app.db.scheduled import recipients
 from app.db.session import scoped_session
 from app.db.models import NewsDispatch, NewsEvent, NewsIdentity, Position, WatchlistPlan
 from app.services import feed_health
@@ -254,10 +255,8 @@ async def _notify_changed(changed: dict[int, NewsEvent], stamp: datetime) -> Non
     affected = {e.stock_code for e in changed.values() if e.priority == 1}
     if affected:
         interested = {}
-        for grant in grants():
+        for grant in await recipients("stocks", etf_board.plan_day()):
             access = Access(grant)
-            if not access.allows("short"):
-                continue
             if access.account not in interested:
                 async with scoped_session(access) as db:
                     interested[access.account] = bool(affected & await watched_codes(db))

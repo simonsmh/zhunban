@@ -4,7 +4,7 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 from dataclasses import asdict
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from functools import lru_cache
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -23,6 +23,7 @@ from app.config import get_settings
 from app.db.datasets import read_dataset, save_dataset
 from app.db.models import Position, WatchlistPlan
 from app.db.position_tracking import get_exit_tracking_parameters
+from app.db.scheduled import recipients
 from app.db.session import AsyncSessionLocal, init_db, scoped_session
 from app.engine.calculator import calc_effective_single_pos_cap
 from app.engine.position_tracking import exit_tracking_blocker, is_exit_tracking_time
@@ -52,8 +53,8 @@ logger = logging.getLogger(__name__)
 MARKET_KEY = "overview.v2"
 
 
-def short_accounts() -> dict[str, Access]:
-    return {g.account: Access(g) for g in grants() if "short" in g.strategies}
+async def short_accounts(day: date | None) -> dict[str, Access]:
+    return {g.account: Access(g) for g in await recipients("stocks", day)}
 
 
 @lru_cache(maxsize=256)
@@ -89,7 +90,7 @@ async def _scheduled_orderbook_tick() -> None:
     if poll_mode_for(now) != "fast" or not time(9, 25) <= now.time() < time(15):
         return
     scopes, codes = [], set()
-    for account, access in short_accounts().items():
+    for account, access in (await short_accounts(now.date())).items():
         async with scoped_session(access) as db:
             plans = (await db.scalars(select(WatchlistPlan).where(
                 WatchlistPlan.trade_date == now.date(), WatchlistPlan.is_active.is_(True),
@@ -152,7 +153,7 @@ async def _scheduled_orderbook_tick() -> None:
 
 async def _scheduled_news_sync() -> None:
     codes = set()
-    for access in short_accounts().values():
+    for access in (await short_accounts(etf_board.plan_day())).values():
         async with scoped_session(access) as db:
             codes.update(await watched_codes(db))
     async with AsyncSessionLocal() as session:

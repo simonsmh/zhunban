@@ -248,7 +248,7 @@ function Disclosure({ fund, info }: { fund: Fund; info?: EtfDisclosure }) {
           <div><dt>单位净值</dt><dd>{number(basis.nav,4)}</dd></div>
           <div><dt>价差率</dt><dd>{percent(basis.gap_pct)}</dd></div>
         </dl>
-        <p className="footnote">{basis.day} · 东方财富不复权收盘价，与同花顺扶摇同日单位净值比较。净值公布有时滞，
+        <p className="footnote">{basis.day} · {basis.source || "东方财富"}不复权收盘价，与同花顺扶摇同日单位净值比较。净值公布有时滞，
           {fund.supplement && "跨境交易还有时差，"}不能当作实时溢价。</p>
       </> : <p className="footnote">暂时没有可按日期配对的收盘价和单位净值。</p>}
       {info?.nav_attempt && info.nav_attempt !== info.nav_checked && <p className="footnote">本次净值未核实，等待更新。</p>}

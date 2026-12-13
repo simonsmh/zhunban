@@ -8,7 +8,7 @@ from typing import Any
 
 import httpx
 
-from app.services.adapters import DEFAULT_HEADERS
+from app.services.adapters import DEFAULT_HEADERS, to_tencent_symbol
 from app.services.fuyao import FuyaoMarketData, SHANGHAI, _items, _shanghai_datetime
 
 
@@ -57,6 +57,31 @@ async def east_bars(client: httpx.AsyncClient, symbol: str, start: date, end: da
         return rows if all(a.day < b.day for a, b in zip(rows, rows[1:])) else []
     except (httpx.HTTPError, TypeError, ValueError, KeyError, IndexError, AttributeError):
         return []
+
+
+async def tencent_unadjusted(client: httpx.AsyncClient, symbol: str, start: date,
+                             end: date) -> dict[str, tuple[float, float]]:
+    """Only explicit raw 'day' bars. The similarly named 'qfqday' fields can change after distributions."""
+    code = to_tencent_symbol(symbol)
+    first, last = start.isoformat(), end.isoformat()
+    response = await client.get("https://web.ifzq.gtimg.cn/appstock/app/fqkline/get",
+                                params={"param": f"{code},day,{first},{last},640,"},
+                                headers=DEFAULT_HEADERS, timeout=8)
+    response.raise_for_status()
+    data = response.json()
+    if data["code"] != 0:
+        raise ValueError("腾讯不复权日线暂不可用")
+    prices = {}
+    previous = ""
+    for row in data["data"][code]["day"]:
+        day = date.fromisoformat(row[0]).isoformat()
+        opening, close = float(row[1]), float(row[2])
+        if (not first <= day <= last or previous >= day
+                or not all(math.isfinite(p) and p > 0 for p in (opening, close))):
+            raise ValueError("腾讯不复权报价日期或价格无效")
+        previous = day
+        prices[day] = (opening, close)
+    return prices
 
 
 async def fund_bars(client: httpx.AsyncClient, api: FuyaoMarketData, symbol: str,

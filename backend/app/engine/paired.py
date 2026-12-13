@@ -69,7 +69,7 @@ def _runs(panel: Panel, first: str, dates: list[str], quotes: dict, missing: lis
 
 
 def build(raw: dict, plans: list[dict], plan: dict, bars: dict, observations: list[dict],
-          misses: dict[str, str], through: str) -> dict:
+          misses: dict[str, str], through: str, tencent_days: list[str] | None = None) -> dict:
     """All fields can be derived solely from the immutable decision and the dated source evidence."""
     targets = {p["session"]: p for p in plans}
     signal, first = plan["signal"], plan["first"]
@@ -79,6 +79,8 @@ def build(raw: dict, plans: list[dict], plan: dict, bars: dict, observations: li
     dates = [d for d in panel.days if signal <= d <= through]
     _check(dates and dates[0] == signal and dates[-1] == through and set(dates) == set(bars)
            and (len(dates) == 1 or dates[1] == first), "观察日期有缺口或交易日顺序有变")
+    if tencent_days is not None:
+        _check(tencent_days == sorted(set(tencent_days)) and set(tencent_days) <= set(dates), "收盘核对来源日期不符")
     last = None
     for d in dates:
         record = bars[d]
@@ -106,18 +108,21 @@ def build(raw: dict, plans: list[dict], plan: dict, bars: dict, observations: li
     runs = _runs(panel, first, dates, bars, sorted(rebalance - observed))
     return _seal({
         "plan": plan, "through": through, "data_hash": data_digest(raw["assets"], through),
+        **({"tencent_days": tencent_days} if tencent_days else {}),
         "bars": bars, "openings": observations, "misses": misses, "sessions": len(dates) - 1, "runs": runs,
     })
 
 
 def verify(raw: dict, plans: list[dict], state: dict) -> None:
-    reproduced = build(raw, plans, state["plan"], state["bars"], state["openings"], state["misses"], state["through"])
+    reproduced = build(raw, plans, state["plan"], state["bars"], state["openings"], state["misses"],
+                       state["through"], state.get("tencent_days"))
     _check(state == reproduced, "跨市场登记、价格、执行流水或净值无法复现")
 
 
 def preserve(old: dict, new: dict) -> None:
     _check(old["plan"] == new["plan"] and old["through"] <= new["through"]
            and all(new["bars"].get(d) == r for d, r in old["bars"].items())
+           and [d for d in new.get("tencent_days", []) if d <= old["through"]] == old.get("tencent_days", [])
            and new["openings"][:len(old["openings"])] == old["openings"]
            and all(new["misses"].get(d) == r for d, r in old["misses"].items()), "已有跨市场记录发生变动")
     for name, run in old["runs"].items():

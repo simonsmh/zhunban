@@ -11,7 +11,7 @@ import httpx
 from app.db.datasets import read_dataset, save_dataset
 from app.engine.rules import RuleSignal
 from app.services.adapters import DEFAULT_HEADERS
-from app.services.fund_data import closed_sessions, east_bars
+from app.services.fund_data import closed_sessions, east_bars, tencent_unadjusted
 from app.services.fuyao import FuyaoMarketData, SHANGHAI, _items, _number, _shanghai_datetime
 from app.services.research_data import UNIVERSE
 
@@ -78,12 +78,20 @@ async def comparison(client: httpx.AsyncClient, api: FuyaoMarketData, symbol: st
             values[day] = nav
     if not values:
         return None
-    bars = await east_bars(client, symbol, closed - timedelta(days=20), closed, adjusted=False)
-    for bar in reversed(bars):
-        if bar.day in values:
-            return {"day": bar.day, "close": bar.close, "nav": values[bar.day],
-                    "gap_pct": round((bar.close / values[bar.day] - 1) * 100, 4)}
-    return None
+    start = closed - timedelta(days=20)
+    bars = await east_bars(client, symbol, start, closed, adjusted=False)
+    prices = {r.day: r.close for r in bars}
+    source = "东方财富"
+    if not prices:
+        raw = await tencent_unadjusted(client, symbol, start, closed)
+        prices = {day: pair[1] for day, pair in raw.items()}
+        source = "腾讯"
+    matched = values.keys() & prices.keys()
+    if not matched:
+        return None
+    day = max(matched)
+    return {"day": day, "close": prices[day], "nav": values[day], "source": source,
+            "gap_pct": round((prices[day] / values[day] - 1) * 100, 4)}
 
 
 class Disclosures:
@@ -118,14 +126,15 @@ class Disclosures:
                         entry["checked"] = stamp
                     except (httpx.HTTPError, KeyError, TypeError, ValueError, AttributeError) as exc:
                         logger.info("ETF notices unavailable: %s %s", symbol, type(exc).__name__)
+                interval_nav = 180 if entry.get("nav_checked") == entry.get("nav_attempt") else 15
                 if (self._api.enabled and entry.get("basis", {}).get("day") != closed[-1].isoformat()
-                        and (entry.get("expected") != closed[-1].isoformat() or due(entry, "nav_attempt", 180))):
+                        and (entry.get("expected") != closed[-1].isoformat() or due(entry, "nav_attempt", interval_nav))):
                     entry.update(nav_attempt=stamp, expected=closed[-1].isoformat())
                     try:
                         result = await comparison(client, self._api, symbol, closed[-1])
                         if result and result["day"] >= entry.get("basis", {}).get("day", ""):
                             entry.update(basis=result, nav_checked=stamp)
-                    except (httpx.HTTPError, KeyError, TypeError, ValueError, AttributeError) as exc:
+                    except (httpx.HTTPError, KeyError, TypeError, ValueError, AttributeError, IndexError) as exc:
                         logger.info("ETF unit NAV unavailable: %s %s", symbol, type(exc).__name__)
             if self.data == next_data:
                 return False

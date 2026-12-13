@@ -112,6 +112,12 @@ SOCKET_PROTOCOL = "zhunban.v1"
 current_access: ContextVar[Access] = ContextVar("current_access", default=Access())
 
 
+def remember_browser(access: Access) -> None:
+    # A health check or an anonymous read of shared data must not start a day of background jobs.
+    if public_workspace() and access.grant:
+        _browsers[access.account] = access.grant
+
+
 def identify(conn: HTTPConnection, *, create: bool = False) -> Access:
     if public_workspace():
         key = conn.cookies.get(WORKSPACE) or getattr(conn.state, "workspace", "")
@@ -119,18 +125,26 @@ def identify(conn: HTTPConnection, *, create: bool = False) -> Access:
             if not create or conn.scope["type"] != "http":
                 return Access()
             key = conn.state.workspace = secrets.token_urlsafe(32)
-        grant = browser_grant(key)
-        _browsers[grant.account] = grant
-        return Access(grant)
+        elif create and conn.scope["type"] == "http" and conn.url.path in {"/api/session", "/api/session/home"}:
+            # Reissue the same key at startup to renew its lifetime and upgrade older HTTPS cookies.
+            conn.state.workspace = key
+        return Access(browser_grant(key))
     key = conn.cookies.get(COOKIE, "")
     return Access(_sessions[key], key) if key in _sessions else Access()
+
+
+def _secure_cookie(request: Request) -> bool:
+    # Vercel and the backend ingress may both terminate TLS. Forwarding hints can only add protection.
+    return (get_settings().environment == "production" or request.url.scheme == "https"
+            or "https" in {part.strip().lower() for part in request.headers.get("x-forwarded-proto", "").split(",")}
+            or any(request.headers.get(h, "").lower().startswith("https://") for h in ("referer", "origin")))
 
 
 def attach_workspace(request: Request, response: Response) -> None:
     key = getattr(request.state, "workspace", None)
     if key and response.status_code < 400:
         response.set_cookie(WORKSPACE, key, max_age=BROWSER_LIFETIME, httponly=True, samesite="strict",
-                            secure=request.url.scheme == "https" or get_settings().environment == "production")
+                            secure=_secure_cookie(request))
 
 
 def valid_origin(conn: HTTPConnection) -> bool:
@@ -205,6 +219,10 @@ async def authorize(conn: HTTPConnection):
     token = current_access.set(access)
     try:
         yield
+        if path in _ACCOUNT_CHANGES or path in {"/api/etf-watch", "/api/push/subscriptions"} or (
+            path in _SUBS and method != "GET"
+        ):
+            remember_browser(access)
         if method in {"POST", "PUT", "PATCH", "DELETE"} and path in _ACCOUNT_CHANGES:
             from app.services.ws_manager import ws_manager
 
@@ -252,7 +270,7 @@ async def login(body: Login, request: Request, response: Response) -> dict:
     key = secrets.token_urlsafe(32)
     _sessions[key] = grant
     response.set_cookie(COOKIE, key, max_age=LIFETIME, httponly=True, samesite="strict",
-                        secure=request.url.scheme == "https" or get_settings().environment == "production")
+                        secure=_secure_cookie(request))
     response.headers["Cache-Control"] = "private, no-store"
     return Access(grant, key).describe()
 

@@ -17,8 +17,10 @@ from sqlalchemy.exc import IntegrityError
 from app.access import Access, grants, public_workspace
 from app.config import get_settings
 from app.db.models import AlertHistory, PushSubscription, PushDelivery, NewsEvent, EtfWatch
+from app.db.scheduled import recipients
 from app.db.session import scoped_session
 from app.services import feed_health
+from app.services.etf_board import etf_board
 from app.services.news_service import watched_codes
 from app.engine.rules import RuleSignal
 from app.services.market_data import MARKET_TIMEZONE, poll_mode_for
@@ -99,9 +101,13 @@ class PushService:
         )
         expires = (event.published_at.replace(tzinfo=MARKET_TIMEZONE).astimezone(timezone.utc)
                    + timedelta(minutes=5)).replace(tzinfo=None)
-        for grant in grants():
+        strategy = "short" if event.priority == 1 else ""
+        if strategy:
+            audience = await recipients("stocks", etf_board.plan_day())
+        else:
+            audience = grants() if signal.important else await recipients("subscriptions")
+        for grant in audience:
             access = Access(grant)
-            strategy = "short" if event.priority == 1 else ""
             if not access.allows(strategy, "subscribe"):
                 continue
             if strategy:
@@ -116,7 +122,7 @@ class PushService:
                 or not time_for_fund(now, board["slot"])):
             return
         by_symbol = {r["thscode"]: r for r in board["items"]}
-        for grant in grants():
+        for grant in await recipients("funds"):
             access = Access(grant)
             if not access.allows("long", "subscribe"):
                 continue
@@ -142,7 +148,7 @@ class PushService:
     async def opt_in_updates(self, events: list[tuple[RuleSignal, datetime]], strategy: str) -> None:
         if not events:
             return
-        for grant in grants():
+        for grant in await recipients("subscriptions"):
             access = Access(grant)
             if not access.allows(strategy, "subscribe"):
                 continue

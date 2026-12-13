@@ -79,6 +79,9 @@ export default function PairedStudy({ report }: { report: Report }) {
       {lost.length > 0 && <p>缺少开盘证据的调仓日为 {lost.join("、")}，会改变跨市场的实际模拟仓位。</p>}
       <p>登记基准日 {plan.signal}，513500 不复权收盘价 {number(plan.close,3)} 元。盘中仅留存调仓日指定时段内同日有成交、
         不超过 120 秒且开盘价吻合的双源记录。收盘另核对日线。时差、场内溢价和汇率均影响表现。全程没有向券商发送订单。</p>
+      <p>513500 收盘核对采用同花顺与{state.tencent_days?.length === sessions + 1 ? "腾讯" : "东方财富"}的价格和成交额。
+        {!!state.tencent_days?.length && state.tencent_days.length !== sessions + 1 &&
+          "其中 " + state.tencent_days.length + " 日以腾讯替代东方财富，日期见导出记录。"}</p>
       <p>登记 SHA-256 <code>{plan.hash}</code>。原六模型目标 SHA-256 <code>{plan.target_hash}</code>。</p>
     </details>
   </section>;
