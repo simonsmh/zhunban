@@ -225,7 +225,7 @@ async def _restore() -> None:
         snap = MarketOverviewSnapshot(**prior)
         snap.risk = asdict(evaluate_snapshot_risk(rule_engine, snap, datetime.now(MARKET_TIMEZONE)))
         market_service.latest_snapshot = snap
-    await asyncio.gather(etf_board.restore(), disclosures.restore(), research.restore(), breadth.restore(),
+    await asyncio.gather(etf_board.restore(), disclosures.restore(), breadth.restore(),
                          overnight.restore(), feed_health.restore())
 
 
@@ -233,8 +233,12 @@ async def _restore() -> None:
 async def lifespan(_app: FastAPI):
     settings = get_settings()
     grants()
+    if settings.environment == "production" and "database_url" not in settings.model_fields_set:
+        logger.warning("DATABASE_URL not configured. Using local SQLite. A container replacement may lose data.")
     await init_db()
     await _restore()
+    # The full return audit is CPU-bound. Serve the restored market and news immediately.
+    restore_task = asyncio.create_task(research.restore(), name="restore-verified-research")
     if settings.redis_url:
         market_service.shared_chart_cache = SharedChartCache(settings.redis_url)
     # Worker tasks do all upstream IO, independent of the initial page and of each other.
@@ -268,6 +272,8 @@ async def lifespan(_app: FastAPI):
         yield
     finally:
         scheduler.shutdown(wait=False)
+        restore_task.cancel()
+        await asyncio.gather(restore_task, return_exceptions=True)
         await market_service.stop()
         if market_service.shared_chart_cache:
             await market_service.shared_chart_cache.close()

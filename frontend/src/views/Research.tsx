@@ -327,6 +327,13 @@ export default function ResearchPage() {
   const { data, error, refresh, busy } = useResource<Research>(researchURL, 600000);
   const report = data?.report;
   const available = Boolean(report);
+  // Repair a missed startup event without polling the full report once it is ready.
+  useEffect(() => {
+    if (available || data?.error) return;
+    const retry = () => { if (!document.hidden) void refresh(); };
+    const timer = window.setInterval(retry, 10000);
+    return () => window.clearInterval(timer);
+  }, [available, data?.error, refresh]);
   const root = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const page = root.current;

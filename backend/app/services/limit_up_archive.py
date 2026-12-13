@@ -10,7 +10,7 @@ from app.db.market_archive import (
     ArchivedPool, archived_minute_keys, archived_pools, save_archived_minutes, save_archived_pools,
 )
 from app.services.fuyao import SHANGHAI
-from app.services.limit_up_backtest import break_pool, closing_pool, is_limit_up_candidate
+from app.services.limit_up_backtest import break_pool, closing_pool, is_limit_up_candidate, repair_archived_caps
 from app.services.portfolio_backtest import fetch_backtest_quotes, recent_backtest_sessions
 
 
@@ -67,4 +67,6 @@ async def archive_recent_limit_ups(db: AsyncSession, now: datetime) -> int:
             saved += await save_archived_minutes(db, {
                 (day, code): tape for code, days in quotes.items() for day, tape in days.items() if day in needed[code]
             })
+        # Prioritize time-limited minute tapes before revisiting older valuation gaps.
+        await repair_archived_caps(db, client, pools)
         return saved

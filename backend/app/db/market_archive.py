@@ -4,16 +4,18 @@ import asyncio
 import json
 import zlib
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timezone
 from functools import lru_cache
 from typing import Any, Literal, cast
 
-from sqlalchemy import func, select, tuple_
+from sqlalchemy import func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import ArchivedLimitUpPool, ArchivedStockMinutes
+from app.db.datasets import _compress
+from app.db.models import ArchivedLimitUpPool, ArchivedStockMinutes, MarketDataset
+from app.db.session import AsyncSessionLocal
 from app.services.adapters import TencentMinuteSession, parse_tencent_minute_session
 
 
@@ -96,6 +98,29 @@ async def save_archived_pools(db: AsyncSession, pools: list[ArchivedPool]) -> No
         "next_trade_date": func.coalesce(ArchivedLimitUpPool.next_trade_date, stmt.excluded.next_trade_date),
     }))
     await db.commit()
+
+
+async def save_pool_caps(db: AsyncSession, original: ArchivedPool, rows: list[dict[str, Any]]) -> None:
+    """Compare against the exact stored snapshot, including imports with different JSON spacing."""
+    table = ArchivedLimitUpPool
+    match = (table.trade_date == original.trade_date, table.source == original.source)
+    snapshot = await db.scalar(select(table.rows_json).where(*match))
+    if snapshot is not None and json.loads(snapshot) == original.rows:
+        await db.execute(update(table).where(*match, table.rows_json == snapshot).values(
+            rows_json=json.dumps(rows, ensure_ascii=False, separators=(",", ":")),
+        ))
+    await db.commit()
+
+
+async def save_break_caps(key: str, original: dict, updated: dict) -> None:
+    # The archive job and a replay can spot the same gap. A stale response cannot
+    # overwrite a newer dataset or remove a cap filled by another worker.
+    async with AsyncSessionLocal.begin() as db:
+        payload = await db.scalar(select(MarketDataset.payload).where(MarketDataset.key == key))
+        if payload is not None and json.loads(zlib.decompress(payload)) == original:
+            await db.execute(update(MarketDataset).where(
+                MarketDataset.key == key, MarketDataset.payload == payload,
+            ).values(payload=_compress(updated), updated_at=datetime.now(timezone.utc).replace(tzinfo=None)))
 
 
 async def save_archived_minutes(db: AsyncSession, tapes: dict[MinuteKey, TencentMinuteSession]) -> int:

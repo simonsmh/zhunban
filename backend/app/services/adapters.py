@@ -740,10 +740,11 @@ async def fetch_market_breadth_xuangubao(client: httpx.AsyncClient) -> Optional[
 
 async def fetch_eastmoney_topic_pool(
     client: httpx.AsyncClient, endpoint: str, trade_date_str: str, page_size: int = 150, page: int = 0,
+    *, sort_by: str | None = None,
 ) -> Optional[dict[str, Any]]:
     """Fetch EastMoney push2ex pool (getTopicZTPool / getTopicZBPool / getTopicDTPool)."""
     url = f"https://push2ex.eastmoney.com/{endpoint}"
-    sort_by = "fund:asc" if endpoint == "getTopicDTPool" else "fbt:asc"
+    sort_by = sort_by or ("fund:asc" if endpoint == "getTopicDTPool" else "fbt:asc")
     params = {
         "ut": "7eea3edcaed734bea9cbfc24409ed989",
         "dpt": "wz.ztzt",
@@ -765,36 +766,55 @@ async def fetch_eastmoney_topic_pool(
         return None
 
 
-async def fetch_eastmoney_closing_limit_ups(client: httpx.AsyncClient, day: date, *, broken: bool = False) -> list[dict[str, Any]] | None:
+async def _dated_eastmoney_pool(
+    client: httpx.AsyncClient, endpoint: str, day: date, page_size: int,
+) -> list[dict[str, Any]] | None:
     day_str = day.strftime("%Y%m%d")
-    page_size = 500
-    rows: dict[str, dict[str, Any]] = {}
-    received = 0
+    rows: list[dict[str, Any]] = []
     total = None
     page = 0
     while True:
-        endpoint = "getTopicZBPool" if broken else "getTopicZTPool"
-        data = await fetch_eastmoney_topic_pool(client, endpoint, day_str, page_size, page)
+        # First-seal times tie. Ordering by the unique code also lets us reject repeated
+        # or overlapping pages, even when the raw row count matches the advertised total.
+        data = await fetch_eastmoney_topic_pool(client, endpoint, day_str, page_size, page, sort_by="c:asc")
         if data is None:
             return None
+        # qdate is the provider's latest session, including on historical queries.
+        for key in ("date", "trade_date"):
+            if key in data and str(data[key]) not in (day_str, day.isoformat()):
+                return None
         count, items = data.get("tc"), data.get("pool")
         if type(count) is not int or not 0 <= count <= 10000 or (total is not None and count != total):
             return None
         total = count
-        if not isinstance(items, list) or len(items) != min(page_size, total - received):
+        if not isinstance(items, list) or len(items) != min(page_size, total - len(rows)):
             return None
         for item in items:
             code = item.get("c") if isinstance(item, dict) else None
-            if not isinstance(code, str) or not code.isascii() or not code.isdigit() or len(code) != 6:
+            if (not isinstance(code, str) or not code.isascii() or not code.isdigit() or len(code) != 6
+                    or (rows and code <= rows[-1]["c"])):
                 return None
-            existing = rows.setdefault(code, item)
-            if any(existing.get(field) != item.get(field) for field in ("n", "p", "lbc", "ztp")):
-                # Conflicting entries for the same symbol cannot supply a backtest entry.
-                rows[code] = {**existing, "p": None, "lbc": None}
-        received += len(items)
-        if received == total:
-            return list(rows.values())
+            rows.append(item)
+        if len(rows) == total:
+            return rows
         page += 1
+
+
+async def fetch_eastmoney_closing_limit_ups(
+    client: httpx.AsyncClient, day: date, *, broken: bool = False,
+) -> list[dict[str, Any]] | None:
+    endpoint = "getTopicZBPool" if broken else "getTopicZTPool"
+    # Retry from page zero with different page sizes. Never mix inconsistent snapshots.
+    try:
+        async with asyncio.timeout(8):
+            for page_size in (100, 250, 500):
+                rows = await _dated_eastmoney_pool(client, endpoint, day, page_size)
+                if rows is not None:
+                    return rows
+    except TimeoutError:
+        pass
+    logger.info("No complete %s for %s", endpoint, day)
+    return None
 
 
 async def fetch_live_pools_bundle(client: httpx.AsyncClient) -> Optional[dict[str, Any]]:

@@ -227,13 +227,20 @@ class Research:
             await ws_manager.broadcast("research_changed", {"version": current["hash"] if current else "pending"})
 
     async def restore(self) -> None:
-        try:
-            data = await read_dataset(DATA_KEY)
-            if data:
+        # Serialise restoration with upstream refreshes. A slow startup must never
+        # publish an older report over a newer open observation or registration.
+        async with self._lock:
+            if self.report is not None:
+                return
+            try:
+                data = await read_dataset(DATA_KEY)
+                if not data:
+                    return
                 await self._publish(data, save=False)
-        except (ValueError, KeyError, TypeError) as exc:
-            self.error = "历史归档未通过校验，等待重新获取"
-            logger.warning("Invalid research archive: %s", type(exc).__name__)
+            except Exception as exc:
+                self.error = "历史归档暂未通过核验，等待重新获取"
+                logger.warning("Research restore failed: %s", type(exc).__name__)
+        await ws_manager.broadcast("research_changed", {"version": self.report["hash"] if self.report else "pending"})
 
     async def update(self, archive: dict) -> None:
         day = archive.get("board", {}).get("date")

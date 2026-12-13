@@ -33,12 +33,12 @@ class Settings(BaseSettings):
 
     app_name: str = "准板 · 长短期策略工作台"
     environment: str = "development"
-    database_url: str = "sqlite+aiosqlite:///./zhunban.db"
-    redis_url: str = ""
+    database_url: str = Field(default="sqlite+aiosqlite:///./zhunban.db", repr=False)
+    redis_url: str = Field(default="", repr=False)
 
     # Web Push (VAPID)
     vapid_public_key: str = ""
-    vapid_private_key: str = ""
+    vapid_private_key: str = Field(default="", repr=False)
     vapid_subject: str = "mailto:alerts@zhunban.local"
 
     # Only SHA-256 digests of high-entropy access tokens belong in this JSON.

@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, DecimalException
+from functools import lru_cache
 from typing import Any
+from unicodedata import normalize
 
 from cachetools import TTLCache
 import httpx
@@ -12,7 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.db.datasets import read_dataset, save_dataset
 from app.db.market_archive import (
-    MinuteKey, PoolSource, archived_minute_dates, archived_minutes, archived_pool_links, archived_pools,
+    ArchivedPool, MinuteKey, PoolSource, archived_minute_dates, archived_minutes, archived_pool_links, archived_pools,
+    save_break_caps, save_pool_caps,
 )
 from app.engine.calculator import calc_limit_up_price
 from app.engine.exit_backtest import (
@@ -28,7 +32,7 @@ from app.services.portfolio_backtest import BacktestMarketUnavailable, fetch_bac
 
 DEFAULT_ENTRY_SESSIONS = 4
 _fuyao = FuyaoMarketData()
-_closing_pools: TTLCache[date, list[dict[str, Any]]] = TTLCache(maxsize=10, ttl=300)
+_closing_pools: TTLCache[tuple[date, bool], list[dict[str, Any]] | None] = TTLCache(maxsize=64, ttl=300)
 _recent_tapes: TTLCache[tuple[date, str], dict[date, TencentMinuteSession]] = TTLCache(maxsize=512, ttl=300)
 
 
@@ -38,39 +42,119 @@ async def closing_pool(
     rows = await _fuyao.closing_limit_up_pool(client, day, now)
     if rows is not None:
         if include_market_cap and rows:
-            eastmoney = {row["c"]: row for row in await _eastmoney_pool(client, day) or []}
-            # Only use the same day's valuation with a matching unadjusted closing price.
-            rows = [
-                {**row, "tshare": other.get("tshare"), "ltsz": other.get("ltsz")}
-                if (other := eastmoney.get(row["c"])) and _buy_price(row, "fuyao") == _buy_price(other, "eastmoney")
-                else row
-                for row in rows
-            ]
+            rows = await _supplement_caps(client, day, "fuyao", rows)
         return "fuyao", rows
     rows = await _eastmoney_pool(client, day)
-    return ("eastmoney", rows) if rows is not None else None
+    return ("eastmoney", rows) if rows else None
 
 
-async def _eastmoney_pool(client: httpx.AsyncClient, day: date) -> list[dict[str, Any]] | None:
-    rows = _closing_pools.get(day)
-    if rows is None:
-        rows = await fetch_eastmoney_closing_limit_ups(client, day)
-        if rows is not None:
-            _closing_pools[day] = rows
-    return rows
+@lru_cache(maxsize=64)
+def _pool_lock(day: date, broken: bool) -> asyncio.Lock:
+    return asyncio.Lock()
 
 
-async def break_pool(client: httpx.AsyncClient, day: date, now: datetime) -> dict | None:
+async def _eastmoney_pool(
+    client: httpx.AsyncClient, day: date, *, broken: bool = False,
+) -> list[dict[str, Any]] | None:
+    key = (day, broken)
+    # Collapse simultaneous replays and cache failures briefly as well as successes.
+    async with _pool_lock(day, broken):
+        if key not in _closing_pools:
+            _closing_pools[key] = await fetch_eastmoney_closing_limit_ups(client, day, broken=broken)
+        return _closing_pools[key]
+
+
+def _cap(value: Any) -> Decimal | None:
+    try:
+        amount = Decimal(str(value))
+        return amount if amount.is_finite() and amount > 0 else None
+    except DecimalException:
+        return None
+
+
+def _needs_cap(row: dict[str, Any]) -> bool:
+    return _cap(row.get("tshare")) is None or (not row.get("broken") and _cap(row.get("ltsz")) is None)
+
+
+def _same_close(row: dict[str, Any], source: PoolSource, other: dict[str, Any]) -> bool:
+    # Some feeds use full-width A/B suffixes. A different name at the same price
+    # is not a safe match, nor are two missing prices.
+    price = _buy_price(row, source)
+    return (price is not None and price == _buy_price(other, "eastmoney")
+            and normalize("NFKC", str(row.get("n"))).strip() == normalize("NFKC", str(other.get("n"))).strip())
+
+
+async def _supplement_caps(
+    client: httpx.AsyncClient, day: date, source: PoolSource, rows: list[dict[str, Any]], *, broken: bool = False,
+) -> list[dict[str, Any]]:
+    """Keep the original pool and all its prices. Only fill missing dated valuation fields."""
+    alternate = await _eastmoney_pool(client, day, broken=broken)
+    if not alternate:
+        return rows
+    east = {row["c"]: row for row in alternate}
+    fields = ("tshare",) if broken else ("tshare", "ltsz")
+    updated = list(rows)
+    for index, row in enumerate(rows):
+        other = east.get(row["c"])
+        if not other or not _needs_cap(row) or not _same_close(row, source, other):
+            continue
+        if broken and row.get("ztp") is not None and row["ztp"] != other.get("ztp"):
+            continue
+        if any(_cap(row.get(k)) is not None and _cap(row[k]) != _cap(other.get(k)) for k in fields):
+            continue
+        additions = {k: other[k] for k in fields if _cap(row.get(k)) is None and _cap(other.get(k)) is not None}
+        if additions:
+            updated[index] = {**row, **additions}
+    return updated
+
+
+async def repair_archived_caps(
+    db: AsyncSession, client: httpx.AsyncClient, pools: dict[date, ArchivedPool],
+) -> None:
+    if not get_settings().enable_live_upstream:
+        return
+    # Bound cold fetches even on a long historical replay. No database transaction
+    # stays open while waiting for the provider.
+    pending = []
+    cold = 0
+    for day in sorted(pools, reverse=True):
+        pool = pools[day]
+        if not any(_needs_cap(row) for row in pool.rows):
+            continue
+        if (day, False) not in _closing_pools:
+            if cold >= 2:
+                continue
+            cold += 1
+        pending.append(pool)
+    results = await asyncio.gather(*(
+        _supplement_caps(client, pool.trade_date, pool.source, pool.rows) for pool in pending
+    ))
+    for pool, rows in zip(pending, results):
+        if rows != pool.rows:
+            await save_pool_caps(db, pool, rows)
+            pools[pool.trade_date] = replace(pool, rows=rows)
+
+
+async def break_pool(client: httpx.AsyncClient, day: date, now: datetime, *, repair_caps: bool = True) -> dict | None:
     """Collect securities that touched a limit but closed below it. Keep the raw close for tape checks."""
     key = f"limit.break.v1.{day}"
     stored = await read_dataset(key)
+    can_fetch = get_settings().enable_live_upstream and (
+        day < now.date() or (day == now.date() and now.time() >= time(15, 10))
+    )
     if stored and stored.get("date") == day.isoformat():
+        if repair_caps and can_fetch and any(_needs_cap(row) for row in stored["rows"]):
+            rows = await _supplement_caps(client, day, "fuyao", stored["rows"], broken=True)
+            if rows != stored["rows"]:
+                updated = {**stored, "rows": rows, "supplemented": not any(_needs_cap(r) for r in rows)}
+                await save_break_caps(key, stored, updated)
+                return updated
         return stored
-    if not get_settings().enable_live_upstream or day > now.date() or (day == now.date() and now.time() < time(15, 10)):
+    if not can_fetch:
         return None
     primary, alternate = await asyncio.gather(
         _fuyao._limit_pool(client, "break", day, now, for_archive=True),
-        fetch_eastmoney_closing_limit_ups(client, day, broken=True),
+        _eastmoney_pool(client, day, broken=True),
     )
     if primary is None and not alternate:
         # Empty historic Eastmoney pages may indicate an expired provider window.
@@ -83,18 +167,16 @@ async def break_pool(client: httpx.AsyncClient, day: date, now: datetime) -> dic
         base = quote or other
         if not base or not is_limit_up_candidate(code, base.get("n"), base):
             continue
-        primary_price = _buy_price(quote, "fuyao") if quote else None
-        closing = _buy_price(other, "eastmoney") if other else None
-        if primary_price and closing and primary_price != closing:
+        if quote and other and not _same_close(quote, "fuyao", other):
             return None
-        price = primary_price or closing
+        price = _buy_price(base, "fuyao" if quote else "eastmoney")
         if price is None:
             return None
         rows.append({"c": code, "n": base["n"], "close_price": str(price), "broken": True,
                      "ztp": other.get("ztp") if other else None,
                      "tshare": other.get("tshare") if other else None})
     result = {"date": day.isoformat(), "rows": rows, "source": "fuyao" if primary is not None else "eastmoney",
-              "supplemented": bool(alternate)}
+              "supplemented": bool(alternate) and not any(_needs_cap(r) for r in rows)}
     await save_dataset(key, result)
     return result
 
@@ -264,6 +346,10 @@ async def prepare_limit_up_backtest(
         previous = {following: prev for prev, following in next_sessions.items()}
         saved_pools = await archived_pools(db, previous.get(start, start), end)
         await db.rollback()
+        if include_market_cap:
+            requested = {d: saved_pools[d] for d in selected if d in saved_pools and d in available_entry_set}
+            await repair_archived_caps(db, client, requested)
+            saved_pools.update(requested)
         ready = [day for day in selected if day in available_entry_set and day not in saved_pools
                  and get_settings().enable_live_upstream]
         pools = await asyncio.gather(*(closing_pool(client, day, now, include_market_cap=include_market_cap) for day in ready))
@@ -292,7 +378,8 @@ async def prepare_limit_up_backtest(
                 ))
                 continue
             source, rows = pool
-            broken = await break_pool(client, day, now) if selection.include_broken else None
+            broken = (await break_pool(client, day, now, repair_caps=include_market_cap and day in live_available)
+                      if selection.include_broken else None)
             if selection.include_broken and broken is None:
                 coverage.entry_days.append(LimitUpDayCoverage(
                     buy_date=day, session_date=session, status="missing_break_pool",

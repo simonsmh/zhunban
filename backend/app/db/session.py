@@ -11,7 +11,7 @@ from app.config import get_settings
 from app.db.models import AccountRow, Base, MemberRow
 
 settings = get_settings()
-engine = create_async_engine(settings.async_database_url, echo=False, pool_pre_ping=True)
+engine = create_async_engine(settings.async_database_url, echo=False, pool_pre_ping=True, hide_parameters=True)
 
 
 class ScopedSession(Session):
