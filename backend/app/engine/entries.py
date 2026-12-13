@@ -10,7 +10,7 @@ from app.engine.annual import Panel, START, STRATEGIES, replay
 HORIZONS = (12, 24, 36)
 
 
-def entry_windows(panel: Panel) -> dict:
+def entry_windows(panel: Panel, completed: dict | None = None) -> dict:
     """Compare equal holding periods. Require a subsequent trading month to confirm each endpoint.
 
     A 12-month holding period is an interval of calendar months, not a fixed number of trading
@@ -19,7 +19,10 @@ def entry_windows(panel: Panel) -> dict:
     days = panel.days
     first = bisect_left(days, START)
     starts = [i for i in range(first, len(days)) if days[i - 1][:7] != days[i][:7]]
-    results = {str(h): [] for h in HORIZONS}
+    # A validated prefix may contain only completed windows. New sessions can only append
+    # rows to each horizon. A start skipped for a missing prior quote is identified again.
+    old = completed["windows"] if completed else {}
+    results = {str(h): list(old.get(str(h), ())) for h in HORIZONS}
     omitted = []
     for k, begin in enumerate(starts):
         stops = {h: starts[k + h] for h in HORIZONS if k + h < len(starts)}
@@ -27,6 +30,10 @@ def entry_windows(panel: Panel) -> dict:
             break
         if any(days[begin - 1] not in a["bars"] for a in panel.assets.values()):
             omitted.append(days[begin])
+            continue
+        stops = {h: end for h, end in stops.items()
+                 if not old.get(str(h)) or days[begin] > old[str(h)][-1]["start"]}
+        if not stops:
             continue
         # Stop the shared path after the last required month. Month-end sampling never reads
         # past the relevant session. Each rule still starts flat and pays its own entry costs.

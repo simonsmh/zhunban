@@ -74,13 +74,17 @@ def train(panel: Panel, year: int) -> tuple[Mix, dict]:
     return chosen, evidence
 
 
-def study(panel: Panel) -> dict | None:
+def study(panel: Panel, completed: list[dict] | None = None) -> dict | None:
     """Rolling calibration uses only the prior three complete years, never the year being evaluated."""
     last = int(panel.days[-1][:4])
     if last < FIRST_YEAR:
         return None
-    decisions, schedule = [], {}
-    for year in range(FIRST_YEAR, last + 1):
+    # Completed training years use only closes before 1 January. Rebuild the invested
+    # paths below in full to retain the cash balance and rounding at every transaction.
+    candidates = {mix.name: mix for mix in GRID}
+    decisions = list(completed or ())
+    schedule = {row["year"]: candidates[row["chosen"]] for row in decisions}
+    for year in range(FIRST_YEAR + len(decisions), last + 1):
         schedule[year], evidence = train(panel, year)
         decisions.append(evidence)
     periods = {}

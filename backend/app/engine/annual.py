@@ -278,17 +278,23 @@ def _frozen_comparison(dataset: dict) -> dict | None:
     return report
 
 
-def research_report(dataset: dict) -> dict:
+def research_report(dataset: dict, *, completed: dict | None = None) -> dict:
     from app.engine.allocation import study
     from app.engine.attribution import attribution
     from app.engine.entries import entry_windows
 
     panel = Panel(dataset)
     periods = {}
-    for period in PERIODS:
+    for period, (_, stop) in PERIODS.items():
+        if completed and stop and stop <= completed["as_of"] and period in completed.get("periods", {}):
+            periods[period] = completed["periods"][period]
+            continue
         runs = {key: replay(panel, key, period) for key in STRATEGIES}
+        momentum = {}
         for rule, run in runs.items():
             costly = replay(panel, rule, period, costs=Costs(5, 10))
+            if rule == "momentum":
+                momentum = {Costs(): run, Costs(5, 10): costly}
             run["stress_annual_pct"] = costly["annual_pct"]
             run["attribution"] = attribution(panel, run)
             # Overlapping one-year windows measured at month ends using the same funded portfolio.
@@ -311,7 +317,9 @@ def research_report(dataset: dict) -> dict:
             run["rolling_worst_pct"] = round(min(windows) * 100, 2) if windows else None
         stress = []
         for horizon, costs in [(63, Costs()), (126, Costs()), (189, Costs()), (126, Costs(5, 10))]:
-            result = replay(panel, "momentum", period, lookback=horizon, costs=costs)
+            result = momentum.get(costs) if horizon == 126 else None
+            if result is None:
+                result = replay(panel, "momentum", period, lookback=horizon, costs=costs)
             stress.append({"lookback": horizon, "cost_bp": costs.commission_bp + costs.slippage_bp,
                            "annual_pct": result["annual_pct"], "drawdown_pct": result["drawdown_pct"]})
         no_gold = replay(panel, "no_gold", period)
@@ -321,7 +329,8 @@ def research_report(dataset: dict) -> dict:
         "hash": dataset["hash"], "checked": dataset["checked"], "checked_open": dataset.get("checked_open", []),
         "as_of": dataset["end"],
         "fetched_at": dataset["fetched_at"], "capital": CAPITAL, "universe": UNIVERSE, "periods": periods,
-        "missing": panel.missing, "entries": entry_windows(panel), "allocation": study(panel),
+        "missing": panel.missing, "entries": entry_windows(panel, (completed or {}).get("entries")),
+        "allocation": study(panel, ((completed or {}).get("allocation") or {}).get("choices")),
         "diversification": _frozen_comparison(dataset),
         "actions": {k: EVENTS[k] for k in ("splits", "suspensions")},
         "dividend_count": sum(len(row["dividends"]) for row in panel.assets.values()),
