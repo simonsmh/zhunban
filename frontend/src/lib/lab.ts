@@ -8,7 +8,7 @@ export type Model = "off" | "ai" | "naive";
 export type Scenario = {
   mix: Mix; weights?: number[]; region?:Region; model: Model; start: string; end: string; capital: number; monthlyContribution: number;
   frequency: "monthly" | "quarterly"; funding: "open" | "prefunded";
-  commissionBp: number; slippageBp: number; minimum: number; budgetPct: number;
+  commissionBp: number; slippageBp: number; minimum: number; budgetPct: number; liquidityPct?: number;
 };
 export type Forecast = {
   date: string; signal: string; train_count: number; train_start: string | null; train_end: string | null;
@@ -31,7 +31,8 @@ type LongTerm = {
 export type LabData = {
   schema: string; through: string; origin: string; symbols: string[]; prices_hash: string; data_hash: string;
   pair_hash: string | null; closes: [string, number, number | null, number, number][];
-  entries: {index: number; open: number[]; amount: (number | null)[]; eligible: boolean[]}[];
+  turnover_hash?: string | null;
+  entries: {index: number; open: number[]; amount: (number | null)[]; prior_amount?: (number | null)[]; eligible: boolean[]}[];
   dividends: Record<string, [number,number,string][]>; split: string;
   risk: {models: Record<Preset, {records: Forecast[]}>; penalty:number; features:string[]; min_train: number; window: number; protocol: string};
   durability: {through: string; standard: LongTerm; stress: LongTerm};
@@ -62,6 +63,7 @@ export const symbols = ["510300.SH", "513500.SH", "518880.SH", "511010.SH"];
 export const funds = ["沪深300", "标普500", "黄金", "国债"];
 export const fundColors = ["#254fd2","#7960ba","#b8750e","#00867c","#b5c0d1"];
 export const weights = {base: [40,0,30,30], cross: [20,20,30,30]};
+export const liquidityLevels = [0, 0.1, 1, 5];
 const ids = [0,1,2,3];
 const calendarDays = (a: string, b: string) => (Date.parse(b) - Date.parse(a)) / 86400000;
 const assert = (ok: boolean) => { if (!ok) throw Error("未通过回测数据与账本核对"); };
@@ -109,6 +111,9 @@ export function validateLab(data: LabData) {
     assert(e.index === i && e.open.length === 4 && e.open.every(positive) &&
       e.eligible.length === 4 && e.eligible.every(v => typeof v === "boolean") &&
       e.amount.length === 4 && e.amount.every(v => v === null || positive(v)));
+    if (e.prior_amount !== undefined) {
+      assert(e.prior_amount.length === 4 && e.prior_amount.every(v=>v===null || positive(v)));
+    }
     for (const mix of [risk.models.base, risk.models.cross]) {
       const f = mix.records[m];
       assert(f.date === day && f.signal === prior && f.train_count <= risk.window);
@@ -129,6 +134,7 @@ export function validParams(p: Scenario, months: string[]) {
       p.model==="off" && !p.weights && p.frequency==="monthly")) &&
     (p.weights===undefined ? p.mix!=="custom" : validWeights(p.weights)) && ["off","ai","naive"].includes(p.model) &&
     ["prefunded","open"].includes(p.funding) && ["monthly","quarterly"].includes(p.frequency) &&
+    (p.liquidityPct===undefined || liquidityLevels.includes(p.liquidityPct)) &&
     months.includes(p.start) && months.includes(p.end) && p.start <= p.end &&
     Number.isInteger(p.capital) && range(p.capital,10000,1000000) &&
     Number.isInteger(p.monthlyContribution) && range(p.monthlyContribution,0,100000) && range(p.commissionBp,0,50) &&
@@ -139,8 +145,9 @@ export type Daily = [day:string, nav:number, cash:number, due:number, ...holding
 // Positions are followed by these independent cash-flow columns. Never infer assets from NAV × initial capital.
 export const FLOW = 8, INVESTED = 9, EQUITY = 10, PROFIT = 11;
 export type Trade = [string, string, number, number, number, number];
+type Limit = [symbol:string, unfilled:number, requested:number, cap:number, priorAmount:number|null, priorPrice:number];
 type Decision = {date:string; signal:string; estimate_pct:number|null; multiplier:number; targets:number[];
-  weights?:number[]; regional_pct?:[number,number]|null;
+  weights?:number[]; regional_pct?:[number,number]|null; limited?:Limit[];
   pre_cash:number; contribution:number; cash:number; spent:number; blocked:[string,number][]; shortfalls:[string,number][]};
 type Episode = {peak:string; end:string; recovered:boolean; depth_pct:number; days:number};
 // ACT/365. Contributions are all positive, so future value increases strictly with the rate.
@@ -239,6 +246,12 @@ function lots(x: number) {
   return 100*Math.floor(n+Number.EPSILON*Math.max(1,n)*8);
 }
 
+// Quantity is decided at yesterday's close. Today's turnover is only an audit field.
+export function capacity(amount:number|null,price:number,limitPct:number) {
+  if (amount===null) return 0;
+  return lots(amount*limitPct/100/price);
+}
+
 export function replayLab(data: LabData, p: Scenario, months: string[]) {
   assert(validParams(p,months));
   const k = months.indexOf(p.start), j = months.indexOf(p.end);
@@ -255,6 +268,7 @@ export function replayLab(data: LabData, p: Scenario, months: string[]) {
   let cash = p.capital, equity = cash, income = 0, commission = 0, slippage = 0, turnover = 0, receivable = 0;
   let floorTrades = 0, blocked = 0, shortfalls = 0, noBonds = 0, cashShare = 0, bondShare = 0;
   let stockShare=0;
+  let limitedBuys=0, limitedSells=0, missingPrior=0;
   let largest: number | null = null, when: string | null = null, fund: string | null = null;
   let aboveOne = 0, aboveFive = 0, unknown = 0, next = k;
   const daily: Daily[] = [[data.closes[start-1][0],1,cash,0,...positions,0,cash,equity,0]];
@@ -303,6 +317,7 @@ export function replayLab(data: LabData, p: Scenario, months: string[]) {
         const changes = targets.map((n,id) => n-positions[id]);
         const d: Decision = {date:day,signal:prior,estimate_pct:estimate,multiplier:scale,targets,pre_cash:before-contribution,contribution,
           cash:0,spent:0,blocked:[],shortfalls:[]};
+        if (p.liquidityPct) d.limited=[];
         if (region && p.region) {
           d.weights=targetWeights;
           d.regional_pct=pairRisk(region,p.region);
@@ -313,12 +328,25 @@ export function replayLab(data: LabData, p: Scenario, months: string[]) {
           let units = changes[id];
           if (units*side<=0) continue;
           if (!entry.eligible[id]) { blocked++; d.blocked.push([symbols[id],units]); continue; }
+          if (p.liquidityPct) {
+            const priorAmount=entry.prior_amount?.[id]??null;
+            const cap=capacity(priorAmount,prices[id],p.liquidityPct);
+            if (priorAmount===null) missingPrior++;
+            if (Math.abs(units)>cap) {
+              if (units>0) limitedBuys++;
+              else limitedSells++;
+              d.limited!.push([symbols[id],units-side*cap,units,cap,priorAmount,prices[id]]);
+              units=side*cap;
+              if (!units) continue;
+            }
+          }
           const opening = entry.open[id], fill = opening*(1+side*slip);
           if (units>0) {
+            const requested=units;
             const available = p.funding === "open" ? cash : before-d.spent;
             const budget = Math.max(0, Math.min(available-p.minimum, available/(1+rate)));
             units = Math.min(units,lots(budget/fill));
-            if (units<changes[id]) { d.shortfalls.push([symbols[id],changes[id]-units]); shortfalls++; }
+            if (units<requested) { d.shortfalls.push([symbols[id],requested-units]); shortfalls++; }
             if (!units) continue;
           }
           const gross = Math.abs(units)*fill, fee = Math.max(p.minimum,gross*rate);
@@ -369,6 +397,8 @@ export function replayLab(data: LabData, p: Scenario, months: string[]) {
   return {params:p,daily,trades,participation,decisions,drawdown,episodes,pnl,effects,stats:{
     ...stats,cash,receivable,positions:Object.fromEntries(ids.filter(i=>positions[i]).map(i=>[symbols[i],positions[i]])),
     ...(p.region?{stock_pct:stockShare*100/stats.sessions,cost:commission+slippage}:{}),
+    ...(p.liquidityPct?{liquidity_shortfalls:limitedBuys+limitedSells,limited_buys:limitedBuys,
+      limited_sells:limitedSells,missing_prior:missingPrior}:{}),
     trades:trades.length,decisions:decisions.length,commission,slippage,dividends:income,traded_amount:turnover,
     cash_pct:100*cashShare/stats.sessions,bond_pct:100*bondShare/stats.sessions,no_bonds:noBonds,
     blocked,cash_shortfalls:shortfalls,floor_trades:floorTrades,scaled_count:decisions.filter(d=>d.multiplier<1).length,

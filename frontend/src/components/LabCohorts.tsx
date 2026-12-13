@@ -18,15 +18,19 @@ function save(rows:Cohort[],{p,refPlan,duration}:Inputs) {
     p.region?["另一对照","扣费盈亏","资金加权年化%","时间加权年化%","最大回撤%","最高占成交额%","缺成交额笔数","相对两组同时达标"]:[];
   const table=csv([["持有月数","建仓日","期末日","互不重叠","本金","每月追加","每组累计投入","调仓","可用资金",
     p.region?"股票目标%":"波动目标%","佣金bp","滑点bp","最低佣金","方案","扣费盈亏","资金加权年化%","时间加权年化%","最大回撤%","最高占成交额%","缺成交额笔数",
-    "对照","扣费盈亏","资金加权年化%","时间加权年化%","最大回撤%","最高占成交额%","缺成交额笔数","资金加权年化差(百分点)",...columns],
+    "对照","扣费盈亏","资金加权年化%","时间加权年化%","最大回撤%","最高占成交额%","缺成交额笔数","资金加权年化差(百分点)",...columns,
+      ...(p.liquidityPct?["前日成交额上限%","方案限量笔数","对照限量笔数","方案缺前额笔数","对照缺前额笔数",
+        ...(p.region?["另一对照限量笔数","另一对照缺前额笔数"]:[])]:[])],
     ...rows.map(({current:v,reference:r,independent,diff,third:t},i)=>[duration,v.start,v.end,independent?"是":"否",p.capital,
       p.monthlyContribution,v.invested,freqLabels[p.frequency],costLabels[p.funding],p.region?40:p.budgetPct,p.commissionBp,
       p.slippageBp,p.minimum,planName(p),v.profit,v.xirr,v.twr,v.drawdown,v.participation,v.unknown,
       planName(refPlan),r.profit,r.xirr,r.twr,r.drawdown,r.participation,r.unknown,diff,
       ...(custom?[...mixWeights(p),...mixWeights(refPlan)]:t?
-        [regionLabels[t.region],t.profit,t.xirr,t.twr,t.drawdown,t.participation,t.unknown,beatsBoth(rows[i])?"是":"否"]:[])])]);
+        [regionLabels[t.region],t.profit,t.xirr,t.twr,t.drawdown,t.participation,t.unknown,beatsBoth(rows[i])?"是":"否"]:[]),
+      ...(p.liquidityPct?[p.liquidityPct,v.limited,r.limited,v.missingPrior,r.missingPrior,...(t?[t.limited,t.missingPrior]:[])]:[])])]);
   download("准板-逐月建仓-"+(p.region?planName(p)+"对"+planName(refPlan)+"-":"")+p.start+"至"+p.end+"-"+duration+"个月"+
-    (custom?"-"+mixWeights(p).join("-")+"对"+mixWeights(refPlan).join("-"):"")+".csv",table);
+    (custom?"-"+mixWeights(p).join("-")+"对"+mixWeights(refPlan).join("-"):"")+
+    (p.liquidityPct?"-前日"+p.liquidityPct+"%":"")+".csv",table);
 }
 
 function Chart({rows,index,pick,max}:{rows:Cohort[];index:number;pick:(i:number)=>void;max:number}) {
@@ -152,7 +156,7 @@ export default function Cohorts({data,months,p,other,review,initial}:{data:LabDa
         <Segments label="重新建仓持有期" value={String(duration)} items={[["36","持有三年"],["60","持有五年"]]}
           set={v=>pick(v==="36"?36:60)}/></div>
       <p className="muted">沿用上方参数，首笔 {number(p.capital,0)} 元，次月起每月追加 {number(p.monthlyContribution,0)} 元。
-        按各期入金日期和期末资产比较结果。所有计算只在本机进行。</p>
+        {p.liquidityPct?"各组单笔均按前日成交额的 "+p.liquidityPct+"% 限量。":""}按各期入金日期和期末资产比较结果。所有计算只在本机进行。</p>
       <Compute input={input} key={JSON.stringify([p,other.mix,other.model,other.region,other.weights,duration,data.through])}
         review={row=>review(row,duration)}/>
     </div>}

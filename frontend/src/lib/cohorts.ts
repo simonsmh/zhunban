@@ -6,6 +6,7 @@ function extract(s:LabRun["stats"]) {
   return {
     start:s.start, end:s.end, invested:s.invested, profit:s.profit, xirr:s.xirr_pct, twr:s.annual_pct,
     drawdown:s.drawdown_pct, participation:s.participation_pct, above_five:s.above_five, unknown:s.unknown,
+    limited:s.liquidity_shortfalls, missingPrior:s.missing_prior,
   };
 }
 export type Cohort = {

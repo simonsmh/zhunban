@@ -29,7 +29,7 @@ from app.services.research_data import DATA_FORMAT, WARMUP, data_digest
 SCHEMA = "zhunban.research.v2"
 LEGACY_RAW = "research.raw.v1"
 KEYS = (DATA_KEY, TRACK_KEY, LEGACY_RAW, LEGACY_TRACK_KEY, PLAN_KEY, opening_check.OPEN_KEY, paired.KEY,
-        lab.PRICE_KEY, ai_shadow.KEY)
+        lab.PRICE_KEY, ai_shadow.KEY, lab.TURNOVER_KEY)
 LIMIT = 32 * 1024 * 1024
 RAW_FIELDS = {"assets", "checked", "checked_open", "end", "fetched_at", "format", "hash"}
 TRACK_FIELDS = {"base_date", "base_hash", "data_hash", "definition", "not_before", "registered_at",
@@ -84,7 +84,8 @@ def verify(content: dict) -> dict:
     require(set(content) == {"schema", "datasets"} and content["schema"] == SCHEMA, "归档类型不匹配")
     records = content["datasets"]
     required = {DATA_KEY, TRACK_KEY}
-    require(set(records) - {PLAN_KEY, opening_check.OPEN_KEY, paired.KEY, lab.PRICE_KEY, ai_shadow.KEY} in (required, required | {LEGACY_RAW, LEGACY_TRACK_KEY}),
+    optional = {PLAN_KEY, opening_check.OPEN_KEY, paired.KEY, lab.PRICE_KEY, ai_shadow.KEY, lab.TURNOVER_KEY}
+    require(set(records) - optional in (required, required | {LEGACY_RAW, LEGACY_TRACK_KEY}),
             "缺少研究数据或包含非研究项目")
     raw, state = records[DATA_KEY], records[TRACK_KEY]
     _verify_raw(raw, DATA_FORMAT)
@@ -114,6 +115,9 @@ def verify(content: dict) -> dict:
         audit_paired(raw, records[PLAN_KEY]["items"], records[paired.KEY])
     if lab.PRICE_KEY in records:
         lab.validate_prices(records[lab.PRICE_KEY])
+    if lab.TURNOVER_KEY in records:
+        require(lab.PRICE_KEY in records and paired.KEY in records, "补充成交额缺少冻结量价或跨市场登记")
+        lab.verify_turnover(raw, records[paired.KEY], records[lab.TURNOVER_KEY])
     if ai_shadow.KEY in records:
         require(lab.PRICE_KEY in records and paired.KEY in records, "AI 对照缺少量价或跨市场登记")
         source = {"plans": records[PLAN_KEY]["items"], "forward": state, "paired": records[paired.KEY],

@@ -176,25 +176,25 @@ export function Costs({run}:{run:LabRun}) {
           <Stat label="平均现金占比">{fmt(s.cash_pct)}</Stat>}
         <Stat label={s.contributions?"买款超过前收现金及追加":"买款超过前收现金"}>{s.used_same_day_cash} / {s.decisions} 次调仓</Stat>
         <Stat label="现金不足缩量或跳过 / 开盘受限">{s.cash_shortfalls} / {s.blocked} 笔</Stat>
+        {p.liquidityPct?<Stat label={"前日限额 "+p.liquidityPct+"% · 买入 / 卖出受限"}>{s.limited_buys} / {s.limited_sells} 笔</Stat>:null}
         <Stat label="单笔占全天成交额最高">{fmt(s.participation_pct)}</Stat>
       </dl>
       <p className={s.above_five?"warning":"footnote"}>
         {s.fund&&<>{s.day} 的 {s.fund} 占比最高。共 {s.above_five} 笔超过全天成交额的 5%。</>}
-        {s.unknown>0&&s.unknown+" 笔无全天成交额，未参与统计。"}成交额仅作事后核对，开盘无法保证足量成交。</p>
+        {s.unknown>0&&s.unknown+" 笔无全天成交额，未参与统计。"}当日成交额仅作事后核对，开盘无法保证足量成交。</p>
     </section>
   </div>;
 }
 
-export function Ledger({run}:{run:LabRun}) {
-  const [date,setDate]=useState("");
+export function Ledger({run,date,setDate}:{run:LabRun;date:string;setDate:(date:string)=>void}) {
   const {stats:s,params:p}=run;
   const d=run.decisions.find(t=>t.date===date)??run.decisions.at(-1)!;
   const day=run.daily.find(r=>r[0]===d.date)!;
-  return <section className="panel list-panel">
+  return <section className="panel list-panel" id="lab-orders">
     <div className="row-between wrap"><h2>调仓明细</h2>
       <select aria-label="调仓日期" value={d.date} onChange={e=>setDate(e.target.value)}>
         {run.decisions.slice().reverse().map(t=><option key={t.date} value={t.date}>
-          {t.date}{t.blocked.length?" · 开盘受限":t.shortfalls.length?" · 现金不足":""}
+          {t.date}{t.blocked.length?" · 开盘受限":""}{t.limited?.length?" · 限量":""}{t.shortfalls.length?" · 现金不足":""}
         </option>)}</select>
     </div>
     <p className="muted">{freqLabels[p.frequency]}调仓 · {d.signal} 收盘信号 · 目标投入 {fmt(d.multiplier*100)} · 前收现金 ¥{number(d.pre_cash)}{d.contribution>0&&" · 当日追加 ¥"+number(d.contribution)}</p>
@@ -205,12 +205,26 @@ export function Ledger({run}:{run:LabRun}) {
         if (!mixWeights(p)[i]) return null;
         const t=run.trades.find(item=>item[0]===d.date&&item[1]===symbol);
         const short=d.shortfalls.find(v=>v[0]===symbol),blocked=d.blocked.some(v=>v[0]===symbol);
+        const limit=d.limited?.find(v=>v[0]===symbol);
+        const result=blocked?"开盘受限":[
+          limit&&(limit[4]===null?"缺前日成交额":(limit[1]>0?"限量少买 ":"限量少卖 ")+number(Math.abs(limit[1]),0)+" 份"),
+          short&&"资金少买 "+number(short[1],0)+" 份",
+        ].filter(Boolean).join(" · ");
         return <tr key={symbol}><td>{funds[i]}<small>{symbol}</small></td>{d.weights&&<td>{d.weights[i]}%</td>}<td>{number(d.targets[i],0)}</td>
           <td>{t?(t[2]>0?"+":"")+number(t[2],0):"—"}</td><td>{number(t?.[3],3)}</td>
           <td>{number(t?.[4],6)}</td><td>{number(t?.[5])}</td><td>{number(day[4+i] as number,0)}</td>
-          <td>{blocked?"开盘受限":short?"资金少买 "+number(short[1],0)+" 份":t?"已模拟成交":"无需调仓"}</td></tr>;
+          <td>{result||(t?"已模拟成交":"无需调仓")}</td></tr>;
       })}</tbody>
     </table></div>
+    {d.limited?.map(([symbol,remaining,request,cap,before,price])=>{
+      const missing=d.shortfalls.find(row=>row[0]===symbol)?.[1]??0;
+      return <p key={symbol} className="footnote">
+      {symbol} 计划{request>0?"买入":"卖出"} {number(Math.abs(request),0)} 份。
+      {before===null?"前日成交额缺失，未成交。":"前日成交额 "+number(before)+" 元 × "+p.liquidityPct+"% ÷ 前收 "+number(price,3)+
+        " 元，按整手最多 "+number(cap,0)+" 份，限量减少 "+number(Math.abs(remaining),0)+" 份。"}
+      {missing?"现金不足再减少 "+number(missing,0)+" 份。":""}
+      模拟成交 {number(Math.abs(request-remaining)-missing,0)} 份。
+    </p>;})}
     <p className="footnote">本次买入用款 ¥{number(d.spent)}，调仓后现金 ¥{number(d.cash)}。
       全区间 {s.decisions} 次调仓检查，模拟成交 {s.trades} 笔。期末可用现金 ¥{number(s.cash)}，应收分红 ¥{number(s.receivable)}。</p>
   </section>;

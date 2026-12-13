@@ -15,6 +15,7 @@ from app.engine.risk_model import CUT, PRIOR
 from app.services.transport import provider_tls
 from app.services.ai_shadow import Paper
 from app.services.fund_data import east_bars
+from app.services.lab_turnover import Turnover
 from app.services.ws_manager import ws_manager
 from app.services.research import DATA_KEY, encode, research
 
@@ -42,6 +43,7 @@ async def restore_prices() -> dict | None:
 class Lab:
     def __init__(self):
         self.paper = Paper()
+        self.turnover = Turnover()
         self._version = None
         self._published = None
         self._study = b"null"
@@ -64,9 +66,9 @@ class Lab:
         pair = report.get("paired")
         through = (pair or {}).get("through", CUT)
         latest = report.get("as_of", CUT)
-        version = through, latest, report.get("hash")
+        version = through, latest, report.get("hash"), self.turnover.revision
         # A first publication can precede the annual report. Its stored hash
-        # comes from raw, so (CUT, CUT, None) cannot match until research is ready.
+        # comes from raw, so the missing report hash cannot match until research is ready.
         if version == self._version or not report and self._version is not None:
             return
         raw = await read_dataset(DATA_KEY)
@@ -77,16 +79,29 @@ class Lab:
             self._publish("四只 ETF 的历史归档暂不可用，稍后自动重试")
             return
         data = await asyncio.to_thread(project, raw, prices, pair, report.get("openings", []))
+        if data["through"] > CUT and report is research.report:
+            try:
+                await self.turnover.enrich(data, raw, pair)
+            except Exception as exc:
+                logger.warning("Optional lab turnover held: %s", type(exc).__name__)
         if report and report is not research.report:
             return
         if not report:
             latest = raw["end"]
-            version = through, latest, raw["hash"]
+            version = through, latest, raw["hash"], self.turnover.revision
         self._study = await asyncio.to_thread(encode, data)
         self._version = version
         self._publish("新收盘尚未完成跨市场核验，暂用上次结果" if latest > data["through"] else None)
 
     async def run(self) -> None:
+        try:
+            await self._run()
+        finally:
+            if task := self.turnover.task:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    async def _run(self) -> None:
         while True:
             research.changed.clear()
             etag = self.etag

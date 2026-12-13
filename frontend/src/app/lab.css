@@ -346,3 +346,22 @@ body:has(.lab-sheet[open]) { overflow:hidden; }
 
 .region-outcome { padding:11px 14px; color:#35476a; background:#f2f6fd; font-size:14px; line-height:1.75; border-radius:9px; }
 .region-outcome b { color:#1e3984; white-space:nowrap; }
+
+.lab-liquidity { display:grid; gap:14px; }
+.lab-liquidity-note { display:grid; gap:4px; padding:13px 16px; background:#f4f7fd; border-radius:10px; line-height:1.7; }
+.lab .lab-liquidity-note button.text-btn, .lab .warning .text-btn, .lab .lab-assumptions .text-btn {
+  display:inline-flex; width:auto; min-width:0; vertical-align:baseline; margin:0 4px; font-size:inherit; color:#244dbd;
+}
+.lab-liquidity-note p, .lab-liquidity .muted { font-size:14px; color:#465571; line-height:1.7; }
+.lab .lab-liquidity td button { min-width:64px; }
+#lab-liquidity, #lab-orders { scroll-margin-top:90px; }
+.lab .lab-cap-select { grid-template-columns:minmax(0,1fr); }
+.lab .lab-alert { flex-wrap:wrap; justify-content:space-between; gap:6px 12px; }
+.lab-alert > div { flex:1 1 440px; min-width:0; display:grid; gap:4px; line-height:1.65; }
+.lab .lab-alert .text-btn { margin:0; padding:3px 0; }
+.lab-cap-mobile { display:none; }
+@media (max-width:900px) {
+  .lab-cap-mobile { display:block; }
+  .lab-liquidity-note { padding:12px; }
+  .lab-liquidity-note strong { font-size:15px; }
+}

@@ -9,6 +9,7 @@ import { RegionalComparison, RegionalEvidence, RegionLink, regionOptions, useReg
 import type { Region } from "@/lib/regions";
 import WeightEditor from "@/components/LabWeights";
 import Cohorts from "@/components/LabCohorts";
+import Liquidity, { showLiquidity } from "@/components/LabLiquidity";
 import Paper, { PaperLink } from "@/components/LabPaper";
 import { useResource, useView } from "@/lib/resource";
 import { number, percent, type Point } from "@/lib/investing";
@@ -54,16 +55,25 @@ function KPIs({run,other}:{run:LabRun;other:LabRun}) {
   </section>;
 }
 
-function ExecutionNote({run,other}:{run:LabRun;other:LabRun}) {
+function ExecutionNote({run,other,canLimit}:{run:LabRun;other:LabRun;canLimit:boolean}) {
   const notes=[run,other].map(({stats:s},i)=>{
     const label=i?"对照方案":"当前方案";
-    if (!s.trades) return label+"未成交，全程持有现金。"+(s.blocked?
-      "有 "+s.blocked+" 笔受开盘限制。":"目标或可用资金不足以买入一手。");
-    if (s.above_five) return label+"有 "+s.above_five+" 笔超过全天成交额的 5%，最高为 "+
+    const missing=s.missing_prior?label+"有 "+s.missing_prior+" 笔缺少前日成交额，已跳过。":"";
+    if (!s.trades) {
+      const why=(s.blocked?"有 "+s.blocked+" 笔受开盘限制。":"")+
+        (s.liquidity_shortfalls?s.liquidity_shortfalls+" 笔因成交额限制跳过。":"");
+      return label+"未成交，全程持有现金。"+(why||"目标或可用资金不足以买入一手。")+missing;
+    }
+    if (s.participation_pct!==null && s.participation_pct>100) return missing+label+"在 "+s.day+" 的 "+s.fund+
+      " 模拟成交额达全天的 "+number(s.participation_pct)+"%。按当日行情，足额成交假设无法成立。";
+    if (s.above_five) return missing+label+"有 "+s.above_five+" 笔超过全天成交额的 5%，最高为 "+
       s.day+" 的 "+s.fund+"（"+number(s.participation_pct)+"%）。开盘未必能足额成交。";
-    return "";
+    return missing;
   }).filter(Boolean);
-  return notes.length?<div className="warning" role="status">{notes.join(" ")}</div>:null;
+  return notes.length?<div className="warning lab-alert" role="status">
+    <div>{notes.map(note=><p key={note}>{note}</p>)}</div>
+    {canLimit&&[run,other].some(({stats:s})=>s.above_five||s.liquidity_shortfalls)&&<button type="button" className="text-btn" onClick={showLiquidity}>查看成交额压力测试</button>}
+  </div>:null;
 }
 
 function CashFlows({run}:{run:LabRun}) {
@@ -157,9 +167,12 @@ function Workspace({data,months,notice,response,regional}:{data:LabData;months:s
   function moveTo(id:string) {
     requestAnimationFrame(()=>document.getElementById(id)?.scrollIntoView({block:"start"}));
   }
-  const {mix,model,start,end,capital,monthlyContribution,frequency,funding,commissionBp,slippageBp,minimum,budgetPct,weights}=p;
-  const settings=useMemo(()=>({start,end,capital,monthlyContribution,frequency,funding,commissionBp,slippageBp,minimum,budgetPct}),
-    [start,end,capital,monthlyContribution,frequency,funding,commissionBp,slippageBp,minimum,budgetPct]);
+  const [ledgerDate,inspect]=useState("");
+  const canLimit=data.entries.every(e=>e.prior_amount);
+  const {mix,model,start,end,capital,monthlyContribution,frequency,funding,commissionBp,slippageBp,minimum,budgetPct,weights,liquidityPct}=p;
+  const settings=useMemo(()=>({start,end,capital,monthlyContribution,frequency,funding,commissionBp,slippageBp,minimum,budgetPct,
+    ...(liquidityPct?{liquidityPct}:{})}),
+    [start,end,capital,monthlyContribution,frequency,funding,commissionBp,slippageBp,minimum,budgetPct,liquidityPct]);
   const standard=useMemo(()=>regional?
     regionOptions.map(([region])=>replayLab(data,{...settings,mix:"cross",model:"off",region},months)):
     mixOptions.flatMap(([m])=>modelOptions.map(([method])=>replayLab(data,{...settings,mix:m,model:method},months))),
@@ -218,6 +231,9 @@ function Workspace({data,months,notice,response,regional}:{data:LabData;months:s
     <div className="lab-assumptions">
       <span>{number(capital/10000,Number.isInteger(capital/10000)?0:4)} 万元{monthlyContribution>0?" · 月投 "+number(monthlyContribution,0)+" 元":""} · {freqLabels[frequency]}调仓 · {costLabels[funding]}</span>
       <span>佣金 {commissionBp} bp · 滑点 {slippageBp} bp · 最低 ¥{minimum}</span>
+      {liquidityPct?<button type="button" className="text-btn" onClick={showLiquidity}>
+        前日限额 {liquidityPct}% · 限量 {run.stats.liquidity_shortfalls} 笔
+      </button>:null}
       {!weights&&comparison}
     </div>
     {weights&&<div className="lab-custom row-between wrap">
@@ -228,12 +244,15 @@ function Workspace({data,months,notice,response,regional}:{data:LabData;months:s
     {regional&&<div className="region-rule">
       <strong>股票合计 40%</strong> · 沪深300 与标普500 各占 10% 至 30%，黄金与国债各占 30%。仅调整两地比例，未叠加总仓位控制。
     </div>}
-    <ExecutionNote run={run} other={other}/>
+    <ExecutionNote run={run} other={other} canLimit={canLimit}/>
     <KPIs run={run} other={other}/>
     <div className="overview-grid research-grid lab-main"><History run={run} other={other}/><Allocation data={data} run={run}/></div>
     <CashFlows run={run}/>
     {regional?<RegionalComparison books={books} run={run} choose={allocate}/>:<Comparisons books={books} run={run} choose={choose}/>}
     {regional&&<RegionalEvidence data={data} run={run}/>}
+    {canLimit&&<Liquidity data={data} months={months} run={run}
+      select={limit=>apply({...p,liquidityPct:limit||undefined})}
+      inspect={date=>{inspect(date);moveTo("lab-orders");}}/>}
     <Cohorts key={start+end+(prior?"inspect":"main")} data={data} months={months} p={run.params} other={other.params}
       initial={prior?undefined:restore??undefined} review={(row,duration)=>{
         remember({params:p,compare,duration,selected:row.start});apply({...p,start:row.start,end:row.end});moveTo("lab-start");
@@ -243,7 +262,7 @@ function Workspace({data,months,notice,response,regional}:{data:LabData;months:s
     {!regional&&<RiskEvidence data={data} run={run}/>}
     <Paper response={response}/>
     <Costs run={run}/>
-    <Ledger run={run}/>
+    <Ledger run={run} date={ledgerDate} setDate={inspect}/>
     {!regional&&<Reference data={data}/>}
     <Method data={data} p={p}/>
   </div>;
