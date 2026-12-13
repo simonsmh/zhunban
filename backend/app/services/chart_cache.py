@@ -26,7 +26,7 @@ def open_client(url: str) -> Redis:
     if (address.hostname or "").lower().endswith(".upstash.io") and not tls:
         raise ValueError("Upstash requires rediss://")
     return Redis.from_url(
-        url, socket_connect_timeout=3 if tls else 0.3, socket_timeout=1 if tls else 0.2,
+        url, socket_connect_timeout=3 if tls else 0.3, socket_timeout=3 if tls else 0.2,
         retry=Retry(NoBackoff(), 0), max_connections=MAX_READS + 2,
     )
 
@@ -98,11 +98,21 @@ class SharedChartCache:
         """
         if not keys or len(keys) > MAX_READS:
             return {}
+        # During a rolling deploy the Redis TLS handshake can finish after the server
+        # starts accepting requests. Retry a transport failure once in the startup
+        # task, respecting the normal connection cooldown. Empty keys are final.
+        values = await self._read_startup(keys)
+        if values is None and self.status == "fallback":
+            await asyncio.sleep(max(0.0, self._retry_after - monotonic()))
+            values = await self._read_startup(keys)
+        return values or {}
+
+    async def _read_startup(self, keys: list[str]) -> dict[str, dict[str, Any]] | None:
         self.start()
         if self._warmup:
             await asyncio.shield(self._warmup)
         if self.status != "ready":
-            return {}
+            return None
         try:
             async with self._client.pipeline(transaction=False) as pipe:
                 for key in keys:
@@ -110,7 +120,7 @@ class SharedChartCache:
                 values = await pipe.execute(raise_on_error=False)
         except NETWORK_ERRORS as error:
             self._defer_retry(error)
-            return {}
+            return None
         return {key: value for key, raw in zip(keys, values) if (value := self._decode(raw)) is not None}
 
     async def get_json(self, key: str) -> dict[str, Any] | None:

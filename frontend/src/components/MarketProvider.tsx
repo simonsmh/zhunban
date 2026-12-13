@@ -6,7 +6,7 @@ import { usePathname } from "next/navigation";
 import { api, API_BASE, getWsUrl, request } from "@/lib/api";
 import { researchURL } from "@/lib/research";
 import { registerServiceWorker } from "@/lib/push";
-import { applyNews, invalidate, invalidateInbox, invalidateNews, sessionEntry, updateSources, useResource } from "@/lib/resource";
+import { applyNews, invalidate, invalidateInbox, invalidateNews, markResourcesOffline, resumeResources, sessionEntry, updateSources, useResource } from "@/lib/resource";
 import type { MarketOverview } from "@/lib/types";
 import type { Session } from "@/lib/investing";
 
@@ -85,6 +85,16 @@ export function MarketProvider({ children }: { children: React.ReactNode }) {
   }, [apply]);
 
   useEffect(() => {
+    // The live channel can connect while the first HTTP overview still hits a
+    // restarting worker. Reconcile the account fields without waiting a minute.
+    if (!apiError || !canView || !wsConnected) return;
+    const timer = window.setTimeout(() => {
+      if (!document.hidden && navigator.onLine) void refreshOverview();
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [apiError, canView, wsConnected, refreshOverview]);
+
+  useEffect(() => {
     if (!session) return;
     const id = [session.user, session.account, session.actions, session.strategies, session.public_market].join("/");
     if (initialIdentity.current !== null && initialIdentity.current !== id) location.reload();
@@ -97,9 +107,13 @@ export function MarketProvider({ children }: { children: React.ReactNode }) {
     const resume = (e: PageTransitionEvent) => { if (e.persisted) location.reload(); };
     window.addEventListener("storage", reload);
     window.addEventListener("pageshow", resume);
+    window.addEventListener("online", resumeResources);
+    window.addEventListener("offline", markResourcesOffline);
     return () => {
       window.removeEventListener("storage", reload);
       window.removeEventListener("pageshow", resume);
+      window.removeEventListener("online", resumeResources);
+      window.removeEventListener("offline", markResourcesOffline);
     };
   }, []);
 
@@ -116,10 +130,7 @@ export function MarketProvider({ children }: { children: React.ReactNode }) {
     const disconnected = () => setApiError("网络已断开，快照可能已过期");
     const onReconnect = () => {
       refresh();
-      invalidateNews();
-      invalidateInbox();
-      for (const key of ["/api/session", "/api/etfs", researchURL, "/api/research/lab", "/api/etf-watch",
-        "/api/push/subscriptions", "/api/positions", "/api/watchlist", "/api/trades", "/api/trades/analytics", "/api/backtests/overnight"]) invalidate(key);
+      resumeResources();
     };
     const retry = () => {
       if (disposed) return;
@@ -145,7 +156,9 @@ export function MarketProvider({ children }: { children: React.ReactNode }) {
       ws.onopen = () => {
         if (disposed) return;
         setWsConnected(true);
-        if (connectedBefore) onReconnect();
+        // The first ticket request can fail during deployment, along with the
+        // initial inbox and chart reads. This is also a recovery in that case.
+        if (connectedBefore || delay > 1000) onReconnect();
         connectedBefore = true;
         delay = 1000;
       };
@@ -219,7 +232,7 @@ export function MarketProvider({ children }: { children: React.ReactNode }) {
     }, 15000);
     document.addEventListener("visibilitychange", refresh);
     window.addEventListener("offline", disconnected);
-    window.addEventListener("online", onReconnect);
+    window.addEventListener("online", refresh);
     return () => {
       disposed = true;
       window.clearTimeout(reconnect);
@@ -227,7 +240,7 @@ export function MarketProvider({ children }: { children: React.ReactNode }) {
       timers.forEach(id => clearTimeout(id));
       document.removeEventListener("visibilitychange", refresh);
       window.removeEventListener("offline", disconnected);
-      window.removeEventListener("online", onReconnect);
+      window.removeEventListener("online", refresh);
       ws?.close();
     };
   }, [refreshOverview, canView, dismissToast, apply]);

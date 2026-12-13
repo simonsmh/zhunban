@@ -12,6 +12,8 @@ type Resource = {
   current: Snapshot;
   pending?: Promise<void>;
   again?: boolean;
+  retry?: number;
+  failures?: number;
   listeners: Set<() => void>;
 };
 
@@ -31,6 +33,18 @@ function publish(r: Resource, patch: Partial<Snapshot>) {
   r.listeners.forEach((notify) => notify());
 }
 
+// Retry only transient reads with visible subscribers. Mutations are never
+// replayed. The in-flight entry is shared between all components on the page.
+function recover(key: string, r: Resource) {
+  const delay = [1500, 4500][r.failures ?? 0];
+  if (!delay || document.hidden || !navigator.onLine) return;
+  r.failures = (r.failures ?? 0) + 1;
+  r.retry = window.setTimeout(() => {
+    r.retry = undefined;
+    if (!document.hidden && navigator.onLine && r.listeners.size && r.current.error) void refresh(key);
+  }, delay);
+}
+
 export function sessionEntry(path: string) {
   return path === "/" ? "/api/session/home" : "/api/session";
 }
@@ -42,6 +56,13 @@ export function refresh(key: string, changed = false): Promise<void> {
   if (r.pending) {
     if (changed) r.again = true;
     return r.pending;
+  }
+  if (r.retry !== undefined) {
+    // Hydration may attach several consumers just after a failed preload. Only
+    // an explicit refresh or new server event should bypass its backoff.
+    if (!changed) return Promise.resolve();
+    window.clearTimeout(r.retry);
+    r.retry = undefined;
   }
   publish(r, { busy: true });
   r.pending = (async () => {
@@ -57,6 +78,7 @@ export function refresh(key: string, changed = false): Promise<void> {
           ? await request(url).catch(() => request(key))
           : await request(key, batch || ((key === researchURL || key === "/api/research/lab") && !r.listeners.size) ? { priority: "low" } : undefined, prior);
         const data = key === researchURL && response !== prior?.value ? readResearch(response as IncomingResearch) : response;
+        r.failures = 0;
         // A write or newer version arrived during the read. Skip rendering the old response.
         if (!r.again) publish(r, { data, tag: prior?.tag, stamp: Date.now(), error: undefined });
       } catch (err) {
@@ -64,7 +86,12 @@ export function refresh(key: string, changed = false): Promise<void> {
         if (status === 401 || status === 403) {
           publish(r, { data: undefined, tag: undefined, stamp: 0, error: "权限已变化，请重新核对账户" });
           if (key !== "/api/session") void refresh("/api/session");
-        } else if (!r.again) publish(r, { error: "连接中断，当前内容可能已过期" });
+        } else if (!r.again) {
+          publish(r, { error: "连接中断，当前内容可能已过期" });
+          if (status === 502 || status === 503 || status === 504 || (status === undefined && err instanceof TypeError)) {
+            recover(key, r);
+          }
+        }
       }
     } while (r.again);
     r.pending = undefined;
@@ -102,6 +129,19 @@ export function invalidate(key: string) {
   if (r.listeners.size || r.pending) void refresh(key, true);
   else r.current = { ...r.current, stamp: 0 };
 }
+
+// A single network transition can affect several consumers of one URL. Handle
+// it once for the workspace, including the session before any view is mounted.
+export function resumeResources() {
+  for (const key of resources.keys()) if (key) invalidate(key);
+}
+
+export function markResourcesOffline() {
+  for (const [key, r] of resources) {
+    if (key && r.listeners.size) publish(r, { error: "网络已断开，当前内容可能已过期" });
+  }
+}
+
 // New public headlines arrive after commit. Keep account-specific announcements and the same
 // ordering/250-row budget as the endpoint. The normal refresh clock still repairs missed frames.
 export function applyNews(update?: Partial<News>) {
@@ -180,15 +220,9 @@ export function useResource<T>(key: string, interval = 60000) {
     };
     check();
     const timer = window.setInterval(check, Math.min(interval, 15000));
-    const online = () => invalidate(key);
-    const offline = () => publish(get(key), { error: "网络已断开，当前内容可能已过期" });
-    window.addEventListener("online", online);
-    window.addEventListener("offline", offline);
     document.addEventListener("visibilitychange", check);
     return () => {
       clearInterval(timer);
-      window.removeEventListener("online", online);
-      window.removeEventListener("offline", offline);
       document.removeEventListener("visibilitychange", check);
     };
   }, [key, interval]);
