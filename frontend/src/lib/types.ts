@@ -53,6 +53,10 @@ export interface MarketOverview {
   broken_board_count: number | null;
   seal_rate: number | null;
   broken_rate: number | null;
+  yesterday_lu_sample?: {
+    day: string; source: string; total: number;
+    required: number; received: number; oldest: string | null;
+  } | null;
   yesterday_lu_avg_pct: number | null;
   yesterday_lu_big_loss_ratio: number | null;
   max_streak: number | null;

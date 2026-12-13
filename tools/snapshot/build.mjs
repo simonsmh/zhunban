@@ -41,7 +41,16 @@ const compressed = gzipSync(db, {level: 9}).toString("base64");
 const code = app.outputFiles[0].text.replace(/<\/script/gi, "<\\/script");
 const bootstrap = `(async () => {
   try {
-    const bytes = Uint8Array.from(atob("${compressed}"), ch => ch.charCodeAt(0));
+    function archiveBytes(encoded) {
+      if (typeof Uint8Array.fromBase64 === "function") return Uint8Array.fromBase64(encoded);
+      // Older browsers with DecompressionStream can still open the same archive.
+      // Avoid materializing an intermediate array with one entry for every byte.
+      const data = atob(encoded);
+      const bytes = new Uint8Array(data.length);
+      for (let i = 0; i < data.length; i++) bytes[i] = data.charCodeAt(i);
+      return bytes;
+    }
+    const bytes = archiveBytes("${compressed}");
     const raw = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
     window.ARCHIVE = await new Response(raw).json();
     ${code}

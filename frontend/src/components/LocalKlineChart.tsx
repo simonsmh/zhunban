@@ -3,7 +3,8 @@
 import React, { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
 import { api } from "@/lib/api";
-import type { IntradayBar, KlineBar, KlineResponse } from "@/lib/types";
+import type { KlineBar, KlineResponse } from "@/lib/types";
+import { chartMinutes } from "@/lib/quote-series";
 
 interface LocalKlineChartProps {
   code: string;
@@ -66,6 +67,7 @@ export function LocalKlineChart({
   const [result, setResult] = useState<ChartResult | null>(null);
   const [cursor, setCursor] = useState<{ key: string; stamp: string } | null>(null);
   const [retry, setRetry] = useState(0);
+  const [earlyKey, setEarlyKey] = useState("");
   const [visibleCount, setVisibleCount] = useState<number>(48);
   const [panOffset, setPanOffset] = useState<number>(0);
   const requestKey = `${scenarioKey}:${code}:${period}:${isIndex}`;
@@ -121,7 +123,10 @@ export function LocalKlineChart({
   }, [code, period, isIndex, scenarioKey, needsRequest, requestKey, marker, retry]);
 
   const allBars: KlineBar[] = useMemo(() => payload?.bars ?? [], [payload]);
-  const allIntraday: IntradayBar[] = useMemo(() => payload?.intraday ?? [], [payload]);
+  const minutes = useMemo(() => chartMinutes(payload?.intraday ?? [], isIndex), [isIndex, payload]);
+  const dayKey = requestKey + (payload?.trade_date ?? "");
+  const early = minutes.early.length > 0 && (!minutes.trading.length || earlyKey === dayKey);
+  const allIntraday = early ? minutes.early : minutes.trading;
 
   const visibleBars = useMemo(() => {
     if (allBars.length === 0) return [];
@@ -143,9 +148,9 @@ export function LocalKlineChart({
   const at = hoverIdx ?? Math.max(0, size - 1);
   const activeBar = period === "day" ? visibleBars[at] : null;
   const activeIntraday = period === "intraday" ? allIntraday[at] : null;
-  const average = isIndex && payload?.source === "tencent_intraday" ? "时均" : "均";
+  const average = isIndex ? "时均" : "均";
   const valueText = activeIntraday
-    ? `${payload?.trade_date ?? ""} ${activeIntraday.time}，价 ${activeIntraday.price.toFixed(2)}，${average} ${activeIntraday.vwap.toFixed(2)}，量 ${activeIntraday.volume}`
+    ? `${payload?.trade_date ?? ""} ${activeIntraday.time}，价 ${activeIntraday.price.toFixed(2)}，${average} ${activeIntraday.reference.toFixed(2)}，量 ${activeIntraday.volume}`
     : activeBar
       ? `${activeBar.date}，开 ${activeBar.open}，高 ${activeBar.high}，低 ${activeBar.low}，收 ${activeBar.close}，涨跌幅 ${activeBar.pct_change}%`
       : undefined;
@@ -229,7 +234,7 @@ export function LocalKlineChart({
       }
 
       const prevClose = payload.prev_close ?? allIntraday[0].price;
-      const vals = allIntraday.flatMap((pt) => [pt.price, pt.vwap]);
+      const vals = allIntraday.flatMap((pt) => [pt.price, pt.reference]);
       if (prevClose) vals.push(prevClose);
       let minP = Math.min(...vals);
       let maxP = Math.max(...vals);
@@ -303,11 +308,18 @@ export function LocalKlineChart({
       ctx.lineWidth = 1.75;
       ctx.stroke();
 
-      // VWAP average curve (amber)
+      if (n === 1) {
+        ctx.beginPath();
+        ctx.arc(xOf(0), yOf(lastPrice), 3.5, 0, 2 * Math.PI);
+        ctx.fillStyle = lineStroke;
+        ctx.fill();
+      }
+
+      // Arithmetic mean for indices, provider average for individual stocks.
       ctx.beginPath();
       allIntraday.forEach((pt, i) => {
         const x = xOf(i);
-        const y = yOf(pt.vwap);
+        const y = yOf(pt.reference);
         if (i === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       });
@@ -317,7 +329,7 @@ export function LocalKlineChart({
 
       // Volume bars
       const maxVol = Math.max(1, ...allIntraday.map((pt) => pt.volume));
-      const barW = Math.max(1.5, (plotW / Math.max(1, n)) * 0.65);
+      const barW = Math.max(1, Math.min(14, (plotW / n) * 0.65));
       allIntraday.forEach((pt, i) => {
         const prevP = i > 0 ? allIntraday[i - 1].price : prevClose;
         const x = xOf(i) - barW / 2;
@@ -574,6 +586,7 @@ export function LocalKlineChart({
   }, []);
 
   function switchPeriod(next: "day" | "intraday") {
+    setEarlyKey("");
     if (next === period) return;
     setPeriod(next);
     moveTo(0);
@@ -605,10 +618,11 @@ export function LocalKlineChart({
           <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200/80 text-[11px]">
             <button
               type="button"
-              aria-pressed={period === "intraday"}
+              aria-pressed={period === "intraday" && !early}
+              disabled={early && !minutes.trading.length}
               onClick={() => switchPeriod("intraday")}
               className={`min-h-8 min-w-11 px-2.5 py-1 rounded-md font-semibold cursor-pointer transition-colors ${
-                period === "intraday"
+                period === "intraday" && !early
                   ? "bg-white text-slate-900 shadow-2xs"
                   : "text-slate-500 hover:text-slate-800"
               }`}
@@ -627,6 +641,15 @@ export function LocalKlineChart({
             >
               日K
             </button>
+            {period === "intraday" && minutes.early.length > 0 && (
+              <button type="button" aria-pressed={early}
+                className={`min-h-8 min-w-11 px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+                  early ? "bg-white text-slate-900 shadow-2xs" : "text-slate-500 hover:text-slate-800"
+                }`}
+                onClick={() => { setCursor(null); setEarlyKey(dayKey); }}>
+                盘前
+              </button>
+            )}
           </div>
           {payload?.source && (
             <span className="text-xs text-slate-600">
@@ -660,7 +683,7 @@ export function LocalKlineChart({
           <>
             <span className="text-slate-500">{activeIntraday.time}</span>
             <span className="font-bold text-slate-900">价 {activeIntraday.price.toFixed(2)}</span>
-            <span className="text-amber-800 font-semibold">{average} {activeIntraday.vwap.toFixed(2)}</span>
+            <span className="text-amber-800 font-semibold">{average} {activeIntraday.reference.toFixed(2)}</span>
             <span className="text-slate-500">量 {Math.round(activeIntraday.volume).toLocaleString()}</span>
           </>
         ) : period === "day" && activeBar ? (
@@ -692,7 +715,7 @@ export function LocalKlineChart({
         style={{ height }}
         role={size ? "slider" : undefined}
         tabIndex={size ? 0 : undefined}
-        aria-label={size ? `${title ?? code}${period === "intraday" ? "分时" : "日K"}，方向键逐点查看` : undefined}
+        aria-label={size ? `${title ?? code}${early ? "盘前" : period === "intraday" ? "分时" : "日K"}，方向键逐点查看` : undefined}
         aria-valuemin={size ? 0 : undefined}
         aria-valuemax={size ? size - 1 : undefined}
         aria-valuenow={size ? at : undefined}
@@ -723,7 +746,9 @@ export function LocalKlineChart({
         <canvas ref={canvasRef} aria-hidden="true" className="block w-full h-full" />
       </div>
       {average === "时均" && period === "intraday" && (
-        <p className="footnote">时均线为分时指数点位的算术平均。</p>
+        <p className="footnote">{early
+          ? "盘前参考点位单独计算，不计入交易时段。"
+          : "时均线取交易时段已报点位的算术平均。"} 成交量按行情源口径。</p>
       )}
     </div>
   );

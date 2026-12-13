@@ -862,8 +862,65 @@ async def _snapshot_rows(
     return rows
 
 
+PRIOR_SAMPLE_LIMIT = 60
+
+
+@dataclass(frozen=True, slots=True)
+class PriorWinners:
+    day: date
+    total: int
+    source: str
+    changes: tuple[float, ...]
+    oldest: datetime | None
+
+    @property
+    def required(self) -> int:
+        return min(PRIOR_SAMPLE_LIMIT, self.total)
+
+    @property
+    def complete(self) -> bool:
+        return self.required > 0 and self.required == len(self.changes) and self.oldest is not None
+
+    def coverage(self) -> dict[str, Any]:
+        return {
+            "day": self.day.isoformat(), "source": self.source, "total": self.total,
+            "received": len(self.changes), "required": self.required,
+            "oldest": self.oldest.isoformat() if self.oldest else None,
+        }
+
+
+def usable_winner_quote(stamp: datetime | None, day: date, received: datetime) -> bool:
+    if not stamp or stamp.date() != day or stamp > received or stamp.time() < time(9, 25):
+        return False
+    if received.date() != day or received.time() >= time(15):
+        return stamp.time() >= time(15)
+    return received - stamp <= timedelta(seconds=90)
+
+
+async def tencent_prior_winners(
+    client: httpx.AsyncClient, codes: list[str], previous: date, active: date,
+) -> PriorWinners:
+    requested = codes[:PRIOR_SAMPLE_LIMIT]
+    quotes = await fetch_tencent_orderbooks_batch(client, requested)
+    received = datetime.now(ZoneInfo("Asia/Shanghai"))
+    selected = [
+        q for code, q in quotes.items()
+        if code in requested and usable_winner_quote(q.quote_at, active, received)
+    ]
+    return PriorWinners(previous, len(codes), "腾讯", tuple(q.pct_change for q in selected),
+                        min((q.quote_at for q in selected if q.quote_at), default=None))
+
+
+def winner_codes(rows: list[dict[str, Any]]) -> list[str]:
+    leaders = sorted(rows, key=lambda row: (_safe_int(row.get("fbt")), row["c"])) if all(
+        row.get("fbt") is not None for row in rows
+    ) else rows
+    return [normalize_stock_code(r["c"]) for r in leaders if "ST" not in str(r.get("n", "")).upper()]
+
+
 async def fetch_live_pools_bundle(
     client: httpx.AsyncClient, sessions: tuple[date, ...] = (),
+    archived_previous: list[dict[str, Any]] | None = None,
 ) -> Optional[dict[str, Any]]:
     """Use the exchange calendar when available. An earlier successful HTTP call is not a new close."""
     now = datetime.now(ZoneInfo("Asia/Shanghai"))
@@ -880,20 +937,22 @@ async def fetch_live_pools_bundle(
         previous = sessions[-2] if len(sessions) >= 2 else active - timedelta(days=1)
         while previous.weekday() >= 5:
             previous -= timedelta(days=1)
+
+        async def prior_list() -> list[dict[str, Any]] | None:
+            if archived_previous and len(sessions) >= 2 and (previous, active) == sessions[-2:]:
+                return archived_previous
+            return await _snapshot_rows(client, "getTopicZTPool", previous, 100, latest=False)
+
         zb, dt, prior = await asyncio.gather(
             _snapshot_rows(client, "getTopicZBPool", active, 200, latest=True),
             _snapshot_rows(client, "getTopicDTPool", active, 150, latest=True),
-            _snapshot_rows(client, "getTopicZTPool", previous, 100, latest=False),
+            prior_list(),
         )
         if zb and {r["c"] for r in zb}.intersection(r["c"] for r in zt):
             zb = None  # Pools may change between requests.
-        leaders = sorted(prior or [], key=lambda r: _safe_int(r.get("fbt")))
-        codes = [normalize_stock_code(r["c"]) for r in leaders if "ST" not in str(r.get("n", "")).upper()][:60]
-        quotes = await fetch_tencent_orderbooks_batch(client, codes) if codes else {}
-        changes = [
-            q.pct_change for q in quotes.values() if q.quote_at is not None and q.quote_at.date() == active
-        ]
-        return summarize_limit_pools(active, zt, zb, dt, changes, source="eastmoney_pools")
+        codes = winner_codes(prior or [])
+        winners = await tencent_prior_winners(client, codes, previous, active) if codes else None
+        return summarize_limit_pools(active, zt, zb, dt, winners, source="eastmoney_pools")
     return None
 
 
@@ -902,7 +961,7 @@ def summarize_limit_pools(
     zt_rows: list[dict[str, Any]],
     zb_rows: list[dict[str, Any]] | None,
     dt_rows: list[dict[str, Any]] | None,
-    yesterday_changes: list[float],
+    winners: PriorWinners | None,
     *,
     source: str,
 ) -> dict[str, Any]:
@@ -979,6 +1038,8 @@ def summarize_limit_pools(
     # Intraday big loss from ZB pool (touched limit-up then dropped <= -3%)
     intraday_big_loss = sum(1 for x in zb_pool if (_safe_float(x.get("zdp")) or 0.0) <= -3.0)
 
+    # A partial reply can change the P0 denominator. Report its coverage only.
+    yesterday_changes = winners.changes if winners and winners.complete else ()
     yesterday_lu_avg_pct = None
     yesterday_lu_big_loss_ratio = None
     yesterday_big_loss_count = 0
@@ -1003,6 +1064,7 @@ def summarize_limit_pools(
         "sectors": sectors_sorted[:6],
         "big_loss_count": (intraday_big_loss + yesterday_big_loss_count if yesterday_changes and zb_rows is not None
                            and all(_safe_float(r.get("zdp")) is not None for r in zb_pool) else None),
+        "yesterday_lu_sample": winners.coverage() if winners else None,
         "yesterday_lu_avg_pct": yesterday_lu_avg_pct,
         "yesterday_lu_big_loss_ratio": yesterday_lu_big_loss_ratio,
         "pool_by_code": pool_by_code,

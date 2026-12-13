@@ -15,7 +15,10 @@ from cachetools import TTLCache
 import httpx
 
 from app.config import get_settings
-from app.services.adapters import _enrich_kline_indicators, summarize_limit_pools
+from app.services.adapters import (
+    PRIOR_SAMPLE_LIMIT, PriorWinners, _enrich_kline_indicators, summarize_limit_pools,
+    tencent_prior_winners, usable_winner_quote, winner_codes,
+)
 
 logger = logging.getLogger(__name__)
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -334,21 +337,27 @@ class FuyaoMarketData:
                 self._closing_pools[day] = rows
         return rows
 
-    async def _prior_winner_changes(
-        self, client: httpx.AsyncClient, symbols: list[str], day: date, now: datetime,
-    ) -> list[float]:
-        if not symbols or day != now.date():
-            return []
-        data = await self._get(client, "/api/a-share/prices/snapshot", {"thscodes": ",".join(symbols)})
-        stamp = _shanghai_datetime(data.get("timestamp"))
-        if stamp is None or stamp.date() != day or not AUCTION_END <= stamp.time() <= now.time():
-            return []
-        requested = set(symbols)
-        changes = {
-            row["thscode"]: pct for row in _items(data)
-            if row.get("thscode") in requested and (pct := _number(row.get("price_change_ratio_pct"))) is not None
-        }
-        return list(changes.values()) if changes.keys() == requested else []
+    async def _prior_winners(
+        self, client: httpx.AsyncClient, symbols: list[str], previous: date, day: date, now: datetime,
+    ) -> PriorWinners:
+        # A batch must represent one source and one complete sample. Never splice a
+        # partial primary response and a second provider into a single risk statistic.
+        first = symbols[:PRIOR_SAMPLE_LIMIT]
+        primary = None
+        if day == now.date():
+            data = await self._get(client, "/api/a-share/prices/snapshot", {"thscodes": ",".join(first)})
+            stamp = _shanghai_datetime(data.get("timestamp"))
+            if usable_winner_quote(stamp, day, datetime.now(SHANGHAI)):
+                changes = {
+                    row["thscode"]: pct for row in _items(data)
+                    if row.get("thscode") in first
+                    and (pct := _number(row.get("price_change_ratio_pct"))) is not None
+                }
+                primary = PriorWinners(previous, len(symbols), "同花顺扶摇", tuple(changes.values()), stamp)
+                if primary.complete:
+                    return primary
+        alternative = await tencent_prior_winners(client, [s[:6] for s in symbols], previous, day)
+        return primary if primary and len(primary.changes) >= len(alternative.changes) else alternative
 
     async def _update_industries(self, client: httpx.AsyncClient, rows: list[dict[str, Any]]) -> None:
         missing = [row["symbol"] for row in rows if row["symbol"] not in self._industries]
@@ -370,7 +379,10 @@ class FuyaoMarketData:
         for row in rows:
             row["hybk"] = self._industries.get(row["symbol"], "")
 
-    async def limit_pools(self, client: httpx.AsyncClient, now: datetime) -> dict[str, Any] | None:
+    async def limit_pools(
+        self, client: httpx.AsyncClient, now: datetime,
+        archive: tuple[date, date, list[dict[str, Any]]] | None = None,
+    ) -> dict[str, Any] | None:
         if not self.enabled:
             return None
         today = now.date()
@@ -394,13 +406,20 @@ class FuyaoMarketData:
             # A stock can change pools while the two snapshots are being fetched.
             zb = None
         if zb is None or dt is None:
-            return summarize_limit_pools(day, zt, zb, dt, [], source="fuyao_pools")
+            return summarize_limit_pools(day, zt, zb, dt, None, source="fuyao_pools")
 
-        async def prior_changes() -> list[float]:
-            if len(eligible) < 2 or day != today:
-                return []
+        async def prior_changes() -> PriorWinners | None:
+            if len(eligible) < 2:
+                return None
             prior = await self.closing_limit_up_pool(client, eligible[-2], now)
-            return await self._prior_winner_changes(client, [row["symbol"] for row in (prior or [])[:60]], day, now)
+            if prior:
+                # _limit_pool orders by the provider's limit_up_time. A reopened
+                # security does not necessarily have a confirmed first-seal time.
+                symbols = [row["symbol"] for row in prior]
+                return await self._prior_winners(client, symbols, eligible[-2], day, now)
+            if archive and archive[:2] == (eligible[-2], day):
+                return await tencent_prior_winners(client, winner_codes(archive[2]), eligible[-2], day)
+            return None
 
         changes, _ = await asyncio.gather(prior_changes(), self._update_industries(client, zt))
         return summarize_limit_pools(day, zt, zb, dt, changes, source="fuyao_pools")

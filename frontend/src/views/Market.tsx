@@ -11,7 +11,7 @@ import { LocalKlineChart } from "@/components/LocalKlineChart";
 import { direction, localTime, number, percent } from "@/lib/investing";
 import { useView } from "@/lib/resource";
 import type { KlineResponse, MarketBreadth, MarketOverview } from "@/lib/types";
-import { fmtCurrency } from "@/lib/format";
+import { fmtCurrency, fmtNumber } from "@/lib/format";
 
 export default function MarketPage() {
   return <Suspense fallback={<Message text="同步指数…" />}><IndexSelection /></Suspense>;
@@ -96,6 +96,7 @@ function Market({ initial }: { initial: string }) {
   const veto = market.risk.risk_p0_veto;
   const closed = market.risk.cycle_label === "非交易时段";
   const trades = market.trade_summary;
+  const sample = market.yesterday_lu_sample;
   return <div className="stack market">
     <Heading title="市场情绪" subtitle={(market.trade_date || "日期待核实") + " · " + (closed ? "休市" : market.freshness_tag)}>
       <Refresh run={refreshOverview} />
@@ -140,9 +141,22 @@ function Market({ initial }: { initial: string }) {
         <div><dt>涨停 / 跌停（非 ST）</dt><dd><span className="positive">{number(market.limit_up_count,0)}</span> / <span className="negative">{number(market.limit_down_count,0)}</span></dd></div>
         <div><dt>封板率 / 炸板率</dt><dd>{market.seal_rate == null ? "—" : number(market.seal_rate,1)+"%"} / {market.broken_rate == null ? "—" : number(market.broken_rate,1)+"%"}</dd></div>
         <div><dt>最高连板 / 连板股</dt><dd>{number(market.max_streak,0)} 板 / {number(market.streak_2plus_count,0)} 家</dd></div>
-        <div><dt>昨涨停平均溢价</dt><dd className={direction(market.yesterday_lu_avg_pct)}>{percent(market.yesterday_lu_avg_pct)}</dd></div>
+        <div><dt>{sample && sample.total > sample.required ? "昨涨停样本平均溢价" : "昨涨停平均溢价"}</dt><dd className={direction(market.yesterday_lu_avg_pct)}>{percent(market.yesterday_lu_avg_pct)}</dd></div>
         <div title={market.big_loss_definition}><dt>大幅回落</dt><dd>{number(market.big_loss_count,0)} 家</dd></div>
       </dl>
+      {sample && <p className="footnote mt-3">
+        {sample.day} 涨停股{sample.total > sample.required
+          ? `共 ${sample.total} 只，按来源封板时间取前 ${sample.required} 只` : ""}
+        {" · "}{sample.source}报价已核对 {sample.received}/{sample.required}
+        {sample.received < sample.required
+          ? " · 样本不齐，暂停计算溢价和大幅回落"
+          : <> · 跌幅至少 5% 的占比 {fmtNumber(market.yesterday_lu_big_loss_ratio, 2, "%")}
+            {sample.oldest && <> · 最早报价 <time dateTime={sample.oldest}>
+              {new Date(sample.oldest).toLocaleString("zh-CN", {
+                timeZone: "Asia/Shanghai", month: "2-digit", day: "2-digit", hour: "2-digit",
+                minute: "2-digit", second: "2-digit", hourCycle: "h23",
+              })}</time></>}</>}
+      </p>}
     </section>
     {market.breadth ? <Breadth point={market.breadth} /> :
       <section className="panel"><div className="row-between wrap"><h2>涨跌家数</h2>

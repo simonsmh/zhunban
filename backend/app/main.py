@@ -238,16 +238,18 @@ async def _restore_closed_ladder() -> None:
     if not closed:
         return
     latest = closed[-1]
+    # The last two complete lists cover weekend review and the next trading morning.
+    async with AsyncSessionLocal() as session:
+        market_service.closed_pools = await archived_pools(session, closed[-2:][0], latest)
     prior = market_service.latest_snapshot
     if prior.trade_date > latest.isoformat() or (
         prior.trade_date == latest.isoformat() and prior.pools_source
         and sum(len(row["stocks"]) for row in prior.ladder) == prior.streak_2plus_count
     ):
         return
-    async with AsyncSessionLocal() as session:
-        pool = (await archived_pools(session, latest, latest)).get(latest)
-        if pool:
-            market_service.restore_closed_pool(pool)
+    pool = market_service.closed_pools.get(latest)
+    if pool:
+        market_service.restore_closed_pool(pool)
 
 
 async def _restore() -> None:

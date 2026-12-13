@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, time, timedelta
@@ -23,6 +24,7 @@ from app.engine.rules import MarketRiskEvaluation, RuleEngine, StockOrderbookTic
 from app.engine.position_tracking import EXIT_START
 from app.services.transport import provider_tls
 from app.services.adapters import (
+    PRIOR_SAMPLE_LIMIT,
     LiveOrderbookSnapshot,
     OrderbookStateTracker,
     UpstreamCircuitBreaker,
@@ -38,9 +40,11 @@ from app.services.adapters import (
     normalize_stock_code,
     summarize_limit_pools,
     trading_date_iso,
+    usable_winner_quote,
 )
 from app.services.chart_cache import SharedChartCache
 from app.services.fuyao import AUCTION_END, AuctionQuote, FuyaoMarketData
+from app.services.fund_minutes import MINUTES as SESSION_MINUTES
 
 logger = logging.getLogger(__name__)
 MARKET_TIMEZONE = ZoneInfo("Asia/Shanghai")
@@ -51,7 +55,7 @@ MARKET_TIMEZONE = ZoneInfo("Asia/Shanghai")
 MARKET_OPEN = time(9, 15)
 MARKET_CLOSE = time(15, 5)
 OFFHOURS_REFRESH_SECONDS = 300
-POOLS_CACHE_KEY = "zhunban:pools_bundle:v2"
+POOLS_CACHE_KEY = "zhunban:pools_bundle:v3"
 INDICES_CACHE_KEY = "zhunban:indices:v1"
 
 
@@ -135,6 +139,7 @@ class MarketOverviewSnapshot:
     broken_board_count: Optional[int] = None
     seal_rate: Optional[float] = None
     broken_rate: Optional[float] = None
+    yesterday_lu_sample: dict[str, Any] | None = None
     yesterday_lu_avg_pct: Optional[float] = None
     yesterday_lu_big_loss_ratio: Optional[float] = None
     # 5. 四宫格
@@ -161,6 +166,19 @@ class MarketOverviewSnapshot:
         self.trade_date = trading_date_iso(self.trade_date)
 
 
+def _current_winner_sample(sample: dict[str, Any] | None, now: datetime) -> bool:
+    if not isinstance(sample, dict):
+        return False
+    try:
+        required = min(PRIOR_SAMPLE_LIMIT, sample["total"])
+        stamp = datetime.fromisoformat(sample["oldest"])
+        return (required > 0 and required == sample["required"] == sample["received"]
+                and date.fromisoformat(sample["day"]) < now.date()
+                and usable_winner_quote(stamp, now.date(), now))
+    except (TypeError, ValueError, KeyError):
+        return False
+
+
 def evaluate_snapshot_risk(
     rule_engine: RuleEngine, snapshot: MarketOverviewSnapshot, now: datetime,
 ) -> MarketRiskEvaluation:
@@ -173,6 +191,11 @@ def evaluate_snapshot_risk(
             risk = rule_engine.evaluate_market_p0(None, None, None, None)
             risk.cycle_label = "非交易时段" if inactive else "等待当日行情"
             risk.veto_reasons = ["非交易时段，暂停信号" if inactive else "行情过期或缺失，暂停信号"]
+            risk.strategy_advice = risk.veto_reasons[0]
+            return risk
+        if not _current_winner_sample(snapshot.yesterday_lu_sample, now):
+            risk = rule_engine.evaluate_market_p0(None, None, None, None)
+            risk.veto_reasons = ["昨涨停样本缺失或报价过期，暂停信号"]
             risk.strategy_advice = risk.veto_reasons[0]
             return risk
     return rule_engine.evaluate_market_p0(
@@ -189,6 +212,39 @@ def _can_cache_pools(pools: dict[str, Any] | None, now: datetime) -> bool:
     return isinstance(trade_date, str) and (
         trade_date < today if now.time() < AUCTION_END else trade_date == today
     )
+
+
+def _closed_index(snapshot: MarketOverviewSnapshot, code: str, now: datetime) -> tuple[str, float] | None:
+    """Pin a completed index session only while the market is closed."""
+    if now.weekday() < 5 and MARKET_OPEN <= now.time() < MARKET_CLOSE:
+        return None
+    # For holidays or a stale overview, leave the short cache in charge.
+    expected = now.date() - timedelta(days=int(now.time() < MARKET_OPEN))
+    while expected.weekday() >= 5:
+        expected -= timedelta(days=1)
+    day = snapshot.trade_date
+    if day != expected.isoformat():
+        return None
+    for index in snapshot.indices:
+        if index.code == code and index.price and math.isfinite(index.price) and index.price > 0:
+            return day, index.price
+    return None
+
+
+def _verified_index_close(payload: dict[str, Any], code: str, reference: tuple[str, float]) -> bool:
+    """Keep auction points in the raw chart, but require all 241 regular-session quotes."""
+    if (payload.get("status") != "OK" or payload.get("code") != code or payload.get("period") != "intraday"
+            or payload.get("trade_date") != reference[0]):
+        return False
+    try:
+        rows = payload["intraday"]
+        stamps = tuple(p["time"] for p in rows)
+        return (stamps == tuple(sorted(set(stamps)))
+                and tuple(t for t in stamps if "09:30" <= t <= "11:30" or t >= "13:01") == SESSION_MINUTES
+                and all(math.isfinite(p["price"]) and p["price"] > 0 for p in rows)
+                and abs(rows[-1]["price"] - reference[1]) <= 0.010001)
+    except (KeyError, IndexError, TypeError, ValueError):
+        return False
 
 
 class MarketDataService:
@@ -228,10 +284,12 @@ class MarketDataService:
         # 收盘后涨停池不再变化：进程内缓存当日收盘池子，不再每 5 秒重拉 4 次
         self._pools_cache: dict[str, Any] | None = None
         self._pools_cache_date: date | None = None
+        self.closed_pools: dict[date, ArchivedPool] = {}
         self._fuyao_pools_cache: TTLCache[tuple[date, bool], dict[str, Any]] = TTLCache(maxsize=2, ttl=30)
         self.last_snapshot_at: datetime | None = None
         self._kline_cache: TTLCache[str, dict[str, Any]] = TTLCache(maxsize=128, ttl=120)
         self._intraday_cache: TTLCache[str, dict[str, Any]] = TTLCache(maxsize=128, ttl=20)
+        self._closed_indices: TTLCache[str, dict[str, Any]] = TTLCache(maxsize=6, ttl=6 * 3600)
         self._upstream_chart_misses: TTLCache[str, bool] = TTLCache(maxsize=128, ttl=2)
         self.latest_snapshot: MarketOverviewSnapshot = self._missing_snapshot()
         self.latest_snapshot.freshness_tag = "初始化中"
@@ -269,7 +327,7 @@ class MarketDataService:
         if not pool.rows or previous.trade_date > day or pool.source not in ("fuyao", "eastmoney"):
             return
         name = "扶摇" if pool.source == "fuyao" else "东财"
-        summary = summarize_limit_pools(pool.trade_date, pool.rows, None, None, [], source=pool.source + "_pools")
+        summary = summarize_limit_pools(pool.trade_date, pool.rows, None, None, None, source=pool.source + "_pools")
         if previous.trade_date == day and previous.pools_source:
             # Older releases truncated each tier and saved only five tiers. Repair just
             # the missing tickers if both publications agree on the entire population.
@@ -334,20 +392,22 @@ class MarketDataService:
     async def _fetch_preferred_pools(
         self, client: httpx.AsyncClient, now: datetime, sessions: tuple[date, ...],
     ) -> dict[str, Any] | None:
+        prior = self.closed_pools.get(sessions[-2]) if len(sessions) >= 2 else None
+        rows = prior.rows if prior and prior.next_trade_date in (sessions[-1], None) else None
         if not self._fuyao.enabled:
-            return await fetch_live_pools_bundle(client, sessions)
+            return await fetch_live_pools_bundle(client, sessions, rows)
         key = (now.date(), now.time() >= AUCTION_END)
         preferred = self._fuyao_pools_cache.get(key)
         day = sessions[-1].isoformat() if sessions else None
         if preferred is not None and (not day or preferred["trade_date"] == day):
             return preferred
-        preferred = await self._fuyao.limit_pools(client, now)
+        preferred = await self._fuyao.limit_pools(client, now, (sessions[-2], sessions[-1], rows) if rows else None)
         if preferred and day and preferred["trade_date"] != day:
             preferred = None
         if _is_complete_pools_bundle(preferred):
             self._fuyao_pools_cache[key] = preferred
             return preferred
-        fallback = await fetch_live_pools_bundle(client, sessions)
+        fallback = await fetch_live_pools_bundle(client, sessions, rows)
         return max(
             (bundle for bundle in (preferred, fallback) if bundle is not None),
             key=lambda bundle: (bundle["trade_date"], _is_complete_pools_bundle(bundle)),
@@ -563,6 +623,7 @@ class MarketDataService:
                 broken_board_count=broken_board_count,
                 seal_rate=seal_rate,
                 broken_rate=broken_rate,
+                yesterday_lu_sample=(pools or {}).get("yesterday_lu_sample"),
                 yesterday_lu_avg_pct=ylu_avg,
                 yesterday_lu_big_loss_ratio=ylu_big_loss_ratio,
                 max_streak=max_streak,
@@ -577,7 +638,9 @@ class MarketDataService:
                 intraday_source=chart["source"] if series else None,
                 intraday_prev_close=chart["prev_close"] if series else None,
             )
-            self.latest_snapshot.risk = asdict(evaluate_snapshot_risk(self.rule_engine, self.latest_snapshot, now_dt))
+            self.latest_snapshot.risk = asdict(evaluate_snapshot_risk(
+                self.rule_engine, self.latest_snapshot, datetime.now(MARKET_TIMEZONE)
+            ))
             self.last_snapshot_at = datetime.now(MARKET_TIMEZONE)
             return self.latest_snapshot
 
@@ -722,8 +785,14 @@ class MarketDataService:
         scenario = self.scenario
         cache = self._kline_cache if period == "day" else self._intraday_cache
         cache_code = code.strip().upper() if period == "day" else c_norm
-        market_date = datetime.now(MARKET_TIMEZONE).date()
-        cache_key = f"{scenario}:{market_date}:{cache_code}:{period}:{limit}:{is_index}"
+        now = datetime.now(MARKET_TIMEZONE)
+        # The provider returns a full intraday tape regardless of the daily candle limit.
+        length = limit if period == "day" else "full"
+        cache_key = f"{scenario}:{now.date()}:{cache_code}:{period}:{length}:{is_index}"
+        reference = _closed_index(self.latest_snapshot, c_norm, now) if is_index and period == "intraday" else None
+        if reference:
+            cache = self._closed_indices
+            cache_key = f"{scenario}:closed:{reference[0]}:{c_norm}:{reference[1]:.4f}"
         cached = cache.get(cache_key)
         if cached is not None:
             return cached
@@ -740,10 +809,18 @@ class MarketDataService:
             if shared is not None:
                 cached = await shared.get(shared_key)
                 if cached is not None:
-                    return cached
+                    if reference is None:
+                        return cached
+                    if _verified_index_close(cached, c_norm, reference):
+                        cache[cache_key] = cached
+                        return cached
             if cache_key not in self._upstream_chart_misses:
                 payload = await self._fetch_live_kline(code, c_norm, period, limit, is_index)
                 if payload is not None:
+                    # An incomplete response may be shown with its timestamp but must not
+                    # shadow a complete close or persist until the next auction.
+                    if reference and not _verified_index_close(payload, c_norm, reference):
+                        return payload
                     cache[cache_key] = payload
                     if shared is not None:
                         await shared.set(shared_key, payload, int(cache.ttl))
