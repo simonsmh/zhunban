@@ -5,9 +5,9 @@ import json
 import zlib
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
-from functools import lru_cache
 from typing import Any, Literal, cast
 
+from cachetools import TTLCache
 from sqlalchemy import func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -63,18 +63,25 @@ async def archived_minute_keys(db: AsyncSession, dates: set[date]) -> set[Minute
     return {(day, code) for day, code in result}
 
 
-# Minutes are immutable and public. Share decoded data, never an account’s selection or outcome.
-@lru_cache(maxsize=1536)
-def _decode_tape(payload: bytes) -> TencentMinuteSession:
+# Only public, immutable, committed market minutes are reusable. A session may be
+# needed as an entry on one replay but only as an exit on another.
+_market_minutes: TTLCache[tuple[object, MinuteKey, bool], TencentMinuteSession] = TTLCache(maxsize=1536, ttl=300)
+_minute_load = asyncio.Lock()
+
+
+def _decode_tape(payload: bytes, exit_only: bool) -> TencentMinuteSession:
     previous_close, *minutes = zlib.decompress(payload).decode("ascii").splitlines()
-    return parse_tencent_minute_session(previous_close, minutes)
+    return parse_tencent_minute_session(previous_close, minutes, exit_only=exit_only)
 
 
-def _decode_minutes(rows: list[tuple[date, str, bytes]]) -> dict[MinuteKey, TencentMinuteSession]:
-    return {(day, code): _decode_tape(payload) for day, code, payload in rows}
+def _decode_minutes(
+    rows: list[tuple[date, str, bytes]], exit_only: set[MinuteKey] | None = None,
+) -> dict[MinuteKey, TencentMinuteSession]:
+    return {(day, code): _decode_tape(payload, exit_only is not None and (day, code) in exit_only)
+            for day, code, payload in rows}
 
 
-async def archived_minutes(db: AsyncSession, keys: set[MinuteKey]) -> dict[MinuteKey, TencentMinuteSession]:
+async def _minute_rows(db: AsyncSession, keys: set[MinuteKey]) -> list[tuple[date, str, bytes]]:
     wanted = sorted(keys)
     rows = []
     for offset in range(0, len(wanted), QUERY_BATCH_SIZE):
@@ -82,7 +89,38 @@ async def archived_minutes(db: AsyncSession, keys: set[MinuteKey]) -> dict[Minut
         predicate = tuple_(ArchivedStockMinutes.trade_date, ArchivedStockMinutes.stock_code)
         result = await db.execute(query.where(predicate.in_(wanted[offset:offset + QUERY_BATCH_SIZE])))
         rows.extend((day, code, payload) for day, code, payload in result)
+    return rows
+
+
+async def archived_minutes(db: AsyncSession, keys: set[MinuteKey]) -> dict[MinuteKey, TencentMinuteSession]:
+    rows = await _minute_rows(db, keys)
     return await asyncio.to_thread(_decode_minutes, rows) if rows else {}
+
+
+async def replay_minutes(
+    db: AsyncSession, keys: set[MinuteKey], exit_only: set[MinuteKey],
+) -> dict[MinuteKey, TencentMinuteSession]:
+    """Start a fresh read after the caller has released its previous snapshot."""
+    bind = db.get_bind()
+    async with _minute_load:
+        # Avoid repeating a cold SQL read and decode for simultaneous requests.
+        # Never cache a miss. New imports must immediately become visible.
+        cached = {}
+        for key in keys:
+            tape = _market_minutes.get((bind, key, False))
+            if tape is None and key in exit_only:
+                tape = _market_minutes.get((bind, key, True))
+            if tape is not None:
+                cached[key] = tape
+        missing = keys - cached.keys()
+        if missing:
+            rows = await _minute_rows(db, missing)
+            await db.rollback()  # Give the connection back before CPU-heavy decoding.
+            fresh = await asyncio.to_thread(_decode_minutes, rows, exit_only)
+            for key, tape in fresh.items():
+                _market_minutes[bind, key, key in exit_only] = tape
+            cached.update(fresh)
+        return cached
 
 
 async def save_archived_pools(db: AsyncSession, pools: list[ArchivedPool]) -> None:

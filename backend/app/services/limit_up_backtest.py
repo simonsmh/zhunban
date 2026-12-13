@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import AsyncExitStack
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, DecimalException
@@ -13,10 +14,10 @@ import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.db.datasets import read_dataset, save_dataset
+from app.db.datasets import read_dataset, read_datasets, save_dataset
 from app.db.market_archive import (
     ArchivedPool, MinuteKey, PoolSource, archived_minute_dates, archived_minutes, archived_pool_links, archived_pools,
-    save_break_caps, save_pool_caps,
+    replay_minutes, save_break_caps, save_pool_caps,
 )
 from app.engine.calculator import calc_limit_up_price
 from app.engine.exit_backtest import (
@@ -298,7 +299,17 @@ async def prepare_limit_up_backtest(
     saved_links = await archived_pool_links(db)
     minute_dates = await archived_minute_dates(db)
     await db.rollback()
-    async with httpx.AsyncClient() as client:
+    async with AsyncExitStack() as resources:
+        client: httpx.AsyncClient | None = None
+
+        async def upstream() -> httpx.AsyncClient:
+            nonlocal client
+            if client is None:
+                # A complete archive needs no HTTP client. On a cache miss keep
+                # synchronous CA bundle loading off the event loop.
+                client = await resources.enter_async_context(await asyncio.to_thread(httpx.AsyncClient))
+            return client
+
         today = now.date()
         window_end = datetime.combine(today, EXIT_START, SHANGHAI) + timedelta(minutes=request.horizon_minutes)
         calendar = [d for d in etf_board.verified_calendar(today) if d <= today]
@@ -314,7 +325,9 @@ async def prepare_limit_up_backtest(
             days, recent = calendar, latest
         else:
             try:
-                days, recent = await recent_backtest_sessions(client, now, request.horizon_minutes, request.start_date)
+                days, recent = await recent_backtest_sessions(
+                    await upstream(), now, request.horizon_minutes, request.start_date,
+                )
             except BacktestMarketUnavailable:
                 if not saved_links:
                     raise
@@ -346,16 +359,25 @@ async def prepare_limit_up_backtest(
         previous = {following: prev for prev, following in next_sessions.items()}
         saved_pools = await archived_pools(db, previous.get(start, start), end)
         await db.rollback()
-        if include_market_cap:
-            requested = {d: saved_pools[d] for d in selected if d in saved_pools and d in available_entry_set}
-            await repair_archived_caps(db, client, requested)
-            saved_pools.update(requested)
+        if include_market_cap and get_settings().enable_live_upstream:
+            requested = {d: saved_pools[d] for d in selected if d in saved_pools and d in available_entry_set
+                         and any(_needs_cap(r) for r in saved_pools[d].rows)}
+            if requested:
+                await repair_archived_caps(db, await upstream(), requested)
+                saved_pools.update(requested)
         ready = [day for day in selected if day in available_entry_set and day not in saved_pools
                  and get_settings().enable_live_upstream]
-        pools = await asyncio.gather(*(closing_pool(client, day, now, include_market_cap=include_market_cap) for day in ready))
-        pools_by_day = dict(zip(ready, pools))
+        pools_by_day = {}
+        if ready:
+            market = await upstream()
+            pools = await asyncio.gather(*(
+                closing_pool(market, day, now, include_market_cap=include_market_cap) for day in ready
+            ))
+            pools_by_day.update(zip(ready, pools))
         pools_by_day.update({day: (pool.source, pool.rows) for day, pool in saved_pools.items()})
 
+        break_keys = tuple(f"limit.break.v1.{d}" for d in selected if d in available_entry_set)
+        stored_breaks = await read_datasets(break_keys) if selection.include_broken and break_keys else {}
         candidates: list[tuple[ExcludedPosition, Decimal, dict[str, Any]]] = []
         match_by_day: dict[date, LimitUpDayCoverage] = {}
         for day in selected:
@@ -378,8 +400,13 @@ async def prepare_limit_up_backtest(
                 ))
                 continue
             source, rows = pool
-            broken = (await break_pool(client, day, now, repair_caps=include_market_cap and day in live_available)
-                      if selection.include_broken else None)
+            broken = stored_breaks.get(f"limit.break.v1.{day}")
+            if selection.include_broken:
+                repair = include_market_cap and day in live_available
+                if (not broken or broken.get("date") != day.isoformat()
+                        or (repair and any(_needs_cap(r) for r in broken["rows"]))):
+                    broken = (await break_pool(await upstream(), day, now, repair_caps=repair)
+                              if get_settings().enable_live_upstream else None)
             if selection.include_broken and broken is None:
                 coverage.entry_days.append(LimitUpDayCoverage(
                     buy_date=day, session_date=session, status="missing_break_pool",
@@ -399,7 +426,7 @@ async def prepare_limit_up_backtest(
                 previous_day = saved_pools.get(prior)
                 prior_pool = ((previous_day.source, previous_day.rows) if previous_day else pools_by_day.get(prior))
                 if not prior_pool and get_settings().enable_live_upstream:
-                    prior_pool = await closing_pool(client, prior, now)
+                    prior_pool = await closing_pool(await upstream(), prior, now)
                 if prior_pool:
                     prior_streaks = {r["c"]: r.get("lbc") for r in prior_pool[1]}
             sealed_codes = {r["c"] for r in rows}
@@ -426,11 +453,14 @@ async def prepare_limit_up_backtest(
                     continue
                 candidates.append((candidate, closing, row))
 
-        keys = {(day, row.stock_code) for row, _, _ in candidates for day in (row.buy_date, row.session_date)}
-        local_quotes = await archived_minutes(db, {key for key in keys if key[0] in minute_dates})
-        await db.rollback()
+        entries = {(row.buy_date, row.stock_code) for row, _, _ in candidates}
+        exits = {(row.session_date, row.stock_code) for row, _, _ in candidates}
+        keys = entries | exits
+        local_quotes = await replay_minutes(db, {key for key in keys if key[0] in minute_dates}, exits - entries)
         live_keys = {key for key in keys - local_quotes.keys() if key[0] in live_available}
-        quotes = {**await _load_quotes(client, live_keys, today, request.horizon_minutes), **local_quotes}
+        quotes = local_quotes
+        if live_keys:
+            quotes = {**await _load_quotes(await upstream(), live_keys, today, request.horizon_minutes), **local_quotes}
 
     histories = []
     minutes = range(request.horizon_minutes + 1)
