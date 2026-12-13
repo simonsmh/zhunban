@@ -55,7 +55,7 @@ export function refresh(key: string, changed = false): Promise<void> {
         // Keep the small identity request available if an older server lacks the home projection.
         const response = url !== key
           ? await request(url).catch(() => request(key))
-          : await request(key, batch || (key === researchURL && !r.listeners.size) ? { priority: "low" } : undefined, prior);
+          : await request(key, batch || ((key === researchURL || key === "/api/research/lab") && !r.listeners.size) ? { priority: "low" } : undefined, prior);
         const data = key === researchURL && response !== prior?.value ? readResearch(response as IncomingResearch) : response;
         // A write or newer version arrived during the read. Skip rendering the old response.
         if (!r.again) publish(r, { data, tag: prior?.tag, stamp: Date.now(), error: undefined });
@@ -77,8 +77,11 @@ export async function warmScreen(path: string) {
   const session = get("/api/session").current.data as Session | undefined;
   if (location.pathname !== path) return;
   prepareRoute(path, session);
-  // A single low-priority read, skipped on metered or slow connections.
-  if (path === "/" && !document.hidden && !constrainedNetwork()) prepareRoute("/research", session);
+  // Warm only public research payloads, below the visible news and prices in request priority.
+  if (!document.hidden && !constrainedNetwork()) {
+    if (path === "/" || path === "/lab") prepareRoute("/research",session);
+    if (path === "/" || path === "/research") prepareRoute("/lab",session);
+  }
 }
 
 // Pointer, keyboard and touch intent can precede the route transition. Never prefetch account changes.

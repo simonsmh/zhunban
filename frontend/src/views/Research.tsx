@@ -271,7 +271,9 @@ function Results({ report }: { report: Report }) {
     <details id="method" className="panel methodology">
       <summary><Info />数据、假设与局限<ChevronDown /></summary>
       <p>按固定标的回看历史。每段以 ¥{number(report.capital,0)} 单独起步，区间首日前一交易日收盘净值为 1。用上一交易日收盘数据确定每月目标，下个交易日开盘先卖后买。每手 100 份，不做空、不融资，现金不计息。单边佣金 2.5 bp、最低 5 元，滑点 2.5 bp，1 bp 为 0.01%。假设开盘能成交，未模拟排队与额外市场冲击。</p>
-      <p>东方财富不复权开盘价及收盘价、天天基金分红拆分记录。含预热期共核对 {report.dividend_count} 次分红、{report.split_count} 次折算。除息日确认应收款，到账后才可使用。最近交易日与同花顺扶摇核验了 {report.checked.length} 只收盘价和 {report.checked_open.length} 只开盘价。</p>
+      <p>开盘、收盘采用不复权价格，优先取自东方财富，分红拆分来自天天基金。含预热期共核对 {report.dividend_count} 次分红、{report.split_count} 次折算。除息日确认应收款，到账后才可使用。最近交易日与同花顺扶摇核验了 {report.checked.length} 只收盘价和 {report.checked_open.length} 只开盘价。</p>
+      {report.sina_days && <p>部分新交易日使用新浪不复权日线，逐日与同花顺扶摇开收盘核对。补录明细为
+        {Object.entries(report.sina_days).map(([code,days])=>code+"（"+days.join("、")+"）").join("，")}。</p>}
       <p>{Object.entries(report.universe).map(([code,name]) => name + " " + code).join("、")}。</p>
       <p>全区间自 2014-09-01 开始，使用 2013-08 起的行情预热。2014–2016 年作为补充历史压力区间，2017–2022 年为开发区间。2023 年后数据已用于研究，无法替代登记后的观察。</p>
       {report.actions?.splits.map(e => <p key={e.date}>{e.date}，{e.symbol} 每份变为 {e.ratio} 份，零碎份额{e.rounding === "ceil" ? "向上取整" : "舍去"}。<a className="source-link" href={e.url} target="_blank" rel="noopener noreferrer">{e.source} ↗</a></p>)}
@@ -314,6 +316,7 @@ function Index({ report }: { report: Report }) {
       </optgroup>}
       {(cross || report.allocation) && <optgroup label="独立研究">
         {cross && <option value="diversification">跨市场分散</option>}
+        {cross && <option value="cross-sources">跨市场收益差拆解</option>}
         {cross?.capital && <option value="capital">本金与调仓频率</option>}
         {cross?.execution && <option value="execution">执行时点与溢价公告</option>}
         {cross?.replication && <option value="replication">换用同指数基金</option>}
@@ -354,7 +357,7 @@ export default function ResearchPage() {
   }, []);
   useEffect(() => {
     const target = location.hash.slice(1);
-    if (!available || !["forward","allocation","diversification","replication","paired","execution","capital"].includes(target)) return;
+    if (!available || !["forward","allocation","diversification","cross-sources","replication","paired","execution","capital"].includes(target)) return;
     const frame = requestAnimationFrame(() => {
       const item = document.getElementById(target);
       if (item instanceof HTMLDetailsElement) item.open = true;

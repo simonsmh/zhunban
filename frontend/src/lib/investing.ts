@@ -309,6 +309,7 @@ export interface Report {
   fetched_at: string;
   checked: string[];
   checked_open: string[];
+  sina_days?: Record<string,string[]>;
   forward?: Registration | null;
   forward_warning?: string | null;
   prior_registration?: Pick<Registration, "registered_at" | "definition" | "base_hash" | "sessions" | "through">;

@@ -3,6 +3,7 @@
 import Link from "@/components/WorkspaceLink";
 import { useMemo } from "react";
 import { ChevronDown, Download } from "lucide-react";
+import CrossSources from "@/components/CrossSources";
 import CapitalCheck from "@/components/CapitalCheck";
 import ExecutionCheck from "@/components/ExecutionCheck";
 import { Segments } from "@/components/Investing";
@@ -93,6 +94,7 @@ export default function DiversificationStudy({ study }: { study: Diversification
         </div>
       </div>
     </div>
+    <CrossSources study={study} period={period} cost={scenario} select={select} change={change}/>
     {study.capital && <CapitalCheck data={study.capital} period={period} cost={scenario} />}
     {study.execution && <ExecutionCheck data={study.execution} period={period} cost={scenario} />}
     {study.replication && <a href="#replication" className="text-btn">查看四只标普 500 ETF 的复核结果<ChevronDown /></a>}
