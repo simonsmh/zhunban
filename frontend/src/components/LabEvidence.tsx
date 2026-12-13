@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type ReactNode } from "react";
+import { memo, useRef, useState, type ReactNode } from "react";
 import type { LabOption } from "@/lib/lab";
 import { Activity, ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { locateSection } from "./LabSections";
@@ -307,7 +307,7 @@ export function Ledger({run,date,setDate}:{run:LabRun;date:string;setDate:(date:
   </section>;
 }
 
-export function Reference({data}:{data:LabData}) {
+export const Reference = memo(function Reference({data}:{data:LabData}) {
   const [period,pick]=useState<"36"|"60">("60");
   const [charge,setCost]=useState<"standard"|"stress">("standard");
   const ref=data.durability[charge], sample=ref.entries[period], r=ref.drawdowns.relative.longest;
@@ -336,7 +336,7 @@ export function Reference({data}:{data:LabData}) {
       <p className="footnote">常规每边佣金和滑点各 2.5 bp，压力分别为 5 和 10 bp，最低佣金 5 元。开盘成交受流动性约束，样本重叠，无法推算未来胜率。</p>
     </div>
   </details>;
-}
+});
 
 export function Method({data,p}:{data:LabData;p:Scenario}) {
   return <details className="panel lab-reference">

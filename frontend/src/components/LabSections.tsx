@@ -31,7 +31,6 @@ export default function LabSections() {
   useEffect(() => {
     const track = () => {
       const edge = (nav.current?.offsetHeight ?? 0) + 24;
-      // Changing the interval remounts the rolling-period panel.
       const current = sections.findLast(([id]) => {
         const node = document.getElementById(id);
         return node && node.getClientRects().length && node.getBoundingClientRect().top <= edge;

@@ -51,13 +51,13 @@ function Explanation({ run, compact = false }: { run: LabRun; compact?: boolean 
 }
 
 // On short screens neither side of the trigger has room for the example.
-const shortViewport = () => window.matchMedia("(max-height: 760px) and (max-width: 760px), (max-height: 580px)");
+const shortViewport = typeof window === "undefined" ? null :
+  window.matchMedia("(max-height: 760px) and (max-width: 760px), (max-height: 580px)");
 function subscribe(refresh: () => void) {
-  const check = shortViewport();
-  check.addEventListener("change", refresh);
-  return () => check.removeEventListener("change", refresh);
+  shortViewport?.addEventListener("change", refresh);
+  return () => shortViewport?.removeEventListener("change", refresh);
 }
-const isShort = () => shortViewport().matches;
+const isShort = () => shortViewport?.matches ?? false;
 const server = () => false;
 
 export default function StrategyHelp({ run }: { run: LabRun }) {

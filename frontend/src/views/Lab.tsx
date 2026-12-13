@@ -26,14 +26,15 @@ import { defaults, regionalDefaults, EQUITY, INVESTED, funds, fundColors, holdin
 const modelOptions = [["off","固定仓位"],["ai","AI 控仓"],["naive","近月控仓"]] as const;
 const mixOptions = [["base","股债金均衡"],["cross","跨市场分散"]] as const;
 const displays = [["nav","净值"],["dd","回撤"],["cash","现金"],["assets","资产"]] as const;
+const durations = [["12","一年"],["36","三年"],["60","五年"]] as const;
 type Display = (typeof displays)[number][0];
 const chartPoints=(run:LabRun,mode:string):Point[]=>mode==="dd"?run.drawdown:run.daily.map(row=>
   [row[0],mode==="cash"?row[2]*100/row[EQUITY]:mode==="assets"?row[EQUITY]/10000:row[1]]);
 
 const code=({params}: {params:Scenario})=>params.region??params.mix+"-"+params.model;
 
-// New amounts must update both ledgers and the four totals together. Defer
-// the charts and secondary comparisons, keeping stale controls inactive.
+// The headline results, chart and allocation belong to the same render.
+// Only defer lower sections that include the remaining comparison ledgers.
 function Analysis({run,other,children}: {run:LabRun;other:LabRun;children:ReactNode}) {
   const view=useMemo(()=>({run,other,children}),[run,other,children]);
   const displayed=useDeferredValue(view);
@@ -119,14 +120,10 @@ function CashFlows({run}:{run:LabRun}) {
   </section>;
 }
 
-function Holding({data,run,other}:{data:LabData;run:LabRun;other:LabRun}) {
-  const [duration,select]=useState<"12"|"36"|"60">(()=>{
-    const complete=data.entries.filter(e=>{
-      const d=data.closes[e.index][0];
-      return d>=run.stats.start&&d<=run.stats.end;
-    }).length-(run.stats.end===data.through?1:0);
-    return complete>=60?"60":complete>=36?"36":"12";
-  });
+function Holding({data,run,other,complete}:{data:LabData;run:LabRun;other:LabRun;complete:number}) {
+  const scope=run.params.start+run.params.end;
+  const [choice,select]=useState<{scope:string;term:(typeof durations)[number][0]}|null>(null);
+  const duration=choice?.scope===scope?choice.term:complete>=60?"60":complete>=36?"36":"12";
   const size=Number(duration);
   const paths=useMemo(()=>holdingWindows(run,data,size),[run,data,size]);
   const reference=useMemo(()=>holdingWindows(other,data,size),[other,data,size]);
@@ -140,7 +137,7 @@ function Holding({data,run,other}:{data:LabData;run:LabRun;other:LabRun}) {
   return <div className="split-panels lab-holding" id="lab-holding" tabIndex={-1} role="region" aria-label="持有风险">
     <section className="panel list-panel">
       <div className="row-between wrap"><h2>连续持有</h2>
-        <Segments label="滚动持有期" value={duration} set={select} items={[["12","一年"],["36","三年"],["60","五年"]]}/></div>
+        <Segments label="滚动持有期" value={duration} set={term=>select({scope,term})} items={durations}/></div>
       {n>0?<><dl className="stat-list">
         <div><dt>滚动年化中位数</dt><dd>{change(median)}</dd></div>
         <div><dt>最低年化</dt><dd>{change(ordered[0].annual)}</dd></div>
@@ -321,12 +318,12 @@ function Workspace({data,months,notice,response,regional,switching}:{data:LabDat
       <LabDifference run={run} other={other} swap={swap} canCompareStarts={completeMonths>36}
         data={data} basis={response.valuation?.["513500.SH"]}/>
     </div>
-    {!switching&&<><LabSections/>
-    <Analysis run={run} other={other}>
+    <LabSections/>
     <div className="overview-grid research-grid lab-main" id="lab-trend" tabIndex={-1} role="region" aria-label="收益走势">
       <History run={run} other={other} mode={mode} changeMode={changeMode}/><Allocation data={data} run={run}/>
     </div>
     <CashFlows run={run}/>
+    {!switching&&<Analysis run={run} other={other}>
     {regional?<RegionalComparison books={books.map(book=>book.read())} run={run} choose={allocate}/>:
       <Comparisons options={books} run={run} choose={choose}/>}
     {regional&&<RegionalEvidence data={data} run={run}/>}
@@ -337,7 +334,7 @@ function Workspace({data,months,notice,response,regional,switching}:{data:LabDat
       initial={prior?undefined:restore??undefined} review={(row,duration)=>{
         remember({params:p,compare,duration,selected:row.start});apply({...p,start:row.start,end:row.end});moveTo("lab-start");
       }}/>
-    <Holding key={start+end} data={data} run={run} other={other}/>
+    <Holding data={data} run={run} other={other} complete={completeMonths}/>
     <Annual run={run} other={other}/>
     {!regional&&<RiskEvidence data={data} run={run}/>}
     <Paper response={response}/>
@@ -345,7 +342,7 @@ function Workspace({data,months,notice,response,regional,switching}:{data:LabDat
     <Costs run={run}/>
     {!regional&&<Reference data={data}/>}
     <Method data={data} p={p}/>
-    </Analysis></>}
+    </Analysis>}
   </div>;
 }
 

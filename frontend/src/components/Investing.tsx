@@ -40,15 +40,23 @@ export function Message({ text, action }: { text: string; action?: () => void })
 }
 
 function chartGeometry(points: Point[], comparison?: Point[]) {
-  const nums = points.map(p => p[1]).concat(comparison?.map(p => p[1]) || []);
-  const min = Math.min(...nums);
-  const max = Math.max(...nums);
+  let min = Infinity, max = -Infinity;
+  for (const values of [points, comparison]) {
+    if (!values) continue;
+    for (let i = 0; i < values.length; i++) {
+      min = Math.min(min, values[i][1]);
+      max = Math.max(max, values[i][1]);
+    }
+  }
   const pad = (max - min) * 0.1 || Math.max(Math.abs(max) * 0.01, 0.001);
   const lower = min >= 0 ? Math.max(0, min - pad) : min - pad;
   const upper = max === 0 && min < 0 ? 0 : max + pad;
   const y = (n: number) => 200 * (upper - n) / (upper - lower);
   const x = (index: number) => 700 * index / Math.max(1, points.length - 1);
-  const path = (p: Point[]) => p.map(([, n], i) => (i ? "L" : "M") + x(i).toFixed(2) + "," + y(n).toFixed(2)).join("");
+  // Both series use the same trading dates. Keep each point, but format
+  // horizontal coordinates only once for this pair of SVG paths.
+  const coords = points.map((_, i) => (i ? "L" : "M") + Math.round(x(i) * 100) / 100 + ",");
+  const path = (p: Point[]) => p.map((row, i) => coords[i] + Math.round(y(row[1]) * 100) / 100).join("");
   const ticks = [upper, (upper + lower) / 2, lower];
   return { line: path(points), compare: comparison && path(comparison), x, y, ticks };
 }

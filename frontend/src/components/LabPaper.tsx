@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { Download, ArrowUp } from "lucide-react";
 import { locateSection } from "./LabSections";
 import { number, localTime } from "@/lib/investing";
@@ -32,7 +32,7 @@ function Results({state}:{state:Observation}) {
   </>;
 }
 
-export default function Paper({response}:{response:LabResponse}) {
+export default memo(function Paper({response}:{response:LabResponse}) {
   const {observation:state,observation_error:error,evidence,study}=response;
   const [selected,pick]=useState("");
   useEffect(()=>{
@@ -101,4 +101,4 @@ export default function Paper({response}:{response:LabResponse}) {
       response.observation_checking?"正在核对已保存的 AI 登记，完成后自动显示。上方历史回测可继续使用。":
       "暂无符合条件的盘前登记。日历或价格未通过核验时不会补写历史目标。"}</p>}
   </section>;
-}
+});
