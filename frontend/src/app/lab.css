@@ -17,7 +17,6 @@
 .lab .lab-main .chart-caption { font-size:13px; line-height:1.6; color:var(--muted); }
 .lab .lab-main .legend span:before { width:19px; }
 .lab-main .with-axis { margin-left:62px; }
-.lab-main .with-axis .ticks span:nth-child(even) { display:none; }
 .lab .lab-allocation { display:flex; flex-direction:column; gap:18px; }
 .lab-allocation time { color:var(--muted); font-size:14px; }
 .lab-weights { height:13px; display:flex; border-radius:4px; overflow:hidden; }
@@ -89,8 +88,6 @@ body:has(.lab-sheet[open]) { overflow:hidden; }
 @media(max-width:1170px) {
   .lab-controls { gap:8px; }
   .lab .lab-controls .segments button { padding-inline:10px; }
-  .lab .lab-main .with-axis .ticks span:nth-child(3),
-  .lab .lab-main .with-axis .ticks span:nth-child(7) { display:none; }
   .lab .lab-main { grid-template-columns:minmax(0,1fr) minmax(300px,.72fr); }
   .lab .legend { font-size:13px; }
   .lab .lab-diagnostics { grid-template-columns:minmax(0,1.25fr) minmax(300px,1fr); }

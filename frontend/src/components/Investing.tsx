@@ -59,15 +59,22 @@ export function SeriesChart({ points, comparison, label, digits = 3, unit = "", 
   const index = at === null ? null : Math.min(points.length - 1, at);
   const cursor = index === null ? null : points[index];
   const intraday = points[0][0].length === 5 && points[0][0].includes(":");
-  const year = points[0][0].slice(0, 4) !== points.at(-1)![0].slice(0, 4);
+  const acrossYears = !intraday && points.length >= 170 && points[0][0].slice(0, 4) !== points.at(-1)![0].slice(0, 4);
+  const last = points.length - 1;
+  const idx = index ?? last;
+  // The line and the time scale use the same observed sessions, including skipped holidays.
+  const divisions = last >= 16 ? 8 : last >= 8 ? 4 : last >= 4 ? 2 : 1;
   const key = (e: KeyboardEvent) => {
-    if (e.key === "Escape") setAt(null);
-    if (!["ArrowRight", "ArrowLeft", "Home", "End"].includes(e.key)) return;
+    if (e.key === "Escape") return setAt(null);
+    const step = e.shiftKey ? 5 : 1;
+    const changes: Record<string, number> = {
+      Home: -last, End: last, ArrowRight: step, ArrowUp: step, ArrowLeft: -step, ArrowDown: -step,
+      PageUp: 20, PageDown: -20,
+    };
+    if (!Object.hasOwn(changes, e.key) || e.altKey || e.ctrlKey || e.metaKey) return;
     e.preventDefault();
-    if (e.key === "End" || e.key === "Home") setAt(e.key === "End" ? points.length - 1 : 0);
-    else setAt(Math.max(0, Math.min(points.length - 1, (index ?? points.length - 1) + (e.key === "ArrowRight" ? 1 : -1))));
+    setAt(Math.max(0, Math.min(last, idx + changes[e.key])));
   };
-  const idx = index ?? points.length - 1;
   const left = (x(idx) / 7) + "%";
   const ratio = intraday && comparison && comparison[idx][1] > 0 && points[idx][1] > 0
     ? number(points[idx][1] / comparison[idx][1]) + " 倍" : null;
@@ -79,8 +86,9 @@ export function SeriesChart({ points, comparison, label, digits = 3, unit = "", 
   return <div className={axis ? "series with-axis" : "series"} role="slider" tabIndex={0} aria-label={label}
     aria-valuemin={0} aria-valuemax={points.length - 1} aria-valuenow={idx}
     aria-valuetext={points[idx][0] + " · " + number(points[idx][1], digits) + unit + (compareText ? " · " + compareText : "") + (ratio ? " · " + ratio : "")}
-    onKeyDown={key} onBlur={() => setAt(null)} onPointerLeave={() => setAt(null)}
-    onPointerDown={pointAt} onPointerMove={pointAt}>
+    onKeyDown={key} onBlur={() => setAt(null)} onPointerCancel={() => setAt(null)}
+    onPointerLeave={e => { if (e.pointerType !== "touch") setAt(null); }}
+    onPointerDown={e => { e.currentTarget.focus({ preventScroll: true }); pointAt(e); }} onPointerMove={pointAt}>
     <div className="plot">
       {axis && <div className="y-axis">{ticks.map((n, i) => <span key={i}>{number(n, digits)}{unit}</span>)}</div>}
       <svg width="100%" height="100%" viewBox="0 0 700 200" preserveAspectRatio="none" aria-hidden>
@@ -91,22 +99,31 @@ export function SeriesChart({ points, comparison, label, digits = 3, unit = "", 
         {[0, 50, 100, 150, 200].map(v => <path key={v} d={`M0 ${v}H700`} stroke="#cbd5e2"
           strokeDasharray={v === 200 ? "none" : "4 3"} vectorEffect="non-scaling-stroke" />)}
         <path d={line + "L700 200H0Z"} fill={`url(#${fill})`} />
-        {compare && <path d={compare} fill="none" stroke="#8690a3" strokeWidth="1.6" vectorEffect="non-scaling-stroke" />}
+        {compare && <path d={compare} fill="none" stroke="#65748c" strokeWidth="1.6" strokeDasharray="5 3" vectorEffect="non-scaling-stroke" />}
         <path d={line} fill="none" stroke="#1e42ed" strokeWidth="2" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
       </svg>
-      {cursor && <div className="chart-cursor" style={{ left }}>
-        <i style={{ top: `${y(cursor[1]) / 2}%` }} />
-        <div className={`chart-tooltip ${idx >= points.length / 2 ? "to-left" : ""}`}>
+      {cursor && <>
+        <div className="chart-cursor" style={{ left }}>
+          {comparison && <i className="comparison-dot" style={{ top: `${y(comparison[idx][1]) / 2}%` }} />}
+          <i style={{ top: `${y(cursor[1]) / 2}%` }} />
+        </div>
+        <div className={`chart-tooltip${comparison ? " paired" : ""}`}
+          style={{ left: idx > last / 2 ? `max(0px, ${left} - 10px - var(--tip))` : `min(100% - var(--tip), ${left} + 10px)` }}>
           <small>{cursor[0]}</small>
           <strong>{number(cursor[1], digits)}{unit}</strong>
           {comparison && <span>{compareText}</span>}
-          {ratio && <span>同期量比 {ratio}</span>}
+          {ratio && <span>量比 {ratio}</span>}
         </div>
-      </div>}
+      </>}
     </div>
-    <div className="ticks">{Array.from({ length: Math.min(9, points.length) }, (_, i) => {
-      const stamp = points[Math.round(i * (points.length - 1) / (Math.min(9, points.length) - 1))][0];
-      return <span key={stamp}>{intraday ? stamp : year && points.length > 300 ? stamp.slice(0, 7) : stamp.slice(5)}</span>;
+    <div className={acrossYears ? "ticks long" : "ticks"} aria-hidden>{Array.from({ length: divisions + 1 }, (_, i) => {
+      const session = Math.round(i * last / divisions);
+      const eighth = i * 8 / divisions;
+      const level = eighth % 2 ? 3 : eighth % 4 ? 2 : eighth % 8 ? 1 : 0;
+      const stamp = points[session][0];
+      return <span key={stamp} data-level={level} data-index={session} title={stamp} style={{ left: x(session) / 7 + "%" }}>
+        {intraday ? stamp : acrossYears ? stamp.slice(0, 7) : stamp.slice(5)}
+      </span>;
     })}</div>
   </div>;
 }
@@ -187,7 +204,7 @@ export function PricePanel({ chart, row, status, detail = false, loading }: {
     </div>
     {live ? <SampleAmounts samples={live} /> : amounts ? <TurnoverChart tape={amounts} /> : <>
       {loading && !points.length ? <Message text="读取收盘日线…" /> :
-        <SeriesChart points={points} axis={detail} label={`${name || ""} 收盘价，使用方向键切换日期`} />}
+        <SeriesChart key={code + "-" + range} points={points} axis label={`${name || ""} 收盘价，使用方向键切换日期`} />}
       {status && <div className="chart-caption row-between wrap">{status}
         {samples && <button className="text-btn" onClick={() => change("live")}>盘中同刻对比<ChevronRight /></button>}
         {tape && <button className="text-btn" onClick={() => change("closed")}>{samples ? "最近两日分时" : "对比同刻成交额"}<ChevronRight /></button>}

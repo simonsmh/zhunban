@@ -42,7 +42,7 @@
 .chart-panel { display: flex; flex-direction: column; min-height: 390px; }
 .legend { font-size: 14px; color: var(--muted); margin-top: 14px; }
 .legend span::before { content:""; display: inline-block; vertical-align: middle; height: 3px; width: 24px; background: #1e42ed; border-radius: 9px; margin-right: 7px; }
-.legend span + span::before { background: #8690a3; }
+.legend span + span::before { height: 2px; background: repeating-linear-gradient(to right, #65748c 0 5px, transparent 5px 8px); }
 .with-axis { margin-left: 58px; }
 .series:focus-visible { outline-width: 2px; outline-offset: 3px; border-radius: 3px; }
 .y-axis { position: absolute; right: calc(100% + 10px); top: -8px; bottom: -8px; display: flex; flex-direction: column;
@@ -98,7 +98,6 @@
   .research-grid, .etf .overview-grid { grid-template-columns: minmax(0,1.57fr) minmax(294px,1fr); }
   .list-panel { gap: 15px; }
   .stack .compact :is(td,th) { padding-inline: 8px; font-size: 13px; }
-  .research-grid .ticks span:nth-child(even), .etf .ticks span:nth-child(even) { display: none; }
   .research .split-panels { grid-template-columns: minmax(0,1fr); }
   .research .analysis-panel { gap: 9px; }
   .stat-list dt, .stat-list dd { font-size: 13px; }
@@ -138,11 +137,11 @@
   .preferences .tools { gap: 9px; }
   .preferences input[type=time] { max-width: 43%; padding-inline: 6px; }
   .stat-list dt, .stat-list dd { font-size: 14px; }
-  .chart-tooltip { min-width: 86px; padding: 6px 7px; font-size: 12px; }
+  .chart-tooltip { --tip: min(50% - 10px, 86px); padding: 6px 7px; font-size: 12px; }
+  .chart-tooltip.paired { --tip: min(50% - 10px, 124px); }
   .chart-tooltip strong { font-size: 16px; }
 }
 @media (max-width:430px) {
-  .with-axis .ticks span:nth-child(3), .with-axis .ticks span:nth-child(7) { display: none; }
   .legend { font-size: 12px; gap: 6px 12px; }
   .legend span::before { width: 14px; }
   .clean-table .table-link { min-height: 24px; }
@@ -405,7 +404,6 @@ details .contribution:hover, .attribution details[open] { background: #f8faff; }
   .overnight-grid { grid-template-columns: minmax(0,1.75fr) minmax(285px,1fr); }
 }
 @media (max-width: 1190px) {
-  .overnight-grid .ticks span:nth-child(even) { display: none; }
   .cohort dl { grid-template-columns: repeat(2,minmax(0,1fr)); }
 }
 @media (max-width: 690px) {
@@ -419,7 +417,6 @@ details .contribution:hover, .attribution details[open] { background: #f8faff; }
   .cohort dd { font-size: 18px; margin: 0; }
   .overnight-controls .muted { width: 100%; }
   .replay-pane .overnight-controls .segments button { font-size: 13px; padding-inline: 8px; }
-  .overnight-grid .ticks span:nth-child(3), .overnight-grid .ticks span:nth-child(7) { display:none; }
   .overnight-results .check { font-size: 13px; gap: 8px; flex-wrap: nowrap; }
 }
 @media (max-width: 370px) {
