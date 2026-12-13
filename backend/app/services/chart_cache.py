@@ -78,13 +78,40 @@ class SharedChartCache:
         except NETWORK_ERRORS as error:
             self._defer_retry(error)
             return None
-        if raw is None:
+        return self._decode(raw)
+
+    @staticmethod
+    def _decode(raw: bytes | str | None) -> dict[str, Any] | None:
+        if not isinstance(raw, (bytes, str)):
             return None
         try:
             payload = json.loads(raw)
         except (TypeError, ValueError):
             return None
         return payload if isinstance(payload, dict) else None
+
+    async def startup_charts(self, keys: list[str]) -> dict[str, dict[str, Any]]:
+        """Read the small set of closed index charts over a single warm TLS connection.
+
+        Only the startup task awaits this. Normal requests retain their own read budget.
+        Pipelines keep the original keys and expirations intact.
+        """
+        if not keys or len(keys) > MAX_READS:
+            return {}
+        self.start()
+        if self._warmup:
+            await asyncio.shield(self._warmup)
+        if self.status != "ready":
+            return {}
+        try:
+            async with self._client.pipeline(transaction=False) as pipe:
+                for key in keys:
+                    pipe.get(key)
+                values = await pipe.execute(raise_on_error=False)
+        except NETWORK_ERRORS as error:
+            self._defer_retry(error)
+            return {}
+        return {key: value for key, raw in zip(keys, values) if (value := self._decode(raw)) is not None}
 
     async def get_json(self, key: str) -> dict[str, Any] | None:
         if self.status != "ready":

@@ -43,7 +43,7 @@ from app.services.adapters import (
     usable_winner_quote,
 )
 from app.services.chart_cache import SharedChartCache
-from app.services.fuyao import AUCTION_END, AuctionQuote, FuyaoMarketData
+from app.services.fuyao import AUCTION_END, MARKET_INDICES, AuctionQuote, FuyaoMarketData
 from app.services.fund_minutes import MINUTES as SESSION_MINUTES
 
 logger = logging.getLogger(__name__)
@@ -239,9 +239,13 @@ def _verified_index_close(payload: dict[str, Any], code: str, reference: tuple[s
     try:
         rows = payload["intraday"]
         stamps = tuple(p["time"] for p in rows)
-        return (stamps == tuple(sorted(set(stamps)))
+        return (payload.get("source") in ("eastmoney_intraday", "tencent_intraday")
+                and isinstance(payload.get("name"), str)
+                and math.isfinite(payload["prev_close"]) and payload["prev_close"] > 0
+                and stamps == tuple(sorted(set(stamps)))
                 and tuple(t for t in stamps if "09:30" <= t <= "11:30" or t >= "13:01") == SESSION_MINUTES
-                and all(math.isfinite(p["price"]) and p["price"] > 0 for p in rows)
+                and all(math.isfinite(p["price"]) and p["price"] > 0 and math.isfinite(p["vwap"])
+                        and math.isfinite(p["volume"]) and p["volume"] >= 0 for p in rows)
                 and abs(rows[-1]["price"] - reference[1]) <= 0.010001)
     except (KeyError, IndexError, TypeError, ValueError):
         return False
@@ -290,6 +294,7 @@ class MarketDataService:
         self._kline_cache: TTLCache[str, dict[str, Any]] = TTLCache(maxsize=128, ttl=120)
         self._intraday_cache: TTLCache[str, dict[str, Any]] = TTLCache(maxsize=128, ttl=20)
         self._closed_indices: TTLCache[str, dict[str, Any]] = TTLCache(maxsize=6, ttl=6 * 3600)
+        self.index_cache_restore: dict[str, int] | None = None
         self._upstream_chart_misses: TTLCache[str, bool] = TTLCache(maxsize=128, ttl=2)
         self.latest_snapshot: MarketOverviewSnapshot = self._missing_snapshot()
         self.latest_snapshot.freshness_tag = "初始化中"
@@ -766,6 +771,40 @@ class MarketDataService:
             self._book_worker.cancel()
             await asyncio.gather(self._book_worker, return_exceptions=True)
 
+    def _shared_chart_key(self, key: str) -> str:
+        return f"zhunban:kline:v2:{self._fuyao.enabled}:{key}"
+
+    def _close_key(self, code: str, reference: tuple[str, float]) -> str:
+        return f"{self.scenario}:closed:{reference[0]}:{code}:{reference[1]:.4f}"
+
+    async def restore_index_closes(self) -> None:
+        """Reuse verified closed charts after a container replacement, without fetching upstream."""
+        self.index_cache_restore = None
+        shared = self.shared_chart_cache
+        if not shared:
+            return
+        start = asyncio.get_running_loop().time()
+        now = datetime.now(MARKET_TIMEZONE)
+        wanted = {}
+        for code, _ in MARKET_INDICES.values():
+            reference = _closed_index(self.latest_snapshot, code, now)
+            if reference:
+                key = self._close_key(code, reference)
+                wanted[self._shared_chart_key(key)] = (code, reference, key)
+        values = await shared.startup_charts(list(wanted))
+        hits = 0
+        for remote, payload in values.items():
+            code, reference, key = wanted[remote]
+            if (_closed_index(self.latest_snapshot, code, datetime.now(MARKET_TIMEZONE)) == reference
+                    and _verified_index_close(payload, code, reference)):
+                # A request that completed in the meantime already has a verified local result.
+                self._closed_indices.setdefault(key, payload)
+                hits += 1
+        self.index_cache_restore = {
+            "eligible": len(wanted), "verified": hits,
+            "elapsed_ms": round((asyncio.get_running_loop().time() - start) * 1000),
+        }
+
     async def get_kline_data(
         self,
         code: str,
@@ -792,7 +831,7 @@ class MarketDataService:
         reference = _closed_index(self.latest_snapshot, c_norm, now) if is_index and period == "intraday" else None
         if reference:
             cache = self._closed_indices
-            cache_key = f"{scenario}:closed:{reference[0]}:{c_norm}:{reference[1]:.4f}"
+            cache_key = self._close_key(c_norm, reference)
         cached = cache.get(cache_key)
         if cached is not None:
             return cached
@@ -805,7 +844,7 @@ class MarketDataService:
             if cached is not None:
                 return cached
             shared = self.shared_chart_cache
-            shared_key = f"zhunban:kline:v2:{self._fuyao.enabled}:{cache_key}"
+            shared_key = self._shared_chart_key(cache_key)
             if shared is not None:
                 cached = await shared.get(shared_key)
                 if cached is not None:

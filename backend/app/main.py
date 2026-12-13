@@ -283,6 +283,7 @@ async def lifespan(_app: FastAPI):
             market_service.shared_chart_cache.start()
         except (TypeError, ValueError):
             logger.warning("Invalid REDIS_URL. Using local market cache.")
+    charts_task = asyncio.create_task(market_service.restore_index_closes(), name="restore-closed-indices")
     # Worker tasks do all upstream IO, independent of the initial page and of each other.
     scheduler = AsyncIOScheduler(timezone=MARKET_TIMEZONE,
                                  job_defaults={"max_instances": 1, "coalesce": True, "misfire_grace_time": 30})
@@ -316,7 +317,8 @@ async def lifespan(_app: FastAPI):
         scheduler.shutdown(wait=False)
         restore_task.cancel()
         lab_task.cancel()
-        await asyncio.gather(restore_task, lab_task, return_exceptions=True)
+        charts_task.cancel()
+        await asyncio.gather(restore_task, lab_task, charts_task, return_exceptions=True)
         await market_service.stop()
         if market_service.shared_chart_cache:
             await market_service.shared_chart_cache.close()

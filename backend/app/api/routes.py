@@ -122,6 +122,7 @@ async def health() -> dict[str, Any]:
         "status": "ok",
         "ws_clients": ws_manager.active_count,
         "market_cache": status,
+        "index_cache_restore": market_service.index_cache_restore,
         "annual_history": research.projection,
         "scenario": market_service.scenario,
         "data_source": market_service.latest_snapshot.data_source,
