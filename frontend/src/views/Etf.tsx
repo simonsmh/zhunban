@@ -1,16 +1,16 @@
 "use client";
 
 import { useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useMemo, useState, type FormEvent } from "react";
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import Link from "@/components/WorkspaceLink";
-import { ArrowDown, ArrowUp, Bell, ChevronRight, Search, Star, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowLeftRight, ArrowUp, Bell, ChevronDown, ChevronRight, Maximize2, Minimize2, Search, Star, X } from "lucide-react";
 import FundPeers from "@/components/FundPeers";
 import { useSession } from "@/components/MarketProvider";
 import { GroupTable, Heading, Message, PricePanel, Refresh, Segments } from "@/components/Investing";
 import { amount, direction, localTime, number, percent, type Etfs, type EtfDisclosure, type EtfWatch, type Fund, type FundChart } from "@/lib/investing";
 import { request } from "@/lib/api";
 import { useBoard } from "@/lib/board";
-import { chartBatchURL, readFundChart, type ChartBatch } from "@/lib/fundCharts";
+import { chartBatchURL, fundChartKey, readFundChart, type ChartBatch } from "@/lib/fundCharts";
 import { constrainedNetwork } from "@/lib/network";
 import { refresh, useResource, useView } from "@/lib/resource";
 
@@ -19,10 +19,11 @@ const columns = [["price", "价格"], ["pct", "涨跌幅"], ["amount", "成交�
 type SortKey = typeof columns[number][0];
 type View = {
   tab: typeof tabs[number][0]; group: string; search: string; code: string;
-  sort: SortKey; desc: boolean; limit: number;
+  sort: SortKey; desc: boolean;
 };
 const watchURL = "/api/etf-watch";
 const authorize = () => window.dispatchEvent(new Event("zb:login"));
+const normalize = (text: string) => text.normalize("NFKC").toUpperCase().trim().replace(/^(SH|SZ)(\d{6})$/, "$2.$1");
 
 export default function EtfPage() {
   return <Suspense fallback={<Message text="读取 ETF 观察…" />}><Query /></Suspense>;
@@ -30,9 +31,10 @@ export default function EtfPage() {
 
 function Query() {
   const query = useSearchParams();
-  const code = query.get("code") || "";
+  const code = normalize(query.get("code") || "");
   const group = query.get("group") || "";
-  return <Board key={JSON.stringify([code, group])} code={code} group={group} />;
+  // A new code updates the detail pane in place, leaving the current list and its scroll position intact.
+  return <Board key={group} code={code} group={group} />;
 }
 
 function Board({ code, group }: { code: string; group: string }) {
@@ -42,16 +44,29 @@ function Board({ code, group }: { code: string; group: string }) {
   const allowed = session?.strategies.includes("long");
   const watches = useResource<{ items: EtfWatch[] }>(allowed ? watchURL : "", 30000);
   const byCode = useMemo(() => new Map(watches.data?.items.map(w => [w.symbol, w])), [watches.data]);
-  const [stored, keep] = useView<View>("etf", { tab: "groups", group: "", code: "", search: "", sort: "amount", desc: true, limit: 24 });
-  const [entered, edit] = useState<View | null>(() => (code || group)
-    ? { ...stored, code, group, tab: group ? "funds" : "groups", search: "", limit: 24 } : null);
+  const [stored, keep] = useView<View>("etf", { tab: "groups", group: "", code: "", search: "", sort: "amount", desc: true });
+  const [entered, edit] = useState<View | null>(() => group
+    ? { ...stored, group, tab: "funds", search: "" } : null);
   const view = entered || stored;
+  const [offlineCode, setOfflineCode] = useState<string | null>(null);
+  const active = offlineCode ?? code;
+  const [expandedFor, expand] = useState<string | null>(null);
+  const expanded = expandedFor === active;
+  const [volume, setVolume] = useState(false);
+  const search = useRef<HTMLInputElement>(null);
+  const results = useRef<HTMLDivElement>(null);
+  const detailPane = useRef<HTMLDivElement>(null);
+  const origin = useRef<{ button: HTMLElement; top: number; scrollTop: number; scrollLeft: number } | null>(null);
   function change(patch: Partial<View>) {
     const next = { ...view, ...patch };
     keep(next);
     if (entered) edit(next);
+    if (!("code" in patch)) results.current?.querySelector(".table-scroll")?.scrollTo(0, 0);
   }
-  const selected = board?.items.find(f => f.thscode === (view.code || board.anchor.thscode));
+
+  const selected = board?.items.find(f => active
+    ? f.thscode === active || f.thscode.slice(0, 6) === active
+    : f.thscode === (view.code || board.anchor.thscode));
   const isAnchor = selected?.thscode === board?.anchor.thscode;
   // Only load archived series after entering a fund list. Keep live prices on the lighter board feed.
   const version = view.tab !== "groups" && board?.chart_version && !constrainedNetwork() ? board.chart_version : "";
@@ -63,38 +78,116 @@ function Board({ code, group }: { code: string; group: string }) {
     !isAnchor && selected && batch?.version === version && version ? readFundChart(batch, selected) : undefined,
     [isAnchor, selected, batch, version]);
   // While the pack is in flight, or in data-saving mode, fetch this chart independently.
-  const asOf = selected?.last_date || (board?.slot === "15:00" ? board.date : board?.previous_date);
-  const key = selected && !isAnchor && !local ? "/api/etfs/" + selected.thscode + "?as_of=" + (asOf || "")
-    + "&minutes=" + (board?.turnover_as_of || "") + "-" + (board?.turnover_count || 0) : "";
-  const available = Boolean(board);
-  useEffect(() => {
-    if (!available || (!group && !code)) return;
-    const target = location.hash === "#disclosure" && document.getElementById("disclosure")
-      ? "disclosure" : group ? "etf-list" : "etf-detail";
-    const frame = requestAnimationFrame(() => document.getElementById(target)
-      ?.scrollIntoView({ block: "start", behavior: "instant" }));
-    return () => cancelAnimationFrame(frame);
-  }, [available, group, code]);
+  const key = selected && board && !isAnchor && !local ? fundChartKey(selected, board) : "";
   const detail = useResource<FundChart>(key, 600000);
   const chart = isAnchor ? board?.anchor : local || detail.data;
-  const query = view.search.normalize("NFKC").trim().toUpperCase();
+  const reload = () => Promise.all([resource.refresh(), detail.refresh(), watches.refresh()]);
+
+  const terms = normalize(view.search);
   const rows = useMemo(() => {
-    const result = (board?.items || []).filter(f =>
-      (view.tab !== "watch" || byCode.has(f.thscode)) &&
-      (view.group === "research" ? f.research : !view.group || view.group === f.group) &&
-      (!query || (f.thscode + " " + f.name + " " + f.group).toUpperCase().includes(query)));
+    const words = terms.split(/\s+/);
+    const result = (board?.items || []).filter(f => {
+      if (view.tab === "watch" && !byCode.has(f.thscode)) return false;
+      if (view.group === "research" ? !f.research : view.group && view.group !== f.group) return false;
+      if (!terms) return true;
+      const profile = board?.profiles?.items[f.thscode];
+      const text = normalize([f.thscode, f.name, f.group, profile?.name, profile?.target].join(" "));
+      return words.every(word => text.includes(word));
+    });
     return result.sort((a, b) => {
       const x = a[view.sort], y = b[view.sort];
       if (x == null && y == null) return a.thscode.localeCompare(b.thscode);
       if (x == null || y == null) return x == null ? 1 : -1;
       return (view.desc ? y - x : x - y) || a.thscode.localeCompare(b.thscode);
     });
-  }, [query, board, byCode, view.group, view.sort, view.desc, view.tab]);
-  const reload = () => Promise.all([resource.refresh(), detail.refresh(), watches.refresh()]);
-  const choose = (item: Fund) => {
+  }, [terms, board, byCode, view.group, view.sort, view.desc, view.tab]);
+
+  // The archive has a hash router. Its local selections should never rewrite the file URL.
+  function navigate(symbol: string) {
+    if (location.hash.startsWith("#/")) return setOfflineCode(symbol);
+    const url = new URL(location.href);
+    url.hash = "";
+    if (symbol) url.searchParams.set("code", symbol);
+    else url.searchParams.delete("code");
+    if (symbol && !active) history.pushState({ fromFundList: true }, "", url);
+    else history.replaceState({ fromFundList: Boolean(symbol && history.state?.fromFundList) }, "", url);
+  }
+  function choose(item: Fund, button?: HTMLElement) {
+    if (button) {
+      const table = button.closest(".table-scroll");
+      origin.current = { button, top: window.scrollY, scrollTop: table?.scrollTop ?? 0, scrollLeft: table?.scrollLeft ?? 0 };
+    }
     change({ code: item.thscode });
-    document.getElementById("etf-detail")?.scrollIntoView({ block: "start" });
-  };
+    if (active === item.thscode) {
+      expand(null);
+      window.scrollTo({ top: 0, behavior: "instant" });
+      detailPane.current?.focus({ preventScroll: true });
+    } else navigate(item.thscode);
+  }
+  function back() {
+    change({ code: selected?.thscode || "" });
+    if (!origin.current && results.current) origin.current = { button: results.current, top: 0, scrollTop: 0, scrollLeft: 0 };
+    if (history.state?.fromFundList) history.back();
+    else navigate("");
+  }
+  const available = !!board;
+  useLayoutEffect(() => {
+    if (!available) return;
+    if (active) {
+      const disclosure = location.hash.endsWith("#disclosure") && document.getElementById("disclosure");
+      if (disclosure) {
+        disclosure.focus({ preventScroll: true });
+        disclosure.scrollIntoView({ block: "start", behavior: "instant" });
+        return;
+      }
+      window.scrollTo({ top: 0, behavior: "instant" });
+      if (!results.current?.offsetWidth || !results.current.contains(document.activeElement)) {
+        detailPane.current?.focus({ preventScroll: true });
+      }
+    } else if (origin.current) {
+      const { button, top, scrollTop, scrollLeft } = origin.current;
+      origin.current = null;
+      window.scrollTo({ top, behavior: "instant" });
+      const target = button.isConnected ? button : results.current;
+      target?.closest(".table-scroll")?.scrollTo(scrollLeft, scrollTop);
+      target?.focus({ preventScroll: true });
+      if (target !== results.current) target?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+    } else if (group) window.scrollTo({ top: 0, behavior: "instant" });
+  }, [active, available, group]);
+
+  function filter(value: string) {
+    const switching = Boolean(active && !results.current?.offsetWidth);
+    const tab = !switching && view.tab === "watch" && allowed ? "watch" : "funds";
+    change({ tab, group: switching ? "" : view.group, search: value });
+    if (switching) {
+      origin.current = null;
+      navigate("");
+    }
+  }
+  function handleResultsKey(event: KeyboardEvent) {
+    if (event.nativeEvent.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
+    if (!["ArrowDown", "ArrowUp", "Enter", "Home", "End"].includes(event.key)) return;
+    const buttons = Array.from(results.current?.querySelectorAll<HTMLButtonElement>(".fund-name, .group-table .table-link") || []);
+    if (event.target === search.current && event.key === "Enter" && terms && rows[0]) {
+      event.preventDefault();
+      choose(rows[0], buttons[0]);
+      return;
+    }
+    const index = buttons.indexOf(event.target as HTMLButtonElement);
+    if (index >= 0 && (event.key === "Home" || event.key === "End")) {
+      event.preventDefault();
+      buttons.at(event.key === "Home" ? 0 : -1)?.focus();
+      return;
+    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    if (index < 0 && event.target !== search.current) return;
+    const target = event.key === "ArrowDown" ? buttons[index + 1] : index === 0 ? search.current : buttons[index - 1];
+    if (target) {
+      event.preventDefault();
+      target.focus();
+    }
+  }
+  const unavailable = view.tab === "watch" && !allowed;
   return <div className="stack etf">
     <Heading title="ETF 观察" subtitle={board?.date ? board.date + " · " + board.slot + (board.slot === "15:00" ? " 收盘" : " 盘中抽样") : "同步行情中"}>
       <Refresh run={reload} busy={resource.busy} />
@@ -102,69 +195,95 @@ function Board({ code, group }: { code: string; group: string }) {
     {(resource.error || board?.error || board?.stale) &&
       <div className="warning" role="status">{resource.error || board?.error || "交易日或报价时间待核验，以下为最近快照"}</div>}
     {board ? <>
-      {view.code && !selected && <div className="warning">当前目录没有此基金<button className="text-btn" onClick={() => change({code: ""})}>重置选择</button></div>}
-      {selected && <div className="overview-grid" id="etf-detail">
-        <PricePanel key={"price-" + selected.thscode} row={selected} chart={chart} detail
-          loading={isAnchor ? !chart?.points?.length && board.refreshing : !chart && !detail.error}
-          status={detail.error || (chart?.points.length ? "日线截至 " + chart.points.at(-1)![0] + " · " + chart.source :
-            board.refreshing || (!isAnchor && !chart) ? "正在同步日线" : "暂无日线")} />
-        <FundInfo key={"info-" + selected.thscode} row={selected} board={board} watch={byCode.get(selected.thscode)}
-          canSee={!!allowed} canWrite={!!(allowed && session?.actions.includes("write"))}
-          loaded={Boolean(watches.data) && !watches.error} />
-      </div>}
-      {selected && (selected.research || selected.supplement) &&
-        <Disclosure key={selected.thscode} fund={selected} info={board.disclosures?.[selected.thscode]} />}
-      {selected && <FundPeers board={board} current={selected} choose={choose} />}
-      <section className="panel list-panel" id="etf-list">
-        <div className="row-between wrap">
-          <Segments items={tabs} value={view.tab} label="ETF 列表"
-            set={tab => change({tab, search:"", group:"", limit:24})} />
-          <span className="muted">{board.refreshing && "同步中 · "}{board.covered} / {board.items.length} 只有效 · {board.groups.length} 组{board.retired > 0 && " · " + board.retired + " 只清算"}</span>
-        </div>
-        {watches.error && <div className="warning">{watches.error} · 自选状态待核验</div>}
-        {view.tab === "groups" ? <GroupTable board={board} choose={g => change({ group:g.name, tab:"funds", limit:24 })} /> :
-          view.tab === "watch" && !allowed ?
-            <div className="empty">自选和提醒请使用在线工作台。<button className="text-btn" onClick={authorize}>查看说明</button></div> :
-          <>
-            <div className="tools">
-              <label className="search"><Search /><input type="search" aria-label="搜索基金" placeholder="基金简称或代码"
-                value={view.search} onChange={e => change({search: e.target.value, limit:24})} /></label>
-              <select aria-label="筛选分组" value={view.group} onChange={e => change({group:e.target.value,limit:24})}>
-                <option value="">全部分组</option>
-                <option value="research">年化研究标的</option>
-                {board.groups.map(g => <option key={g.name}>{g.name}</option>)}
-              </select>
-              {(query || view.group) && <button className="text-btn" onClick={() => change({group:"",search:"",limit:24})}><X />清除筛选</button>}
-              <span className="muted">{rows.length} 只</span>
-            </div>
-            {rows.length ? <div className="table-scroll"><table className="clean-table funds">
-              <thead><tr><th>基金 / 代码</th><th>分组</th>
-                {columns.map(([name, label]) => <th key={name} aria-sort={view.sort !== name ? "none" : view.desc ? "descending" : "ascending"}>
-                  <button onClick={() => change({sort:name,desc:view.sort !== name || !view.desc,limit:24})}>
-                    {label}{view.sort === name && (view.desc ? <ArrowDown /> : <ArrowUp />)}
-                  </button>
-                </th>)}
-                <th>基线成交额</th>
-              </tr></thead>
-              <tbody>{rows.slice(0, view.limit).map(row => <tr key={row.thscode} data-selected={selected === row}>
-                <td><button className="fund-name" onClick={() => choose(row)}>
-                  {byCode.has(row.thscode) && <Star fill="currentColor" aria-label="已自选" />}
-                  {row.name}<small>{row.thscode}{row.research && " · 研究标的"}{row.retirement ? " · 停牌清算" : row.price == null && (row.last_date ? " · 截至 " + row.last_date : " · 暂缺")}</small>
-                </button></td>
-                <td>{row.group}</td><td>{number(row.price,3)}</td><td className={direction(row.pct)}>{percent(row.pct)}</td>
-                <td>{amount(row.amount)}</td><td>{row.ratio == null ? "—" : number(row.ratio) + "×"}</td>
-                <td>{amount(row.base)}</td>
-              </tr>)}</tbody>
-            </table></div> : <Message text={view.tab === "watch" && !watches.data && !watches.error ? "读取自选…" :
-              view.tab === "watch" && !byCode.size ? "尚无自选。在基金详情设置提醒阈值并加入自选。" : "没有匹配的基金"} />}
-            {view.limit < rows.length && <button className="button more" onClick={() => change({limit:view.limit + 40})}>
-              再显示 {Math.min(40,rows.length - view.limit)} 只</button>}
-          </>}
-        <p className="footnote">股票 ETF 目录更新于 {board.catalog_date}，按名称匹配分组，另含黄金、国债和跨境宽基 ETF。{board.profiles && "跟踪标的与两项费率核对于 " + board.profiles.as_of + "。"}分组涨跌按有效成交额加权。
-          同期量比使用可比基金的成交额之和，基线为 {board.previous_date || "上一交易日"} {board.slot}。
-          盘中每 10 分钟抽样，同花顺扶摇优先，腾讯行情补全。前一交易日优先取同刻快照，缺失时取与日线核对过的东财或腾讯分时累计额，偏差超过 60 秒留空。
-          {board.turnover_count > 0 && "已核对 " + board.turnover_count + " 只基金的两日分时成交额。"}成交额不代表资金净流入。</p>
-      </section>
+      {watches.error && <div className="warning" role="status">{watches.error} · 自选状态待核验</div>}
+      {(active || view.code) && !selected && <div className="warning">当前目录没有此基金<button className="text-btn" onClick={back}>重置选择</button></div>}
+      <div className="fund-work" data-detail={!!(selected && active)} data-expanded={expanded}>
+        <section className="panel list-panel fund-directory" id="etf-list" aria-label="基金清单" onKeyDown={handleResultsKey}>
+          <div className="fund-lookup">
+            <button type="button" className="text-btn fund-back" onClick={back}><ArrowLeft />返回列表</button>
+            <label className="search"><Search aria-hidden /><input ref={search} type="search" aria-label="搜索基金"
+              placeholder="代码、名称或跟踪标的" aria-describedby="fund-search-help"
+              autoComplete="off" enterKeyHint="search" value={view.search}
+              onFocus={e => { if (!results.current?.offsetWidth) e.currentTarget.select(); }}
+              onChange={e => filter(e.target.value)} /></label>
+            <span className="sr-only" id="fund-search-help">输入后自动筛选，可用上下方向键选择，按回车查看基金详情。</span>
+            <button type="button" className="button fund-expand" aria-expanded={expanded}
+              onClick={() => expand(expanded ? null : active)}>{expanded ? <><Minimize2 />收起清单</> : <><Maximize2 />展开清单</>}</button>
+          </div>
+          <div className="fund-results" ref={results} tabIndex={-1}>
+            <Segments items={tabs} value={view.tab} label="ETF 列表"
+              set={tab => change({ tab, search: "", group: "" })} />
+            {selected && view.tab === "groups" && <button className="fund-current" type="button" onClick={e => choose(selected, e.currentTarget)}>
+              <span>{selected.name} <small>{selected.thscode}</small></span>
+              <span className="text-btn">查看行情<ChevronRight /></span>
+            </button>}
+            {view.tab === "groups" ? <>
+              <div className="fund-count muted">{board.refreshing && "同步中 · "}{board.covered} / {board.items.length} 只有效 · {board.groups.length} 组{board.retired > 0 && " · " + board.retired + " 只清算"}</div>
+              <GroupTable board={board} choose={g => {
+                change({ group: g.name, tab: "funds" });
+                requestAnimationFrame(() => results.current?.querySelector<HTMLButtonElement>(".fund-name")?.focus({ preventScroll: true }));
+              }} />
+            </> : unavailable ?
+              <div className="empty">自选和提醒请使用在线工作台。<button className="text-btn" onClick={authorize}>查看说明</button></div> :
+            <>
+              <div className="tools fund-filters">
+                <select aria-label="筛选分组" value={view.group} onChange={e => change({group:e.target.value})}>
+                  <option value="">全部分组</option>
+                  <option value="research">年化研究标的</option>
+                  {board.groups.map(g => <option key={g.name}>{g.name}</option>)}
+                </select>
+                {(terms || view.group) && <button className="text-btn" onClick={() => change({group:"",search:""})}><X />清除筛选</button>}
+                <span className="muted" role="status">{rows.length} 只</span>
+                {rows.length > 0 && <button type="button" className="text-btn fund-columns" aria-controls="fund-quotes"
+                  onClick={() => setVolume(!volume)}><ArrowLeftRight />{volume ? "看涨跌" : "看量比"}</button>}
+              </div>
+              {rows.length ? <div className="table-scroll" tabIndex={0} aria-label="基金行情列表">
+                <table className="clean-table funds" id="fund-quotes" data-volume={volume}>
+                  <thead><tr><th>基金 / 代码</th>
+                    {columns.map(([name, label]) => <th key={name} aria-sort={view.sort !== name ? "none" : view.desc ? "descending" : "ascending"}>
+                      <button onClick={() => change({sort:name,desc:view.sort !== name || !view.desc})}>
+                        {label}{view.sort === name && (view.desc ? <ArrowDown /> : <ArrowUp />)}
+                      </button>
+                    </th>)}
+                    <th>基线成交额</th><th>分组</th>
+                  </tr></thead>
+                  <tbody>{rows.map(row => <tr key={row.thscode} data-selected={selected === row}
+                    onClick={e => choose(row, e.currentTarget.querySelector("button") ?? undefined)}>
+                    <td><button type="button" className="fund-name" aria-current={selected === row || undefined}>
+                      {byCode.has(row.thscode) && <Star fill="currentColor" aria-label="已自选" />}
+                      {row.name}<small>{row.thscode}{row.research && " · 研究标的"}{row.retirement ? " · 停牌清算" : row.price == null && (row.last_date ? " · 截至 " + row.last_date : " · 暂缺")}</small>
+                    </button>{row.group !== view.group && <small className="fund-row-group">分组 · {row.group}</small>}</td>
+                    <td>{number(row.price,3)}</td><td className={direction(row.pct)}>{percent(row.pct)}</td>
+                    <td>{amount(row.amount)}<small className="fund-row-base">基线 {amount(row.base)}</small></td>
+                    <td>{row.ratio == null ? "—" : number(row.ratio) + "×"}</td>
+                    <td>{amount(row.base)}</td><td>{row.group}</td>
+                  </tr>)}</tbody>
+                </table>
+              </div> : <Message text={view.tab === "watch" && !watches.data && !watches.error ? "读取自选…" :
+                view.tab === "watch" && !byCode.size ? "尚无自选。在基金详情中点击「加入自选」。" : "没有匹配的基金"} />}
+              {!rows.length && (view.group || view.tab === "watch") &&
+                <button className="button more" onClick={() => change({group:"",tab:"funds"})}>
+                  {terms ? "在全部基金中搜索" : "查看全部基金"}</button>}
+            </>}
+          </div>
+        </section>
+        {selected && <div className="stack fund-detail" id="etf-detail" ref={detailPane} tabIndex={-1} role="region" aria-label={selected.name + " 基金详情"}>
+          <PricePanel key={"price-" + selected.thscode} row={selected} chart={chart} detail
+            loading={isAnchor ? !chart?.points?.length && board.refreshing : !chart && !detail.error}
+            status={detail.error || (chart?.points.length ? "日线截至 " + chart.points.at(-1)![0] + " · " + chart.source :
+              board.refreshing || (!isAnchor && !chart) ? "正在同步日线" : "暂无日线")} />
+          <FundInfo key={"info-" + selected.thscode} row={selected} board={board} watch={byCode.get(selected.thscode)}
+            canSee={!!allowed} canWrite={!!(allowed && session?.actions.includes("write"))}
+            loaded={Boolean(watches.data) && !watches.error} />
+          <FundPeers key={board.profiles?.items[selected.thscode]?.target} board={board} current={selected} choose={choose} />
+          {(selected.research || selected.supplement) &&
+            <Disclosure key={selected.thscode} fund={selected} info={board.disclosures?.[selected.thscode]} />}
+        </div>}
+      </div>
+      <p className="footnote">股票 ETF 目录更新于 {board.catalog_date}，按名称匹配分组，另含黄金、国债和跨境宽基 ETF。{board.profiles && "跟踪标的与两项费率核对于 " + board.profiles.as_of + "。"}分组涨跌按有效成交额加权。
+        同期量比使用可比基金的成交额之和，基线为 {board.previous_date || "上一交易日"} {board.slot}。
+        盘中每 10 分钟抽样，同花顺扶摇优先，腾讯行情补全。前一交易日优先取同刻快照，缺失时取与日线核对过的东财或腾讯分时累计额，偏差超过 60 秒留空。
+        {board.turnover_count > 0 && "已核对 " + board.turnover_count + " 只基金的两日分时成交额。"}成交额不代表资金净流入。</p>
     </> : <Message text={resource.error || "正在读取分组与日线…"} action={resource.error ? resource.refresh : undefined} />}
   </div>;
 }
@@ -174,15 +293,23 @@ function FundInfo({ row, board, watch, canSee, canWrite, loaded }: {
 }) {
   const [busy, pending] = useState(false);
   const [status, note] = useState("");
+  const [editing, setEditing] = useState(false);
+  const form = useRef<HTMLFormElement>(null);
+  const move = watch?.move_pct ?? 2;
+  const ratio = watch?.volume_ratio ?? 1.5;
+  useLayoutEffect(() => {
+    if (editing) form.current?.scrollIntoView({ block: "nearest", behavior: "instant" });
+  }, [editing]);
   async function update(event?: FormEvent<HTMLFormElement>) {
     event?.preventDefault();
     const fields = event && new FormData(event.currentTarget);
-    const thresholds = fields && { move_pct:Number(fields.get("pct")), volume_ratio:Number(fields.get("ratio")) };
+    const thresholds = fields && { move_pct:Number(fields.get("pct") ?? move), volume_ratio:Number(fields.get("ratio") ?? ratio) };
     pending(true);
     note("");
     try {
       await request(watchURL + "/" + row.thscode, fields ? { method:"PUT", body:JSON.stringify(thresholds) } : {method:"DELETE"});
       await refresh(watchURL, true);
+      setEditing(false);
       note(fields ? "已保存自选与提醒阈值" : "已移出自选");
     } catch { note("未能保存，请核对权限与阈值后重试"); }
     finally { pending(false); }
@@ -195,37 +322,48 @@ function FundInfo({ row, board, watch, canSee, canWrite, loaded }: {
     {canWrite && watch && <button type="button" className="button" onClick={() => update()} disabled={busy}>移出自选</button>}
     {status && <p role="status" className="footnote">{status}</p>}
   </section>;
-  const sampled = row.sampled;
   return <section className="panel fund-info">
-    <div className="row-between"><h2>{row.group}</h2>
-      <span className="muted">{sampled ? "盘中优先采样" : "盘中补充采样"}</span></div>
-    <dl className="facts">
-      <div><dt>同期量比</dt><dd>{row.ratio == null ? "—" : number(row.ratio) + "×"}</dd></div>
-      <div><dt>基线成交额</dt><dd>{amount(row.base)}</dd></div>
-    </dl>
-    <p className="footnote">{row.price == null ? "当前时点无报价，未计入统计" : (row.source + " · " + (row.timestamp ? localTime(row.timestamp,true) : board.date + " " + board.slot))}</p>
-    {row.research && <Link className="text-btn" href="/research#forward">查看年化模型配置<ChevronRight /></Link>}
-    {row.supplement && <>
-      <a className="warning" href="#disclosure">跨境 ETF 有交易时差和溢价风险，查看公告与净值<ChevronRight /></a>
-      <div className="tools"><Link prefetch={false} className="text-btn" href="/research#diversification">跨市场分散<ChevronRight /></Link>
-        <Link prefetch={false} className="text-btn" href="/research#replication">同指数复核<ChevronRight /></Link></div>
-    </>}
-    {row.base_source && <p className="footnote">基线来自{row.base_source} · {localTime(row.base_timestamp || undefined, true)}</p>}
+    <div className="fund-figures">
+      <div><h2>{row.group}</h2><span className="muted">{row.sampled ? "盘中优先采样" : "盘中补充采样"}</span></div>
+      <dl className="facts">
+        <div><dt>同期量比</dt><dd>{row.ratio == null ? "—" : number(row.ratio) + "×"}</dd></div>
+        <div><dt>基线成交额</dt><dd>{amount(row.base)}</dd></div>
+      </dl>
+    </div>
+    <div className="footnote">{row.price == null ? "当前时点无报价，未计入统计" : (row.source + " · " + (row.timestamp ? localTime(row.timestamp,true) : board.date + " " + board.slot))}
+      {row.base_source && <span>基线来自{row.base_source} · {localTime(row.base_timestamp || undefined, true)}</span>}</div>
+    {row.supplement && <a className="warning" href="#disclosure">跨境 ETF 有交易时差和溢价风险，查看公告与净值<ChevronRight /></a>}
     <hr />
-    {canWrite && loaded ? <form key={JSON.stringify(watch)} onSubmit={update}>
-      <div className="tools">
-        <label>涨跌幅绝对值 %<input name="pct" type="number" min="0.1" max="30" step="0.01" required defaultValue={watch?.move_pct ?? 2} /></label>
-        <label>同期量比 ×<input name="ratio" type="number" min="1.01" max="100" step="0.01" required defaultValue={watch?.volume_ratio ?? 1.5} /></label>
-      </div>
-      <div className="tools">
-        <button className="button" disabled={busy}><Star fill={watch ? "currentColor" : "none"} />{watch ? "保存阈值" : "加入自选"}</button>
+    {canWrite && loaded ? <form ref={form} key={JSON.stringify(watch)} onSubmit={update}>
+      <div className="tools fund-actions">
+        {!editing && !watch && <button className="button primary" disabled={busy}><Star />加入自选</button>}
+        {watch && <span className="fund-saved"><Star fill="currentColor" />已自选</span>}
+        <button type="button" className="text-btn" disabled={busy} aria-expanded={editing}
+          onClick={() => setEditing(!editing)}>提醒阈值 <span>±{move}% · 量比 {ratio}×</span><ChevronDown /></button>
         {watch && <button type="button" className="text-btn" disabled={busy} onClick={() => update()}>移出自选</button>}
       </div>
+      {editing && <>
+        <div className="tools">
+          <label>涨跌幅绝对值 %<input name="pct" type="number" min="0.1" max="30" step="0.01" required defaultValue={move} /></label>
+          <label>同期量比 ×<input name="ratio" type="number" min="1.01" max="100" step="0.01" required defaultValue={ratio} /></label>
+        </div>
+        <div className="tools">
+          <button className="button primary" disabled={busy}>{watch ? "保存阈值" : "加入自选"}</button>
+          <button type="button" className="text-btn" disabled={busy} onClick={() => setEditing(false)}>取消</button>
+        </div>
+      </>}
     </form> : canSee ? <p className="muted">{!loaded ? "等待自选同步" : watch ?
       "已自选 · 涨跌幅 ±" + watch.move_pct + "% · 量比 " + watch.volume_ratio + "×" : "当前账户只能查看自选"}</p> :
       <button className="button" onClick={authorize}><Star />自选功能说明</button>}
     {status && <p role="status" className="footnote">{status}</p>}
-    <Link href="/alerts" className="text-btn"><Bell />订阅 ETF 提醒<ChevronRight /></Link>
+    <div className="tools fund-links">
+      <Link href="/alerts" className="text-btn"><Bell />订阅 ETF 提醒<ChevronRight /></Link>
+      {row.research && <Link className="text-btn" href="/research#forward">查看年化模型配置<ChevronRight /></Link>}
+      {row.supplement && <>
+        <Link prefetch={false} className="text-btn" href="/research#diversification">跨市场分散<ChevronRight /></Link>
+        <Link prefetch={false} className="text-btn" href="/research#replication">同指数复核<ChevronRight /></Link>
+      </>}
+    </div>
   </section>;
 }
 
@@ -239,7 +377,7 @@ function Disclosure({ fund, info }: { fund: Fund; info?: EtfDisclosure }) {
     <span>{item.date} · {item.tags.join("、")}</span>
     <a href={item.url} target="_blank" rel="noopener noreferrer">{item.title} ↗</a>
   </li>;
-  return <section id="disclosure" className="panel disclosure" aria-label={fund.name + " 公告与单位净值"}>
+  return <section id="disclosure" tabIndex={-1} className="panel disclosure" aria-label={fund.name + " 公告与单位净值"}>
     <div>
       <div className="row-between wrap"><h2>收盘价与单位净值</h2><span className="tag neutral">事后比较</span></div>
       {basis ? <>

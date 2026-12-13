@@ -1,12 +1,13 @@
 "use client";
 
 import { useRef, useState, type ReactNode } from "react";
-import { Activity, ArrowRight, Check, ChevronDown } from "lucide-react";
+import { Activity, ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
+import { locateSection } from "./LabSections";
 import { Segments } from "@/components/Investing";
 import { direction, number, percent } from "@/lib/investing";
 import { fundColors as colors, funds, methods, mixes, symbols, mixWeights, modelRows, type LabData, type LabRun, type Mix, type Model, type Scenario } from "@/lib/lab";
 import { REGION_PROTOCOL, regionLabels } from "@/lib/regions";
-import { costLabels, freqLabels } from "./LabControls";
+import { costLabels, freqLabels, planName } from "./LabControls";
 
 export function change(n:number|null,unit="%") {
   return <span className={direction(n)}>{unit==="%" ? percent(n) : n===null ? "—" : (n>0?"+":"")+number(n)+unit}</span>;
@@ -52,31 +53,68 @@ export function Allocation({data,run}:{data:LabData;run:LabRun}) {
   </section>;
 }
 
+type Stats = LabRun["stats"];
+type Metric = { group:string; title:string; value:(s:Stats)=>ReactNode };
+export function ScenarioTable({books,run,choose}:{books:LabRun[];run:LabRun;choose:(book:LabRun)=>void}) {
+  const [group,setGroup]=useState("main");
+  const regional=!!run.params.region;
+  const annual=run.stats.annual_pct!==null;
+  const columns:Metric[]=[
+    {group:"main",title:annual?"扣费年化":"累计收益",value:s=>change(s.annual_pct??s.return_pct)},
+    {group:"main",title:"最大回撤",value:s=>change(s.drawdown_pct)},
+    {group:"cash",title:"扣费盈亏（元）",value:s=>change(s.profit,"")},
+    {group:"cash",title:"期末资产（元）",value:s=>number(s.ending_value)},
+    {group:"rate",title:annual?"累计收益":"扣费年化",value:s=>change(annual?s.return_pct:s.annual_pct)},
+    {group:"rate",title:"资金加权年化",value:s=>change(s.xirr_pct)},
+    {group:"risk",title:"年化波动",value:s=>fmt(s.volatility_pct)},
+    {group:"risk",title:"夏普",value:s=>number(s.sharpe)},
+    regional?{group:"cost",title:"日均股票占比",value:s=>fmt(s.stock_pct??null)}
+      :{group:"cost",title:"收缩次数",value:s=>s.scaled_count+" / "+s.decisions},
+    {group:"cost",title:"总成本（元）",value:s=>number(s.slippage+s.commission)},
+  ];
+  return <>
+    <div className="row-between wrap">
+      <h2 id={regional?"lab-regional-compare":"lab-same"}>{regional?"三种分配方式":"同条件对照"}</h2>
+      <select aria-label="对比指标" value={group} onChange={e=>setGroup(e.target.value)}>
+        <option value="main">收益和回撤</option>
+        <option value="cash">盈亏和资产</option>
+        <option value="rate">收益率</option>
+        <option value="risk">波动和夏普</option>
+        <option value="cost">仓位和成本</option>
+      </select>
+    </div>
+    <div className="table-scroll" data-metrics={group}>
+      <table className="clean-table numeric compact">
+        <thead><tr><th>{regional?"股票分配":"组合与仓位"}</th>
+          {columns.map(c=><th scope="col" key={c.title} data-extra={c.group!==group}>{c.title}</th>)}
+        </tr></thead>
+        <tbody>{books.map(book=>{
+          const selected=book===run,{mix,model,region}=book.params;
+          return <tr key={region||mix+model} data-selected={selected} onClick={()=>choose(book)}>
+            <td><button type="button" aria-pressed={selected}>
+              {region?regionLabels[region]:<span>{mixes[mix]}<small>{methods[model]}</small></span>}
+              {selected?<Check/>:<ArrowRight/>}
+            </button></td>
+            {columns.map(c=><td key={c.title} data-extra={c.group!==group}>{c.value(book.stats)}</td>)}
+          </tr>;
+        })}</tbody>
+      </table>
+    </div>
+    <div className="lab-comparison-choice row-between wrap">
+      <span aria-live="polite">已选 {planName(run.params)}</span>
+      <button type="button" className="text-btn" onClick={()=>locateSection("lab-trend")}>查看走势<ArrowRight/></button>
+    </div>
+  </>;
+}
+
 type Results = {books:LabRun[];run:LabRun;choose:(mix:Mix,model:Model)=>void};
 export function Comparisons({books,run,choose}:Results) {
   const p=run.params, ai=books.find(b=>b.params.mix===p.mix&&b.params.model==="ai")!;
   const fixed=books.find(b=>b.params.mix===p.mix&&b.params.model==="off")!;
   const diff=relative(ai.stats.annual_pct,fixed.stats.annual_pct);
   const delta=ai.stats.drawdown_pct-fixed.stats.drawdown_pct;
-  return <section className="panel list-panel lab-compare" aria-labelledby="lab-same">
-    <div className="row-between wrap"><h2 id="lab-same">同条件对照</h2>
-      <span className="muted">点选方案查看曲线与明细</span></div>
-    <div className="table-scroll">
-      <table className="clean-table numeric compact">
-        <thead><tr><th>组合与仓位</th><th>扣费年化</th><th>最大回撤</th><th>年化波动</th><th>夏普</th>
-          <th>累计收益</th>{p.monthlyContribution>0&&<th>资金加权年化</th>}<th>收缩次数</th><th>总成本（元）</th><th>期末资产（元）</th></tr></thead>
-        <tbody>{books.map(b=>{
-          const selected=b===run, s=b.stats, mix=b.params.mix,model=b.params.model;
-          return <tr key={mix+model} data-selected={selected} onClick={()=>choose(mix,model)}>
-            <td><button type="button" aria-pressed={selected}><span>{mixes[mix]}<small>{methods[model]}</small></span>
-              {selected?<Check/>:<ArrowRight/>}</button></td>
-            <td>{change(s.annual_pct)}</td><td>{change(s.drawdown_pct)}</td><td>{fmt(s.volatility_pct)}</td>
-            <td>{number(s.sharpe)}</td><td>{change(s.return_pct)}</td>{p.monthlyContribution>0&&<td>{change(s.xirr_pct)}</td>}<td>{s.scaled_count} / {s.decisions}</td>
-            <td>{number(s.slippage+s.commission)}</td><td>{number(s.ending_value)}</td>
-          </tr>;
-        })}</tbody>
-      </table>
-    </div>
+  return <section className="panel list-panel lab-compare" id="lab-compare" tabIndex={-1} aria-labelledby="lab-same">
+    <ScenarioTable books={books} run={run} choose={book=>choose(book.params.mix,book.params.model)}/>
     <p className="footnote">{mixes[p.mix]}采用 AI 控仓，相对固定仓位的{diff===null?"累计收益差为 ":"年化差为 "}
       {change(diff??ai.stats.return_pct-fixed.stats.return_pct," 个百分点")}，最大回撤{Math.abs(delta)<.005?
         "持平":(delta>0?"变浅 ":"加深 ")+number(Math.abs(delta))+" 个百分点"}。收缩次数指调仓目标低于原配置的次数，含因整手约束未成交的情况。
@@ -190,32 +228,69 @@ export function Ledger({run,date,setDate}:{run:LabRun;date:string;setDate:(date:
   const {stats:s,params:p}=run;
   const d=run.decisions.find(t=>t.date===date)??run.decisions.at(-1)!;
   const day=run.daily.find(r=>r[0]===d.date)!;
-  return <section className="panel list-panel" id="lab-orders">
+  const index=run.decisions.indexOf(d);
+  const rows=symbols.flatMap((symbol,i)=>{
+    if (!mixWeights(p)[i]) return [];
+    const t=run.trades.find(item=>item[0]===d.date&&item[1]===symbol);
+    const short=d.shortfalls.find(v=>v[0]===symbol),blocked=d.blocked.some(v=>v[0]===symbol);
+    const limit=d.limited?.find(v=>v[0]===symbol);
+    const reason=blocked?"开盘受限":[
+      limit&&(limit[4]===null?"缺前日成交额":(limit[1]>0?"限量少买 ":"限量少卖 ")+number(Math.abs(limit[1]),0)+" 份"),
+      short&&"资金少买 "+number(short[1],0)+" 份",
+    ].filter(Boolean).join(" · ");
+    const status=reason||(t?"已模拟成交":"无需调仓");
+    return [{symbol,name:funds[i],weight:d.weights?.[i],target:number(d.targets[i],0),quantity:t?.[2],
+      opening:number(t?.[3],3),execution:number(t?.[4],6),commission:number(t?.[5]),
+      units:number(day[4+i] as number,0),status,reason}];
+  });
+  return <section className="panel list-panel" id="lab-orders" tabIndex={-1} aria-label="调仓明细">
     <div className="row-between wrap"><h2>调仓明细</h2>
-      <select aria-label="调仓日期" value={d.date} onChange={e=>setDate(e.target.value)}>
-        {run.decisions.slice().reverse().map(t=><option key={t.date} value={t.date}>
-          {t.date}{t.blocked.length?" · 开盘受限":""}{t.limited?.length?" · 限量":""}{t.shortfalls.length?" · 现金不足":""}
-        </option>)}</select>
+      <div className="order-dates">
+        <button className="icon-btn" aria-label="上一次调仓" type="button" disabled={index===0}
+          onClick={()=>setDate(run.decisions[index-1].date)}><ChevronLeft/></button>
+        <div className="lab-period">
+          <span aria-hidden>{d.date}<ChevronDown/></span>
+          <select aria-label="调仓日期" value={d.date} onChange={e=>setDate(e.target.value)}>
+            {run.decisions.slice().reverse().map(t=><option key={t.date} value={t.date}>
+              {t.date}{t.blocked.length?" · 开盘受限":""}{t.limited?.length?" · 限量":""}{t.shortfalls.length?" · 现金不足":""}
+            </option>)}
+          </select>
+        </div>
+        <button className="icon-btn" aria-label="下一次调仓" type="button" disabled={index===run.decisions.length-1}
+          onClick={()=>setDate(run.decisions[index+1].date)}><ChevronRight/></button>
+      </div>
     </div>
     <p className="muted">{freqLabels[p.frequency]}调仓 · {d.signal} 收盘信号 · 目标投入 {fmt(d.multiplier*100)} · 前收现金 ¥{number(d.pre_cash)}{d.contribution>0&&" · 当日追加 ¥"+number(d.contribution)}</p>
-    <div className="table-scroll"><table className="clean-table numeric compact">
+    <div className="table-scroll order-table"><table className="clean-table numeric compact">
       <thead><tr><th>基金</th>{p.region&&<th>目标比例</th>}<th>目标份额</th><th>成交份额</th><th>开盘价</th><th>含滑点成交价</th>
         <th>佣金（元）</th><th>成交后份额</th><th>执行情况</th></tr></thead>
-      <tbody>{symbols.map((symbol,i)=>{
-        if (!mixWeights(p)[i]) return null;
-        const t=run.trades.find(item=>item[0]===d.date&&item[1]===symbol);
-        const short=d.shortfalls.find(v=>v[0]===symbol),blocked=d.blocked.some(v=>v[0]===symbol);
-        const limit=d.limited?.find(v=>v[0]===symbol);
-        const result=blocked?"开盘受限":[
-          limit&&(limit[4]===null?"缺前日成交额":(limit[1]>0?"限量少买 ":"限量少卖 ")+number(Math.abs(limit[1]),0)+" 份"),
-          short&&"资金少买 "+number(short[1],0)+" 份",
-        ].filter(Boolean).join(" · ");
-        return <tr key={symbol}><td>{funds[i]}<small>{symbol}</small></td>{d.weights&&<td>{d.weights[i]}%</td>}<td>{number(d.targets[i],0)}</td>
-          <td>{t?(t[2]>0?"+":"")+number(t[2],0):"—"}</td><td>{number(t?.[3],3)}</td>
-          <td>{number(t?.[4],6)}</td><td>{number(t?.[5])}</td><td>{number(day[4+i] as number,0)}</td>
-          <td>{result||(t?"已模拟成交":"无需调仓")}</td></tr>;
-      })}</tbody>
+      <tbody>{rows.map(row=><tr key={row.symbol}>
+        <td>{row.name}<small>{row.symbol}</small></td>
+        {p.region&&<td>{row.weight}%</td>}<td>{row.target}</td>
+        <td>{row.quantity?(row.quantity>0?"+":"")+number(row.quantity,0):"—"}</td>
+        <td>{row.opening}</td><td>{row.execution}</td><td>{row.commission}</td>
+        <td>{row.units}</td><td>{row.status}</td>
+      </tr>)}</tbody>
     </table></div>
+    <div className="order-cards">
+      {rows.map(row=><details key={row.symbol}>
+        <summary>
+          <span>{row.name}<small>{row.symbol}</small></span>
+          <span>{row.quantity?(row.quantity>0?"买入 ":"卖出 ")+number(Math.abs(row.quantity),0)+" 份":row.reason?"未成交":"无需调仓"}
+            <small data-warning={!!row.reason}>{row.reason||"调仓后 "+row.units+" 份"}</small>
+          </span>
+          <ChevronDown/>
+        </summary>
+        <dl>
+          <Stat label="目标份额">{row.target}{p.region&&"（"+row.weight+"%）"}</Stat>
+          <Stat label="成交后份额">{row.units}</Stat>
+          <Stat label="开盘价（元）">{row.opening}</Stat>
+          <Stat label="含滑点成交价（元）">{row.execution}</Stat>
+          <Stat label="佣金（元）">{row.commission}</Stat>
+          <Stat label="执行情况">{row.status}</Stat>
+        </dl>
+      </details>)}
+    </div>
     {d.limited?.map(([symbol,remaining,request,cap,before,price])=>{
       const missing=d.shortfalls.find(row=>row[0]===symbol)?.[1]??0;
       return <p key={symbol} className="footnote">

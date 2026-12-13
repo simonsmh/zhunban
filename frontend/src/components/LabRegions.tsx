@@ -5,7 +5,7 @@ import { ArrowLeft, ArrowLeftRight } from "lucide-react";
 import { number } from "@/lib/investing";
 import { fundColors, type LabData, type LabRun } from "@/lib/lab";
 import { regionalSignals, regionLabels, type Region, type RegionalSignal } from "@/lib/regions";
-import { change } from "./LabEvidence";
+import { change, ScenarioTable } from "./LabEvidence";
 
 export const regionOptions=[["fixed","两地均分"],["ai","AI 分配"],["naive","近月分配"]] as const;
 
@@ -38,25 +38,8 @@ export function RegionalComparison({books,run,choose}:{books:LabRun[];run:LabRun
   const [fixed,ai,naive]=books;
   const metric=(book:LabRun)=>book.stats.annual_pct??book.stats.return_pct;
   const delta=metric(ai)-metric(naive);
-  return <section className="panel list-panel lab-compare" aria-labelledby="lab-regional-compare">
-    <div className="row-between wrap"><h2 id="lab-regional-compare">三种分配方式</h2>
-      <span className="muted">点击方案查看曲线和成交</span></div>
-    <div className="table-scroll">
-      <table className="clean-table numeric compact">
-        <thead><tr><th>股票分配</th><th>扣费年化</th><th>最大回撤</th><th>资金加权年化</th><th>累计收益</th>
-          <th>日均股票占比</th><th>年化波动</th><th>成本（元）</th><th>期末资产（元）</th></tr></thead>
-        <tbody>{books.map(b=>{
-          const s=b.stats, rule=b.params.region!;
-          return <tr key={rule} data-selected={b===run} onClick={()=>choose(rule)}>
-            <td><button type="button" aria-pressed={b===run}>{regionLabels[rule]}</button></td>
-            <td>{change(s.annual_pct)}</td><td>{change(s.drawdown_pct)}</td><td>{change(s.xirr_pct)}</td>
-            <td>{change(s.return_pct)}</td><td>{number(s.stock_pct)}%</td>
-            <td>{s.volatility_pct===null?"—":number(s.volatility_pct)+"%"}</td>
-            <td>{number(s.cost)}</td><td>{number(s.ending_value)}</td>
-          </tr>;
-        })}</tbody>
-      </table>
-    </div>
+  return <section className="panel list-panel lab-compare" id="lab-compare" tabIndex={-1} aria-labelledby="lab-regional-compare">
+    <ScenarioTable books={books} run={run} choose={book=>choose(book.params.region!)}/>
     <p className="footnote">AI 分配的{ai.stats.annual_pct===null?"累计收益":"扣费年化"}减去两地均分为 {change(metric(ai)-metric(fixed)," 个百分点")}，
       减去近月分配为 {change(delta," 个百分点")}。日均股票占比按实际模拟持仓计算，现金、整手限制和价格变动会使它偏离 40%。
       下方可换建仓月比较，整段收益更高不代表每个起点都更好。</p>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useState, type FormEvent, type ReactNode, type Ref } from "react";
 import { Download, RotateCcw, SlidersHorizontal, X } from "lucide-react";
 import { defaults, regionalDefaults, EQUITY, FLOW, INVESTED, PROFIT, methods, mixes, mixWeights, liquidityLevels, symbols, validParams, type LabData, type LabRun, type Scenario } from "@/lib/lab";
 import { number } from "@/lib/investing";
@@ -12,12 +12,17 @@ export const planName = (p:Scenario) => p.region?regionLabels[p.region]:mixes[p.
 export const costLabels = {open:"当日卖款可用",prefunded:"仅用前收现金"};
 export const freqLabels = {monthly:"每月",quarterly:"每季"};
 
-export function Sheet({title,icon,children,onClose,pressed}:{
+export function Sheet({title,icon,children,onClose,pressed,trigger}:{
   title:string;icon:ReactNode;pressed?:boolean;children:(close:()=>void)=>ReactNode;onClose?:()=>void;
+  trigger?:Ref<HTMLButtonElement>;
 }) {
   const [sheet, bind] = useState<HTMLDialogElement|null>(null);
   return <>
-    <button className="button" type="button" aria-haspopup="dialog" aria-pressed={pressed} onClick={()=>sheet?.showModal()}>
+    <button ref={trigger} className="button" type="button" aria-haspopup="dialog" aria-pressed={pressed} onClick={()=>{
+      if (!sheet) return;
+      sheet.showModal();
+      sheet.scrollTo({top:0});
+    }}>
       {icon}{title}
     </button>
     <dialog ref={bind} aria-label={title} className="lab-sheet" onClose={onClose}
@@ -32,8 +37,8 @@ export function Sheet({title,icon,children,onClose,pressed}:{
   </>;
 }
 
-type ConfigProps = {data:LabData;months:string[];p:Scenario;apply:(p:Scenario)=>void;resetComparison:()=>void};
-export function Parameters({p,months,data,apply,resetComparison}:ConfigProps) {
+type ConfigProps = {data:LabData;months:string[];p:Scenario;apply:(p:Scenario)=>void;resetComparison:()=>void;trigger?:Ref<HTMLButtonElement>};
+export function Parameters({p,months,data,apply,resetComparison,trigger}:ConfigProps) {
   const [nonce,reset] = useState(0);
   const [error,showError] = useState("");
   const canLimit=data.entries.every(e=>e.prior_amount);
@@ -57,16 +62,22 @@ export function Parameters({p,months,data,apply,resetComparison}:ConfigProps) {
     if (!validParams(next,months)) { showError("起始月应早于或等于结束月，请核对设置。"); return; }
     apply(next); close();
   }
-  return <Sheet title="回测参数" icon={<SlidersHorizontal/>} onClose={()=>{reset(n=>n+1);showError("");}}>
-    {close=><form key={nonce+JSON.stringify(p)} onSubmit={e=>submit(e,close)}>
+  return <Sheet title="回测参数" icon={<SlidersHorizontal/>} trigger={trigger} onClose={()=>{reset(n=>n+1);showError("");}}>
+    {close=><form className="lab-config" key={nonce+JSON.stringify(p)} onSubmit={e=>submit(e,close)}>
       <fieldset>
-        <legend>区间与资金</legend>
+        <legend>投资时间与金额</legend>
         <div className="lab-fields">
           <label>起始月<select name="start" defaultValue={p.start}>{months.map(m=><option key={m}>{m}</option>)}</select></label>
           <label>结束月<select name="end" defaultValue={p.end}>{months.map(m=><option key={m}>{m}</option>)}</select></label>
           <label>初始本金（元）<input type="number" name="capital" defaultValue={p.capital} min={10000} max={1000000} step={1} required inputMode="numeric"/></label>
           <label>每月追加（元）<input type="number" min={0} max={100000} step={1} required name="monthlyContribution"
             defaultValue={p.monthlyContribution} inputMode="numeric"/></label>
+        </div>
+        <p>初始投入 1 万至 100 万元。从次月起，每月首个交易日可追加 0 至 10 万元。</p>
+      </fieldset>
+      <fieldset>
+        <legend>调仓规则</legend>
+        <div className="lab-fields">
           <label>调仓频率<select name="frequency" defaultValue={p.frequency} disabled={!!p.region}>
             <option value="monthly">月首交易日</option><option value="quarterly">季首交易日</option></select></label>
           <label>买入可用资金<select name="funding" defaultValue={p.funding}>
@@ -76,7 +87,7 @@ export function Parameters({p,months,data,apply,resetComparison}:ConfigProps) {
           </select></label>
           <label>年化波动目标（%）<input type="number" min={6} max={16} step="0.5" required name="budgetPct" defaultValue={p.budgetPct} inputMode="decimal"/></label></>}
         </div>
-        <p>本金 1 万至 100 万元。次月起每月首个交易日开盘前追加 0 至 10 万元。{p.region?
+        <p>{p.region?
           "两地分配按月调仓，股票目标合计 40%，参数与常规回测分开设置。":
           "季度调仓时，未到调仓日的追加款保留为现金。目标仅用于 AI 和近月控仓，实际波动可能更高。"}</p>
       </fieldset>
@@ -98,8 +109,9 @@ export function Parameters({p,months,data,apply,resetComparison}:ConfigProps) {
         </div>
         <p>按前一交易日成交额和收盘价算可交易手数，未成交部分不追单。启用后缺前日成交额则跳过该笔。实际开盘可能成交更少。</p>
       </fieldset>}
-      {error && <p role="alert" className="warning">{error}</p>}
-      <div className="lab-actions"><button type="button" className="text-btn"
+      <div className="lab-actions">
+        {error && <p role="alert" className="warning">{error}</p>}
+        <button type="button" className="text-btn"
         onClick={()=>{apply(p.region?regionalDefaults(data):defaults(data));resetComparison();close();}}><RotateCcw/>恢复默认</button>
         <button type="button" className="button" onClick={close}>取消</button><button type="submit" className="button primary">应用参数</button>
       </div>

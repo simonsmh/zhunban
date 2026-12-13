@@ -331,9 +331,16 @@ export interface Report {
 }
 export interface Research { report: Report | null; expected_date: string | null; error: string | null }
 
+// Reuse ICU formatters while repainting an entire quote book or switching strategies.
+const priceFormats = new Map<number, Intl.NumberFormat>();
 export function number(value: number | null | undefined, digits = 2) {
-  return value == null || !Number.isFinite(value) ? "—" :
-    value.toLocaleString("zh-CN", {minimumFractionDigits: digits, maximumFractionDigits: digits});
+  if (value == null || !Number.isFinite(value)) return "—";
+  let format = priceFormats.get(digits);
+  if (!format) {
+    format = new Intl.NumberFormat("zh-CN", {minimumFractionDigits: digits, maximumFractionDigits: digits});
+    priceFormats.set(digits, format);
+  }
+  return format.format(value);
 }
 export function percent(value: number | null | undefined, digits = 2) {
   return value == null ? "—" : `${value > 0 ? "+" : ""}${number(value, digits)}%`;
@@ -345,11 +352,9 @@ export function amount(value?: number | null) {
 export function direction(value?: number | null) {
   return value == null || !value ? "" : value > 0 ? "positive" : "negative";
 }
+const clock = {timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", hourCycle: "h23"} as const;
+const timeFormat = new Intl.DateTimeFormat("zh-CN", clock);
+const datedTimeFormat = new Intl.DateTimeFormat("zh-CN", {...clock, month:"2-digit", day:"2-digit"});
 export function localTime(iso?: string, withDate = false) {
-  if (!iso) return "—";
-  const date = new Date(iso);
-  return new Intl.DateTimeFormat("zh-CN", {
-    timeZone: "Asia/Shanghai", ...(withDate ? { month: "2-digit", day: "2-digit" } as const : {}),
-    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-  }).format(date);
+  return iso ? (withDate ? datedTimeFormat : timeFormat).format(new Date(iso)) : "—";
 }

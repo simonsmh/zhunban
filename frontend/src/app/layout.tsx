@@ -4,6 +4,10 @@ import "./workspace.css";
 import "./investing.css";
 import "./lab.css";
 import "./cross-sources.css";
+import "./short-work.css";
+import "./news-work.css";
+import "./fund-work.css";
+import "./market-work.css";
 import { MarketProvider } from "@/components/MarketProvider";
 import { AppShell } from "@/components/AppShell";
 

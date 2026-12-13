@@ -1,11 +1,15 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import {
   AlertOctagon,
   AlertTriangle,
+  ArrowDown,
   CheckCircle2,
   ChevronDown,
+  Clock3,
   ExternalLink,
   Plus,
   RefreshCw,
@@ -19,14 +23,81 @@ import { api } from "@/lib/api";
 import { useResource, refresh, invalidate } from "@/lib/resource";
 import { fmtAlertTime } from "@/lib/format";
 import { useMarket, useSession } from "@/components/MarketProvider";
-import { Heading } from "@/components/Investing";
+import { Heading, Segments } from "@/components/Investing";
 import { LocalKlineChart } from "@/components/LocalKlineChart";
-import { ModalOverlay } from "@/components/ModalOverlay";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { OrderbookDepth } from "@/components/OrderbookDepth";
 import { fmtNumber, fmtSignedPct, fmtTimeShort, pctColorClass } from "@/lib/format";
 import type { WatchlistCandidatesResponse, WatchlistItem, WatchlistResponse } from "@/lib/types";
 
 const CANDIDATE_BATCH_STORAGE_KEY = "zhunban.watchlist.candidate-batch";
+const triggerModes = [["MODE_A_SWEEP", "A扫板"], ["MODE_B_SEAL", "B回封"]] as const;
+
+type PlanMessage = { text: string; warning?: boolean; recorded?: boolean; planId?: number };
+
+function PlanFeedback({ message }: { message: PlanMessage }) {
+  return <div role="status" className={`flex flex-wrap items-center gap-2 px-4 py-2.5 rounded-xl border text-xs font-semibold animate-enter ${message.warning ? "bg-amber-50 border-amber-200 text-amber-800" : "bg-emerald-50 border-emerald-200 text-emerald-800"}`}>
+    {message.warning ? <AlertTriangle className="w-4 h-4 shrink-0" /> : <CheckCircle2 className="w-4 h-4 shrink-0" />}
+    <span>{message.text}</span>
+    {message.recorded && <Link className="text-btn" href="/portfolio">查看持仓</Link>}
+  </div>;
+}
+
+// A link from an alert can arrive before the current plan has loaded.
+function PlanAnchor({ items }: { items: WatchlistItem[] }) {
+  const code = useSearchParams().get("code");
+  const match = items.find(item => item.stock_code === code);
+  useEffect(() => {
+    if (match?.id === undefined) return;
+    const target = document.getElementById("plan-" + match.id);
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "start" });
+  }, [match?.id]);
+  if (!code || !/^\d{6}$/.test(code) || match) return null;
+  return <p role="status" className="muted">当前交易日的预案中没有 {code}。</p>;
+}
+
+function PlanStatus({ data, writable, canRecord, ready, marketBlocked }: {
+  data: WatchlistResponse;
+  writable: boolean;
+  canRecord: boolean;
+  ready: boolean;
+  marketBlocked: boolean;
+}) {
+  const count = data.items.length;
+  const pending = data.items.filter(item => item.auction_status === "PENDING").length;
+  const offHours = data.risk.cycle_label === "非交易时段";
+  const status = !data.trade_date ? "交易日历待确认，暂缓添加预案" :
+    offHours ? "非交易时段，暂停信号" :
+    data.is_snapshot_delayed ? "行情延迟，暂停信号" :
+    marketBlocked ? "大盘风控已暂停信号" :
+    !data.auction_ready ? "竞价核对前暂停信号" :
+    pending > 0 ? pending + " 只待竞价核对" :
+    count ? "已核对竞价" : "可核对竞价";
+
+  return <section className="panel plan-status" aria-labelledby="plan-heading">
+    <div className="row-between wrap">
+      <h2 id="plan-heading">当日预案<small>{count} 只</small></h2>
+      <span className="muted"><Clock3 aria-hidden />{status}</span>
+    </div>
+    {!count ? <p>{writable ? "还没有预案。可从下方候选加入，或点“添加预案标的”搜索股票。" : "该账户暂无预案。"}</p> :
+      <div className="row-between wrap">
+        <p>{data.auction_ready ? "当前单票仓位上限 " + data.effective_single_cap + "%" :
+          "请在目标交易日 09:25 后核对竞价。"}{data.cooling_off_active && " 冷静期内单票上限减半。"}</p>
+        <a href="#selected-plans" className="text-btn">查看预案明细<ArrowDown aria-hidden /></a>
+      </div>}
+    <p className="footnote">
+      {!writable && data.trade_date && "当前账户不可修改预案。"}
+      {!canRecord ? "当前账户不可记录持仓。" : <>
+        {!count && !data.auction_ready && "目标交易日 09:25 后核对竞价。"}
+        {count > 0 && data.auction_ready && !ready && !marketBlocked && !data.is_snapshot_delayed &&
+          "正在等待账户和市场风控核验。"}
+        竞价、盘口和风控通过后才能记录持仓，不会下单。
+      </>}
+    </p>
+    <Suspense fallback={null}><PlanAnchor items={data.items} /></Suspense>
+  </section>;
+}
 
 function readCandidateBatchId(): string | null {
   try {
@@ -54,10 +125,12 @@ export default function WatchlistPage() {
     overview?.risk.cycle_label === "非交易时段" ? 30000 : 3000);
   const writable = mayWrite && !!data?.trade_date;
   const [showAddModal, setShowAddModal] = useState(false);
+  const stockInput = useRef<HTMLInputElement>(null);
+  const sharesInput = useRef<HTMLInputElement>(null);
   const [targetId, setOrderTarget] = useState<number | null>(null);
   const orderTarget = data?.items.find(item => item.id === targetId);
-  const ready = !!(canRecord && !error && overview?.private_account && data && !data.risk.risk_p0_veto
-    && !overview.risk.risk_p0_veto && !data.is_snapshot_delayed);
+  const marketBlocked = !!(data?.risk.risk_p0_veto || overview?.risk.risk_p0_veto);
+  const ready = !!(canRecord && !error && overview?.private_account && data && !marketBlocked && !data.is_snapshot_delayed);
   const eligible = (item: WatchlistItem) => Boolean(ready && item.live && !item.live.stale
     && !item.live.p0_blocked && item.live.status !== "REVERSE_VETO" && item.is_active
     && ["VALID", "WARN_HIGH_OPEN"].includes(item.auction_status));
@@ -67,7 +140,7 @@ export default function WatchlistPage() {
   const [syncingAuction, setSyncingAuction] = useState(false);
   const [lookingUp, setLookingUp] = useState(false);
   const [expandedL5, setExpandedL5] = useState<Record<number, boolean>>({});
-  const [feedback, setFeedback] = useState<{ text: string; warning?: boolean } | null>(null);
+  const [feedback, setFeedback] = useState<PlanMessage | null>(null);
   const [symbolMatches, setSymbolMatches] = useState<Array<{ stock_code: string; stock_name: string }>>([]);
   const [candidates, setCandidates] = useState<WatchlistCandidatesResponse | null>(null);
   const [candidatesLoading, setCandidatesLoading] = useState(true);
@@ -75,7 +148,7 @@ export default function WatchlistPage() {
   const [selectedCandidates, setSelectedCandidates] = useState<string[]>([]);
   const [pendingCandidates, setPendingCandidates] = useState<string[]>([]);
   const [candidateBatchId, setCandidateBatchId] = useState<string | null>(null);
-  const [batchFeedback, setBatchFeedback] = useState<{ text: string; errors?: Record<string, string> } | null>(null);
+  const [batchFeedback, setBatchFeedback] = useState<{ text: string; errors?: Record<string, string>; joined?: boolean } | null>(null);
   const candidateRequest = useRef(0);
   const addCandidatePending = useRef(false);
 
@@ -91,6 +164,12 @@ export default function WatchlistPage() {
   });
 
   const load = useCallback(() => refresh("/api/watchlist", true), []);
+
+  useEffect(() => {
+    if (!feedback?.recorded) return;
+    const clear = setTimeout(() => setFeedback(null), 5000);
+    return () => clearTimeout(clear);
+  }, [feedback]);
 
   const loadCandidates = useCallback(async () => {
     const request = ++candidateRequest.current;
@@ -146,7 +225,7 @@ export default function WatchlistPage() {
           items: previous.items.map((item) => joined.has(item.stock_code) ? { ...item, in_watchlist: true } : item),
         });
         setSelectedCandidates((previous) => previous.filter((code) => !joined.has(code)));
-        setBatchFeedback({ text: `新增 ${added} 只 · 已在预案 ${existing} 只 · 失败 ${Object.keys(errors).length} 只`, errors });
+        setBatchFeedback({ text: `新增 ${added} 只 · 已在预案 ${existing} 只 · 失败 ${Object.keys(errors).length} 只`, errors, joined: joined.size > 0 });
         saveCandidateBatchId(null);
         setCandidateBatchId(null);
         setPendingCandidates([]);
@@ -197,17 +276,19 @@ export default function WatchlistPage() {
 
   const handleToggleMode = async (item: WatchlistItem, nextMode: "MODE_A_SWEEP" | "MODE_B_SEAL") => {
     if (item.trigger_mode === nextMode) return;
+    if (feedback?.planId === item.id && feedback.warning) setFeedback(null);
     try {
       await api.updateWatchlist(item.id, { trigger_mode: nextMode });
       await load();
-    } catch { setFeedback({ text: "模式未更新，请重试。", warning: true }); }
+    } catch { setFeedback({ text: "模式未更新，请重试。", warning: true, planId: item.id }); }
   };
 
   const handleDelete = async (id: number) => {
+    if (feedback?.planId === id && feedback.warning) setFeedback(null);
     try {
       await api.deleteWatchlist(id);
       await Promise.all([load(), loadCandidates(), refreshOverview()]);
-    } catch { setFeedback({ text: "删除失败，请核对预案。", warning: true }); }
+    } catch { setFeedback({ text: "删除失败，请核对预案。", warning: true, planId: id }); }
   };
 
   const handleSyncAuction = async () => {
@@ -296,7 +377,7 @@ export default function WatchlistPage() {
         reason_tag: form.reason_tag || undefined,
       });
       setShowAddModal(false);
-      setFeedback(null);
+      setFeedback({ text: code + " 已在当日预案中。" });
       setForm({
         stock_code: "",
         stock_name: "",
@@ -339,8 +420,10 @@ export default function WatchlistPage() {
       });
       setOrderTarget(null);
       invalidate("/api/positions");
-      setFeedback({ text: `已记录持仓：${orderTarget.stock_name}（${shares} 股 @ ¥${orderTarget.live.current_price.toFixed(2)}）` });
-      setTimeout(() => setFeedback(null), 5000);
+      setFeedback({
+        text: `已记录持仓 ${orderTarget.stock_name}（${shares} 股 @ ¥${orderTarget.live.current_price.toFixed(2)}）`,
+        recorded: true, planId: orderTarget.id,
+      });
       await refreshOverview();
     } catch (err: unknown) {
       const e2 = err as { detail?: { message?: string } | string };
@@ -375,15 +458,15 @@ export default function WatchlistPage() {
 
   return (
     <div className="short-work plan-pane">
-      <Heading title="预案与指令" subtitle={data?.trade_date ? data.trade_date + " · " +
-        (data.auction_ready ? "可核对竞价" : "待竞价核对") : "等待交易日历核验"}>
+      <Heading title="预案与指令" subtitle={data?.trade_date ?
+        <>目标交易日 <time dateTime={data.trade_date}>{data.trade_date}</time></> : "等待交易日历核验"}>
         <div className="plan-actions">
           <button
             id="btn-sync-auction"
             type="button"
             disabled={!writable || syncingAuction || !data?.auction_ready}
             onClick={handleSyncAuction}
-            className="btn-tactile flex-1 sm:flex-none justify-center inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-slate-200 text-slate-700 text-xs font-bold hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+            className="button"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${syncingAuction ? "animate-spin" : ""}`} />
             <span>{syncingAuction ? "核对中…" : "09:25 竞价核对"}</span>
@@ -396,33 +479,24 @@ export default function WatchlistPage() {
               setSymbolMatches([]);
               setShowAddModal(true);
             }}
-            className="btn-tactile flex-1 sm:flex-none justify-center inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 cursor-pointer shadow-xs"
+            className="button primary" aria-haspopup="dialog"
           >
             <Plus className="w-4 h-4" /> 添加预案标的
           </button>
         </div>
       </Heading>
 
-      {feedback && (
-        <div role="status" className={`flex items-center gap-2 px-4 py-2.5 rounded-xl border text-xs font-semibold animate-enter ${feedback.warning ? "bg-amber-50 border-amber-200 text-amber-800" : "bg-emerald-50 border-emerald-200 text-emerald-800"}`}>
-          {feedback.warning ? <AlertTriangle className="w-4 h-4 shrink-0" /> : <CheckCircle2 className="w-4 h-4 shrink-0" />}
-          <span>{feedback.text}</span>
-        </div>
-      )}
+      {error && <div className="warning" role="alert">{error}<button className="text-btn" onClick={load}>重新获取</button></div>}
+      {feedback && !data?.items.some(item => item.id === feedback.planId) && <PlanFeedback message={feedback} />}
 
-      <section aria-labelledby="candidate-heading" className="card-surface p-4 sm:p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 id="candidate-heading">连板候选
-              {candidates && <small> {candidates.items.length} 只</small>}
-            </h2>
-            {candidates?.trade_date && (
-              <p className="mt-1 text-xs text-slate-500">
-                行情日期 {candidates.trade_date}{candidates.updated_at ? ` · 更新 ${candidates.updated_at}` : ""}
-                {candidates.source ? ` · ${candidates.source}` : ""}
-              </p>
-            )}
-          </div>
+      {data ? <PlanStatus data={data} writable={!!writable} canRecord={!!canRecord} ready={ready} marketBlocked={marketBlocked} /> :
+        !error && <p className="panel muted" role="status">正在核对目标交易日、预案和风控状态…</p>}
+
+      <section aria-labelledby="candidate-heading" className="panel plan-candidates">
+        <div className="row-between wrap">
+          <h2 id="candidate-heading">连板候选
+            {candidates && <small> {candidates.items.length} 只</small>}
+          </h2>
           <button
             type="button"
             disabled={candidatesLoading}
@@ -430,16 +504,26 @@ export default function WatchlistPage() {
               setCandidatesLoading(true);
               void loadCandidates();
             }}
-            className="btn-tactile inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            className="text-btn"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${candidatesLoading ? "animate-spin" : ""}`} />
             刷新候选
           </button>
         </div>
-        {candidatesError && <p role="status" className="mt-3 text-xs text-amber-800">暂时无法获取候选，请刷新后重试。</p>}
+        {candidates?.trade_date && (
+          <p className="footnote candidate-source">
+            <span>行情日期 {candidates.trade_date}</span>
+            {candidates.updated_at && <span>更新 {candidates.updated_at}</span>}
+            {candidates.source && <span>{candidates.source}</span>}
+          </p>
+        )}
+        {candidatesError && <p role="status" className="mt-3 text-xs text-amber-800">
+          暂时无法获取候选，{candidates?.items.length ? "下方保留上次结果。" : ""}请刷新后重试。
+        </p>}
         {(batchBusy || batchFeedback) && (
           <div role="status" className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-700">
             <p>{batchFeedback?.text ?? (candidateBatchId ? "后台正在核验并加入预案…" : "正在提交候选…")}</p>
+            {batchFeedback?.joined && !!data?.items.length && <a href="#selected-plans" className="text-btn">查看当日预案<ArrowDown aria-hidden /></a>}
             {batchFeedback?.errors && Object.keys(batchFeedback.errors).length > 0 && (
               <ul className="mt-1 space-y-1 text-amber-800">
                 {Object.entries(batchFeedback.errors).map(([code, error]) => (
@@ -450,12 +534,12 @@ export default function WatchlistPage() {
           </div>
         )}
         {!!candidates?.items.length && (
-          <div className="mt-3 flex flex-wrap items-center gap-2">
+          <div className="short-actions candidate-batch">
             <button
               type="button"
               disabled={!writable || !availableCodes.length}
               onClick={() => setSelectedCandidates(allSelected ? [] : availableCodes)}
-              className="btn-tactile rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              className="button" aria-pressed={allSelected}
             >
               {allSelected ? "取消全选" : "全选未加入"}
             </button>
@@ -463,88 +547,78 @@ export default function WatchlistPage() {
               type="button"
               disabled={!writable || batchBusy || !selectedCodes.length}
               onClick={() => void handleAddCandidates(selectedCodes)}
-              className="btn-tactile rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+              className={selectedCodes.length ? "button primary" : "button"}
             >
-              批量加入{selectedCodes.length ? `（${selectedCodes.length}）` : ""}
+              {batchBusy ? "处理中…" : "批量加入" + (selectedCodes.length ? `（${selectedCodes.length}）` : "")}
             </button>
           </div>
         )}
         {candidates?.items.length ? (
-          <ul className="candidate-list">
+          <ul className="candidate-list" aria-busy={batchBusy}>
             {candidates.items.map((item) => {
               const inWatchlist = item.in_watchlist || watchlistCodes.has(item.stock_code);
               const isPending = pendingCodes.has(item.stock_code);
               return (
-                <li key={item.stock_code} className="flex items-center justify-between gap-3 py-2.5">
-                  <input
-                    type="checkbox"
-                    aria-label={`选择 ${item.stock_name} ${item.stock_code}`}
-                    checked={!inWatchlist && selectedCandidates.includes(item.stock_code)}
-                    disabled={!writable || inWatchlist || isPending}
-                    onChange={(event) => {
-                      const checked = event.currentTarget.checked;
-                      setSelectedCandidates((previous) => checked
-                        ? [...previous, item.stock_code]
-                        : previous.filter((code) => code !== item.stock_code));
-                    }}
-                    className="h-4 w-4 shrink-0 accent-slate-900"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-baseline gap-x-2">
-                      <span className="text-sm font-semibold text-slate-900">{item.stock_name}</span>
-                      <span className="font-num text-xs text-slate-500">{item.stock_code}</span>
-                    </div>
-                    <p className="mt-0.5 text-xs text-slate-600">
-                      {item.streak > 1 ? `${item.streak} 连板` : "首板"}
-                      {item.sector ? ` · ${item.sector}` : ""}
-                    </p>
-                  </div>
+                <li key={item.stock_code} data-selected={!inWatchlist && selectedCandidates.includes(item.stock_code)}>
+                  <label>
+                    <input
+                      type="checkbox"
+                      aria-label={`选择 ${item.stock_name} ${item.stock_code}`}
+                      checked={!inWatchlist && selectedCandidates.includes(item.stock_code)}
+                      disabled={!writable || inWatchlist || isPending}
+                      onChange={(event) => {
+                        const checked = event.currentTarget.checked;
+                        setSelectedCandidates((previous) => checked
+                          ? [...previous, item.stock_code]
+                          : previous.filter((code) => code !== item.stock_code));
+                      }}
+                      className="shrink-0"
+                    />
+                    <span id={"candidate-" + item.stock_code}>
+                      <strong>{item.stock_name}</strong>
+                      <span className="muted">{item.stock_code}</span>
+                      <span className="candidate-sector">
+                        {item.streak > 1 ? item.streak + " 连板" : "首板"}
+                        {item.sector ? " · " + item.sector : ""}
+                      </span>
+                    </span>
+                  </label>
                   <button
                     type="button"
                     disabled={!writable || inWatchlist || batchBusy}
                     onClick={() => void handleAddCandidates([item.stock_code])}
-                    className="btn-tactile shrink-0 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+                    className="button" aria-describedby={"candidate-" + item.stock_code}
                   >
-                    {inWatchlist ? "已加入" : isPending ? "处理中…" : "加入预案"}
+                    {inWatchlist ? <><CheckCircle2 aria-hidden />已加入</> : isPending ? "处理中…" : "加入预案"}
                   </button>
                 </li>
               );
             })}
           </ul>
         ) : !candidatesError && (
-          <p className="mt-3 text-xs text-slate-500">{candidatesLoading ? "正在加载连板候选…" : "当前快照没有可显示的连板候选。"}</p>
+          <p className="muted mt-3" role="status">{candidatesLoading ? "正在加载连板候选…" : "当前快照没有可显示的连板候选。"}</p>
         )}
       </section>
 
-      {error && <div className="warning" role="alert">{error}<button className="text-btn" onClick={load}>重新获取</button></div>}
-      {!data ? error ? null : (
-        <div className="space-y-3 animate-pulse">
-          {[1, 2, 3].map((i) => (
-            <div key={i} className="h-36 rounded-2xl bg-white border border-slate-200" />
-          ))}
-        </div>
-      ) : (
-        <div className="space-y-4">
-          {data.items.length === 0 && (
-            <div className="panel"><h2>当日预案</h2>
-              <p className="empty-positions">{writable ? "预案池为空。可从连板候选加入，或搜索股票添加。" : "该账户预案池为空"}</p>
-            </div>
-          )}
-          {data.items.length > 0 && <div className="row-between wrap plan-summary">
-            <h2>当日预案</h2>
-            <span className="muted">{data.items.length} 只 · {data.auction_ready ? "当前单票上限 " + allowedCap + "%" : "竞价核对前暂停信号"}</span>
-          </div>}
+      {data && data.items.length > 0 && (
+        <section id="selected-plans" className="stack" aria-label="当日预案明细">
+          <div className="row-between wrap plan-summary">
+            <h2>预案明细<small>{data.items.length} 只</small></h2>
+            <a className="text-btn" href="#candidate-heading">返回候选列表</a>
+          </div>
           {data.items.map((item) => {
-            if (!item.live) return <article key={item.id} className="panel">
+            if (!item.live) return <article key={item.id} id={"plan-" + item.id} tabIndex={-1} className="panel plan-item">
               <div className="row-between">
                 <strong>{item.stock_name} · {item.stock_code}</strong>
                 {writable && <button type="button" className="text-btn" disabled={!writable} onClick={() => handleDelete(item.id)}>移出预案</button>}
               </div>
+              {feedback?.planId === item.id && <PlanFeedback message={feedback} />}
+              {item.auction_status !== "VALID" && item.auction_note && <p className="muted">{item.auction_note}</p>}
               <p className="footnote">暂无有效盘口，暂停信号。最近收盘 {fmtNumber(item.prev_close)} · 预案涨停价 {fmtNumber(item.limit_up_price)}</p>
               {item.risk_announcements.map(a => <a key={a.id} href={a.origin_url} target="_blank" rel="noreferrer" className="warning">{a.title}<ExternalLink /></a>)}
             </article>;
             const st = item.live.status;
-            const isP0Blocked = data.risk.risk_p0_veto || st === "P0_BLOCKED";
+            const isP0Blocked = marketBlocked || item.live.p0_blocked || st === "P0_BLOCKED";
             const isReverseVeto = st === "REVERSE_VETO";
             const isExcluded =
               item.auction_status === "EXCLUDED_ONE_WORD" || item.auction_status === "EXCLUDED_LOW_OPEN";
@@ -558,43 +632,42 @@ export default function WatchlistPage() {
             return (
               <article
                 key={item.id}
-                className={`card-surface p-4 sm:p-5 transition-all ${
-                  isExcluded ? "opacity-65 bg-slate-50/70" : "card-surface-hover"
-                }`}
+                id={"plan-" + item.id} tabIndex={-1}
+                className="panel plan-item"
               >
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3.5 sm:gap-4">
                   {/* Left: Stock identity & Exact Limit-Up Price */}
                   <div className="space-y-2 flex-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-                      <span className="text-base font-extrabold text-slate-900 tracking-tight">
+                      <span className="plan-name">
                         {item.stock_name}
                       </span>
                       <span className="font-num text-xs font-medium text-slate-500">{item.stock_code}</span>
-                      <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[11px] font-semibold">
+                      <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 short-note font-semibold">
                         {item.sector}
                       </span>
-                      <span className="px-2 py-0.5 rounded-md bg-red-50 text-red-700 text-[11px] font-bold">
+                      <span className="px-2 py-0.5 rounded-md bg-red-50 text-red-700 short-note font-bold">
                         {item.board_position}
                       </span>
 
                       {item.live.stale && <span className="text-xs text-amber-800">报价已过期 · {fmtAlertTime(item.live.quote_time)}</span>}
                       {st === "P2_TRIGGER" && !isP0Blocked && !isAuctionPending && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-red-600 text-white text-[11px] font-bold shadow-xs">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-red-600 text-white short-note font-bold shadow-xs">
                           <Zap className="w-3 h-3" /> P2 出手确认
                         </span>
                       )}
                       {st === "P3_PREPARE" && !isP0Blocked && !isAuctionPending && (
-                        <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-bold">
+                        <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 short-note font-bold">
                           P3 准备预警
                         </span>
                       )}
                       {isP0Blocked && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-red-100 text-red-800 border border-red-200 text-[11px] font-bold">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-red-100 text-red-800 border border-red-200 short-note font-bold">
                           <AlertOctagon className="w-3 h-3" /> P0 大盘否决屏蔽
                         </span>
                       )}
                       {isReverseVeto && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-900 text-white text-[11px] font-bold">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-900 text-white short-note font-bold">
                           <ShieldBan className="w-3 h-3" /> 个股反向否决
                         </span>
                       )}
@@ -607,7 +680,7 @@ export default function WatchlistPage() {
                       <span>
                         精确涨停价{" "}
                         <strong className="font-num text-red-600">{item.limit_up_price.toFixed(2)}</strong>
-                        <span className="font-num text-[11px] text-slate-400 ml-1">
+                        <span className="font-num short-note text-slate-600 ml-1">
                           (+{item.exact_limit_up_pct.toFixed(2)}%)
                         </span>
                       </span>
@@ -627,7 +700,7 @@ export default function WatchlistPage() {
 
                     {/* Limit-up proximity bar */}
                     <div className="pt-0.5 max-w-md">
-                      <div className="flex justify-between text-[10px] text-slate-400 mb-1">
+                      <div className="flex justify-between short-note text-slate-600 mb-1">
                         <span>冲击涨停进度</span>
                         <span className="font-num">距涨停 {item.live.dist_to_lu_pct.toFixed(2)}%</span>
                       </div>
@@ -645,7 +718,7 @@ export default function WatchlistPage() {
                   {/* Right: Live Price + Segmented Mode Toggle + Action Button */}
                   <div className="flex items-center justify-between sm:justify-end gap-4 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100">
                     <div className="text-left sm:text-right">
-                      <div className={`font-num text-2xl font-bold ${pctColorClass(item.live.pct_change)}`}>
+                      <div className={`font-num plan-price ${pctColorClass(item.live.pct_change)}`}>
                         {item.live.current_price.toFixed(2)}
                       </div>
                       <div className={`font-num text-xs font-bold ${pctColorClass(item.live.pct_change)}`}>
@@ -661,46 +734,23 @@ export default function WatchlistPage() {
                           setOrderError(null);
                           setOrderTarget(item.id);
                         }}
-                        className={`btn-tactile px-4 py-2 rounded-xl text-xs font-bold transition-colors ${
-                          canTrigger
-                            ? st === "P2_TRIGGER"
-                              ? "bg-red-600 text-white hover:bg-red-700 cursor-pointer shadow-sm"
-                              : "bg-slate-900 text-white hover:bg-slate-800 cursor-pointer"
-                            : "bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed"
-                        }`}
+                        aria-haspopup="dialog"
+                        className={canTrigger ? "button primary" : "button"}
                       >
-                        {!canRecord ? "只读" : item.live.stale ? "暂停信号" : isAuctionPending ? "待竞价核对" : isP0Blocked ? "P0 已锁定" : isReverseVeto ? "已否决" : "记录持仓"}
+                        {canTrigger ? "记录持仓" : !canRecord ? "只读" : item.live.stale ? "暂停信号" :
+                          isAuctionPending ? "待竞价核对" : isP0Blocked ? "P0 已锁定" : isReverseVeto ? "已否决" :
+                          isExcluded ? "竞价未通过" : !item.is_active ? "预案未启用" : "暂停信号"}
                       </button>
 
                       <div className="flex items-center gap-1.5">
-                        <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200/80 text-[11px]">
-                          <button
-                            type="button"
-                            disabled={!writable} onClick={() => handleToggleMode(item, "MODE_A_SWEEP")}
-                            className={`px-2 py-0.5 rounded-md font-semibold cursor-pointer transition-colors ${
-                              item.trigger_mode === "MODE_A_SWEEP"
-                                ? "bg-white text-slate-900 shadow-xs"
-                                : "text-slate-500 hover:text-slate-700"
-                            }`}
-                          >
-                            A扫板
-                          </button>
-                          <button
-                            type="button"
-                            disabled={!writable} onClick={() => handleToggleMode(item, "MODE_B_SEAL")}
-                            className={`px-2 py-0.5 rounded-md font-semibold cursor-pointer transition-colors ${
-                              item.trigger_mode === "MODE_B_SEAL"
-                                ? "bg-white text-slate-900 shadow-xs"
-                                : "text-slate-500 hover:text-slate-700"
-                            }`}
-                          >
-                            B回封
-                          </button>
-                        </div>
+                        <fieldset disabled={!writable}>
+                          <Segments label={item.stock_name + "触发模式"} value={item.trigger_mode} items={triggerModes}
+                            set={mode => void handleToggleMode(item, mode)} />
+                        </fieldset>
                         <button
                           type="button"
                           disabled={!writable} onClick={() => handleDelete(item.id)}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+                          className="icon-btn"
                           title="移出预案池"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -710,10 +760,51 @@ export default function WatchlistPage() {
                   </div>
                 </div>
 
+                {feedback?.planId === item.id && <div className="mt-3"><PlanFeedback message={feedback} /></div>}
+                {/* Warnings: Auction Note / Reverse Veto / Announcement Risks */}
+                {(item.auction_note || item.live.reverse_veto_reason || item.risk_announcements.length > 0) && (
+                  <div className="mt-3 space-y-1.5">
+                    {item.live.reverse_veto_reason && (
+                      <div className="flex items-center gap-2 text-xs text-red-800 bg-red-50/90 border border-red-200/80 rounded-xl px-3 py-2 font-medium">
+                        <ShieldBan className="w-3.5 h-3.5 shrink-0 text-red-600" />
+                        <span>反向一票否决：{item.live.reverse_veto_reason}</span>
+                      </div>
+                    )}
+                    {item.auction_status !== "VALID" && item.auction_note && (
+                      <div className="flex items-center gap-2 text-xs text-amber-900 bg-amber-50/90 border border-amber-200/80 rounded-xl px-3 py-2">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+                        <span>09:25 竞价核对：{item.auction_note}</span>
+                      </div>
+                    )}
+                    {item.risk_announcements.map((ann) => (
+                      <div
+                        key={ann.id}
+                        className="flex flex-wrap items-center justify-between gap-2 text-xs text-red-900 bg-red-50/75 border border-red-200/75 rounded-xl px-3 py-2"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span className="px-1.5 py-0.5 rounded bg-red-600 text-white short-note font-bold">
+                            公告排雷
+                          </span>
+                          <span className="font-semibold">{ann.title}</span>
+                        </div>
+                        <a
+                          href={ann.origin_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 short-note font-semibold text-red-700 hover:underline shrink-0"
+                        >
+                          来源：{ann.source_name} · {fmtTimeShort(ann.published_at)}
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 {/* Orderbook & Rule Metrics Strip */}
                 <div className="mt-3.5 pt-3 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-2.5 text-xs">
                   <div className="metric-well px-3 py-2">
-                    <div className="text-[10px] font-medium text-slate-400">封单金额 / 时长</div>
+                    <div className="short-note font-medium text-slate-600">封单金额 / 时长</div>
                     <div className="font-num font-bold text-slate-900 mt-0.5">
                       {item.live.seal_amount_wan > 0
                         ? `${Math.round(item.live.seal_amount_wan).toLocaleString()}万 · ${item.live.sealed_seconds}s`
@@ -721,25 +812,25 @@ export default function WatchlistPage() {
                     </div>
                   </div>
                   <div className="metric-well px-3 py-2">
-                    <div className="text-[10px] font-medium text-slate-400">卖一余量 / 3s衰减</div>
+                    <div className="short-note font-medium text-slate-600">卖一余量 / 3s衰减</div>
                     <div className="font-num font-bold text-slate-900 mt-0.5">
                       {Math.round(item.live.ask1_amount_wan)}万 · {item.live.ask1_decay_3s_pct.toFixed(0)}%
                     </div>
                   </div>
                   <div className="metric-well px-3 py-2">
-                    <div className="text-[10px] font-medium text-slate-400">卖一至卖五总额</div>
+                    <div className="short-note font-medium text-slate-600">卖一至卖五总额</div>
                     <div className="font-num font-bold text-slate-900 mt-0.5">
                       {Math.round(item.live.ask1_to_5_total_wan).toLocaleString()}万
                     </div>
                   </div>
                   <div className="metric-well px-3 py-2">
-                    <div className="text-[10px] font-medium text-slate-400">分时均线乖离</div>
+                    <div className="short-note font-medium text-slate-600">分时均线乖离</div>
                     <div className="font-num font-bold text-slate-900 mt-0.5">
                       {fmtSignedPct(item.live.vwap_bias_pct)}
                     </div>
                   </div>
                   <div className="metric-well px-3 py-2">
-                    <div className="text-[10px] font-medium text-slate-400">换手率（&gt;35%否决）</div>
+                    <div className="short-note font-medium text-slate-600">换手率（&gt;35%否决）</div>
                     <div
                       className={`font-num font-bold mt-0.5 ${
                         item.live.turnover_pct > 35 ? "text-red-600" : "text-slate-900"
@@ -749,7 +840,7 @@ export default function WatchlistPage() {
                     </div>
                   </div>
                   <div className="metric-well px-3 py-2">
-                    <div className="text-[10px] font-medium text-slate-400">炸板次数（&gt;2次否决）</div>
+                    <div className="short-note font-medium text-slate-600">炸板次数（&gt;2次否决）</div>
                     <div
                       className={`font-num font-bold mt-0.5 ${
                         item.live.broken_count > 2 ? "text-red-600" : "text-slate-900"
@@ -767,7 +858,7 @@ export default function WatchlistPage() {
                     onClick={() =>
                       setExpandedL5((prev) => ({ ...prev, [item.id]: !prev[item.id] }))
                     }
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-slate-900 cursor-pointer"
+                    className="text-btn plan-chart-button" aria-expanded={!!expandedL5[item.id]}
                   >
                     <ChevronDown
                       className={`w-3.5 h-3.5 transition-transform ${
@@ -806,67 +897,20 @@ export default function WatchlistPage() {
                   )}
                 </div>
 
-                {/* Warnings: Auction Note / Reverse Veto / Announcement Risks */}
-                {(item.auction_note || item.live.reverse_veto_reason || item.risk_announcements.length > 0) && (
-                  <div className="mt-3 space-y-1.5">
-                    {item.live.reverse_veto_reason && (
-                      <div className="flex items-center gap-2 text-xs text-red-800 bg-red-50/90 border border-red-200/80 rounded-xl px-3 py-2 font-medium">
-                        <ShieldBan className="w-3.5 h-3.5 shrink-0 text-red-600" />
-                        <span>反向一票否决：{item.live.reverse_veto_reason}</span>
-                      </div>
-                    )}
-                    {item.auction_status !== "VALID" && item.auction_note && (
-                      <div className="flex items-center gap-2 text-xs text-amber-900 bg-amber-50/90 border border-amber-200/80 rounded-xl px-3 py-2">
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600" />
-                        <span>09:25 竞价核对：{item.auction_note}</span>
-                      </div>
-                    )}
-                    {item.risk_announcements.map((ann) => (
-                      <div
-                        key={ann.id}
-                        className="flex flex-wrap items-center justify-between gap-2 text-xs text-red-900 bg-red-50/75 border border-red-200/75 rounded-xl px-3 py-2"
-                      >
-                        <div className="flex items-center gap-2">
-                          <span className="px-1.5 py-0.5 rounded bg-red-600 text-white text-[10px] font-bold">
-                            公告排雷
-                          </span>
-                          <span className="font-semibold">{ann.title}</span>
-                        </div>
-                        <a
-                          href={ann.origin_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-700 hover:underline shrink-0"
-                        >
-                          来源：{ann.source_name} · {fmtTimeShort(ann.published_at)}
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      </div>
-                    ))}
-                  </div>
-                )}
               </article>
             );
           })}
-        </div>
+        </section>
       )}
 
-      {/* Order Confirmation Modal (Mobile bottom-sheet + Desktop centered) */}
       {orderTarget?.live && (
-        <ModalOverlay>
-          <div className="card-surface rounded-b-none sm:rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto overscroll-contain p-5 shadow-2xl space-y-4 animate-enter">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-slate-900">
-                持仓记账 · 仅记录，不下单 · {orderTarget.stock_name}
-              </h2>
-              <button
-                type="button"
-                onClick={() => setOrderTarget(null)}
-                className="text-slate-400 hover:text-slate-600 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+        <Dialog open onOpenChange={open => { if (!open) setOrderTarget(null); }}>
+          <DialogContent centered={false} className="panel short-dialog" showCloseButton={false} initialFocus={sharesInput}>
+            <div className="row-between">
+              <DialogTitle>持仓记账 · {orderTarget.stock_name}</DialogTitle>
+              <DialogClose className="icon-btn" aria-label="关闭"><X /></DialogClose>
             </div>
+            <DialogDescription className="footnote">按当前价记录已买入的股票，不会下单。</DialogDescription>
 
             <div className="metric-well p-3.5 text-xs space-y-2">
               <div className="flex justify-between">
@@ -880,7 +924,7 @@ export default function WatchlistPage() {
                 <span className="font-num font-bold text-slate-900">≤ {allowedCap}%</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-500">本次拟下单仓位占比</span>
+                <span className="text-slate-500">本次记录仓位占比</span>
                 <span
                   className={`font-num font-bold ${
                     estOrderPct > allowedCap ? "text-red-600" : "text-emerald-600"
@@ -892,78 +936,56 @@ export default function WatchlistPage() {
             </div>
 
             <div>
-              <label htmlFor="input-order-shares" className="block text-xs font-semibold text-slate-700 mb-1.5">
+              <label htmlFor="input-order-shares">
                 买入股数（100 股整数倍）
               </label>
               <input
-                id="input-order-shares"
+                id="input-order-shares" ref={sharesInput} inputMode="numeric"
                 type="number"
                 step={100}
                 min={100}
                 value={orderShares}
                 onChange={(e) => setOrderShares(e.target.value)}
-                className="w-full font-num rounded-xl border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-500"
+                className="short-input"
               />
             </div>
 
             {estOrderPct > allowedCap && (
-              <div className="rounded-xl bg-red-50 border border-red-200 p-3 text-xs text-red-700 font-medium">
-                风控提示：本次拟买入仓位 {estOrderPct.toFixed(1)}% 超出允许上限 {allowedCap}%，系统将默认拦截。
+              <div className="warning" role="status">
+                本次仓位 {estOrderPct.toFixed(1)}% 超出允许上限 {allowedCap}%，系统将默认拦截。
               </div>
             )}
 
-            {orderError && (
-              <div className="rounded-xl bg-red-50 border border-red-200 p-3 text-xs text-red-700 font-medium">
-                {orderError}
-              </div>
-            )}
+            {orderError && <div className="warning" role="alert">{orderError}</div>}
 
             <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setOrderTarget(null)}
-                className="btn-tactile px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
-              >
-                取消
-              </button>
+              <DialogClose className="button">取消</DialogClose>
               <button
                 type="button"
                 disabled={submitting || !eligible(orderTarget)}
                 onClick={() => handleConfirmOrder(false)}
-                className="btn-tactile px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700 cursor-pointer disabled:opacity-50"
+                className="button primary"
               >
                 {submitting ? "校验中..." : !eligible(orderTarget) ? "信号已失效" : "确认录入持仓"}
               </button>
             </div>
-          </div>
-        </ModalOverlay>
+          </DialogContent>
+        </Dialog>
       )}
 
-      {/* Add Watchlist Modal with Live Quote Auto-Fill */}
       {showAddModal && (
-        <ModalOverlay>
-          <form
-            onSubmit={handleAddSubmit}
-            className="card-surface rounded-b-none sm:rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto overscroll-contain p-5 shadow-2xl space-y-3.5 animate-enter"
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-slate-900">添加盘前精选预案</h2>
-              <button
-                type="button"
-                onClick={() => setShowAddModal(false)}
-                className="text-slate-400 hover:text-slate-600 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div className="col-span-2">
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  股票简称或代码
-                </label>
-                <div className="flex gap-2">
+        <Dialog open onOpenChange={setShowAddModal}>
+          <DialogContent centered={false} className="panel short-dialog" showCloseButton={false} initialFocus={stockInput}>
+            <form onSubmit={handleAddSubmit}>
+              <div className="row-between">
+                <DialogTitle>添加盘前精选预案</DialogTitle>
+                <DialogClose type="button" className="icon-btn" aria-label="关闭"><X /></DialogClose>
+              </div>
+              <div>
+                <label htmlFor="plan-query">股票简称或代码</label>
+                <div className="lookup-row">
                   <input
+                    id="plan-query" ref={stockInput} className="short-input"
                     required
                     placeholder="如 盛达资源或 000603"
                     value={form.stock_code}
@@ -972,136 +994,91 @@ export default function WatchlistPage() {
                       setSymbolMatches([]);
                       setForm({ ...form, stock_code: e.target.value });
                     }}
-                    className="flex-1 font-num rounded-xl border border-slate-300 px-3 py-1.5 text-sm"
+                    onKeyDown={e => {
+                      if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+                      e.preventDefault();
+                      void handleLookupQuote();
+                    }}
                   />
-                  <button
-                    type="button"
-                    disabled={lookingUp}
-                    onClick={() => handleLookupQuote()}
-                    className="btn-tactile inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-800 text-xs font-bold hover:bg-slate-200 cursor-pointer shrink-0 disabled:opacity-50"
-                  >
-                    <Search className="w-3.5 h-3.5" />
-                    <span>{lookingUp ? "查询中..." : "搜索标的"}</span>
+                  <button type="button" disabled={lookingUp} onClick={() => void handleLookupQuote()} className="button">
+                    <Search aria-hidden />
+                    {lookingUp ? "查询中…" : "搜索标的"}
                   </button>
                 </div>
                 {symbolMatches.length > 0 && (
-                  <ul className="mt-2 max-h-40 overflow-y-auto divide-y rounded-lg border border-slate-200">
+                  <ul className="lookup-matches" aria-label="匹配的股票">
                     {symbolMatches.map((item) => (
                       <li key={item.stock_code}>
-                        <button type="button" className="w-full px-3 py-2 text-left text-sm hover:bg-slate-50" onClick={() => handleLookupQuote(item.stock_code)}>
-                          {item.stock_name} <span className="font-num text-slate-500">{item.stock_code}</span>
+                        <button type="button" onClick={() => void handleLookupQuote(item.stock_code)}>
+                          {item.stock_name} <span className="muted">{item.stock_code}</span>
                         </button>
                       </li>
                     ))}
                   </ul>
                 )}
+                <DialogDescription className="footnote mt-1">
+                  搜索后自动填入行情。请核对名称、昨收和流通市值。
+                </DialogDescription>
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">股票名称</label>
-                <input
-                  required
-                  placeholder="如 盛达资源"
-                  value={form.stock_name}
-                  onChange={(e) => setForm({ ...form, stock_name: e.target.value })}
-                  className="w-full rounded-xl border border-slate-300 px-3 py-1.5 text-sm"
-                />
+              <div className="short-fields">
+                <label>
+                  股票名称
+                  <input className="short-input" required placeholder="如 盛达资源" value={form.stock_name}
+                    onChange={(e) => setForm({ ...form, stock_name: e.target.value })} />
+                </label>
+                <label>
+                  流通市值（亿元）
+                  <input className="short-input" type="number" inputMode="decimal" step="any" min="0.0001" required
+                    value={form.float_cap_yi} onChange={(e) => setForm({ ...form, float_cap_yi: e.target.value })} />
+                </label>
+                <label>
+                  昨日收盘价
+                  <input id="plan-prev-close" className="short-input" required type="number" inputMode="decimal"
+                    step="0.01" placeholder="14.32" value={form.prev_close}
+                    onChange={(e) => setForm({ ...form, prev_close: e.target.value })} />
+                </label>
+                <label>
+                  预估涨停价
+                  <output htmlFor="plan-prev-close">¥{previewLimitUp}</output>
+                </label>
+                <label>
+                  主线板块
+                  <input className="short-input" value={form.sector}
+                    onChange={(e) => setForm({ ...form, sector: e.target.value })} />
+                </label>
+                <label>
+                  板位
+                  <select className="short-input" value={form.board_position}
+                    onChange={(e) => setForm({ ...form, board_position: e.target.value })}>
+                    <option value="首板">首板</option>
+                    <option value="1进2">1进2</option>
+                    <option value="连板">连板</option>
+                  </select>
+                </label>
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">流通市值（亿元）</label>
-                <input
-                  type="number"
-                  step="any" min="0.0001" required
-                  value={form.float_cap_yi}
-                  onChange={(e) => setForm({ ...form, float_cap_yi: e.target.value })}
-                  className="w-full font-num rounded-xl border border-slate-300 px-3 py-1.5 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">昨日收盘价</label>
-                <input
-                  required
-                  type="number"
-                  step="0.01"
-                  placeholder="14.32"
-                  value={form.prev_close}
-                  onChange={(e) => setForm({ ...form, prev_close: e.target.value })}
-                  className="w-full font-num rounded-xl border border-slate-300 px-3 py-1.5 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">预计算精准涨停价</label>
-                <div className="font-num rounded-xl bg-red-50 border border-red-200 px-3 py-1.5 text-sm font-bold text-red-600">
-                  ¥{previewLimitUp}
-                </div>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">主线板块</label>
-                <input
-                  value={form.sector}
-                  onChange={(e) => setForm({ ...form, sector: e.target.value })}
-                  className="w-full rounded-xl border border-slate-300 px-3 py-1.5 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">板位</label>
-                <select
-                  value={form.board_position}
-                  onChange={(e) => setForm({ ...form, board_position: e.target.value })}
-                  className="w-full rounded-xl border border-slate-300 px-3 py-1.5 text-sm bg-white"
-                >
-                  <option value="首板">首板</option>
-                  <option value="1进2">1进2</option>
-                  <option value="连板">连板</option>
+              <label>
+                触发模式
+                <select className="short-input" value={form.trigger_mode}
+                  onChange={(e) => setForm({ ...form, trigger_mode: e.target.value })}>
+                  <option value="MODE_B_SEAL">模式 B · 封板或回封（默认）</option>
+                  <option value="MODE_A_SWEEP">模式 A · 扫板（高弹性）</option>
                 </select>
+              </label>
+              <label>
+                涨停/入选逻辑
+                <input className="short-input" placeholder="主线共振+换手充分" value={form.reason_tag}
+                  onChange={(e) => setForm({ ...form, reason_tag: e.target.value })} />
+              </label>
+              {orderError && <div className="warning" role="alert">{orderError}</div>}
+              <div className="flex justify-end gap-2">
+                <DialogClose type="button" className="button">取消</DialogClose>
+                <button type="submit" disabled={submitting || lookingUp} className="button primary">
+                  {submitting ? "保存中…" : "保存预案"}
+                </button>
               </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">触发模式</label>
-              <select
-                value={form.trigger_mode}
-                onChange={(e) => setForm({ ...form, trigger_mode: e.target.value })}
-                className="w-full rounded-xl border border-slate-300 px-3 py-1.5 text-sm bg-white"
-              >
-                <option value="MODE_B_SEAL">模式 B：确认封板 / 分歧回封（推荐默认）</option>
-                <option value="MODE_A_SWEEP">模式 A：扫板模式（高弹性）</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">涨停/入选逻辑</label>
-              <input
-                placeholder="主线共振+换手充分"
-                value={form.reason_tag}
-                onChange={(e) => setForm({ ...form, reason_tag: e.target.value })}
-                className="w-full rounded-xl border border-slate-300 px-3 py-1.5 text-sm"
-              />
-            </div>
-
-            {orderError && (
-              <div className="rounded-xl bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700">
-                {orderError}
-              </div>
-            )}
-
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowAddModal(false)}
-                className="btn-tactile px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 cursor-pointer"
-              >
-                取消
-              </button>
-              <button
-                type="submit"
-                disabled={submitting || lookingUp}
-                className="btn-tactile px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700 cursor-pointer"
-              >
-                保存预案
-              </button>
-            </div>
-          </form>
-        </ModalOverlay>
+            </form>
+          </DialogContent>
+        </Dialog>
       )}
     </div>
   );

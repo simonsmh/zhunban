@@ -1,5 +1,7 @@
 "use client";
 
+import { SearchControl } from "@/components/WorkspaceFinder";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import Link from "@/components/WorkspaceLink";
 import { useView } from "@/lib/resource";
 import { useId, useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
@@ -8,25 +10,28 @@ import { amount, direction, number, percent, type Etfs, type Fund, type FundChar
 
 export function Heading({ title, subtitle, children }: { title: string; subtitle?: ReactNode; children?: ReactNode }) {
   return <div className="page-heading">
-    <div><h1>{title}</h1>{subtitle && <span>{subtitle}</span>}</div>{children}
+    <div className="heading-name"><h1>{title}</h1>{subtitle && <span>{subtitle}</span>}<SearchControl compact/></div>{children}
   </div>;
 }
 
 export function Refresh({ run, busy = false }: { run: () => Promise<unknown>; busy?: boolean }) {
   const [loading, setLoading] = useState(false);
-  return <button className="button refresh" disabled={loading || busy} type="button"
+  return <button className="button refresh" disabled={loading || busy} type="button" aria-label="刷新" title="刷新"
     onClick={async () => { setLoading(true); try { await run(); } finally { setLoading(false); } }}>
-    <RefreshCw className={loading || busy ? "animate-spin" : ""} />刷新
+    <RefreshCw className={loading || busy ? "animate-spin" : ""} /><span>刷新</span>
   </button>;
 }
 
 export function Segments<T extends string>({ label, items, value, set }: {
   label: string; items: readonly (readonly [T, string])[]; value: T; set: (value: T) => void;
 }) {
-  return <div role="group" aria-label={label} className="segments">
-    {items.map(([id, title]) => <button key={id} type="button" onClick={() => set(id)}
-      aria-pressed={value === id}>{title}</button>)}
-  </div>;
+  return <ToggleGroup aria-label={label} className="segments" spacing={0} value={[value]}
+    onValueChange={next => {
+      const selected = items.find(([id]) => id === next[0]);
+      if (selected) set(selected[0]);
+    }}>
+    {items.map(([id, title]) => <ToggleGroupItem key={id} value={id}>{title}</ToggleGroupItem>)}
+  </ToggleGroup>;
 }
 
 export function Message({ text, action }: { text: string; action?: () => void }) {
@@ -169,8 +174,8 @@ function SampleAmounts({ samples }: { samples: FundSample[] }) {
 }
 
 const ranges = [["1", "1月"], ["3", "3月"], ["12", "1年"]] as const;
-export function PricePanel({ chart, row, status, detail = false, loading }: {
-  chart?: FundChart; row?: Fund; status?: ReactNode; detail?: boolean; loading?: boolean;
+export function PricePanel({ chart, row, status, detail = false, loading, picker }: {
+  chart?: FundChart; row?: Fund; status?: ReactNode; detail?: boolean; loading?: boolean; picker?: ReactNode;
 }) {
   const [view, change] = useState<"daily"|"live"|"closed">("daily");
   const tape = detail && chart?.turnover;
@@ -190,10 +195,11 @@ export function PricePanel({ chart, row, status, detail = false, loading }: {
   }, [range, chart]);
   const name = row?.name || chart?.name;
   const code = row?.thscode || chart?.thscode;
-  return <section className="panel price-panel" aria-label="ETF 价格走势">
+  return <section className="panel price-panel" aria-label="ETF 价格走势" aria-busy={loading || undefined}>
+    {picker}
     <div className="price-title">
-      <div>{detail ? <h2>{name || "ETF 行情"}</h2> :
-        <h2><Link prefetch={false} href={`/etf?code=${code || "510300.SH"}`}>{name || "ETF 行情"}</Link></h2>}
+      <div>{detail || !code ? <h2>{name || "ETF 行情"}</h2> :
+        <h2><Link prefetch={false} href={`/etf?code=${code}`} title="查看基金详情">{name || "ETF 行情"}<ChevronRight/></Link></h2>}
         <span>{code}</span></div>
       {!amounts && !live && <Segments label="走势区间" items={ranges} value={range} set={set} />}
       {(amounts || live) && <button className="text-btn" onClick={() => change("daily")}>返回日线</button>}

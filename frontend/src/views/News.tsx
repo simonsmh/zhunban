@@ -2,8 +2,8 @@
 
 import { useSearchParams } from "next/navigation";
 import Link from "@/components/WorkspaceLink";
-import { Suspense, useMemo, useState } from "react";
-import { Bell, ChevronDown, ExternalLink, Search } from "lucide-react";
+import { memo, Suspense, useEffect, useMemo, useState } from "react";
+import { ArrowUp, Bell, ChevronDown, ExternalLink, Search, X } from "lucide-react";
 import { useSession } from "@/components/MarketProvider";
 import { Heading, Message, Refresh, Segments } from "@/components/Investing";
 import { api } from "@/lib/api";
@@ -31,6 +31,10 @@ function storyMatches(item: NewsEventItem, mode: Mode) {
   if (mode === "flash") return item.priority === 2;
   if (mode === "risk") return !!item.risk_tags.length;
   return true;
+}
+
+function sourceLabel(name: string) {
+  return name.replace(/ 7×24(?: 快讯)?$/, "");
 }
 
 function providerTime(stamp: string) {
@@ -68,82 +72,126 @@ function SourceDelay({ items, sources }: News) {
         p90: times[Math.ceil(size * .9) - 1], delayed: times.filter(t => t >= 300).length };
     });
   }, [items]);
-  if (!rows.length) return null;
-  return <details className="source-delay">
-    <summary>查看采集延迟 <ChevronDown /></summary>
-    <div>
-      {rows.map(r => <div key={r.name}><b>{r.name} · {r.size} 条</b>
-        <span>中位数 {delayText(r.median)}</span>
-        {r.size >= 10 && <span>90% 在 {delayText(r.p90)} 内</span>}
-        <span>至少 5 分钟 {r.delayed} 条</span>
-      </div>)}
-      {Object.entries(sources).map(([name,s]) => {
-        if (!s.gap_since || !s.recovered_at) return null;
-        const seconds = elapsed(s.gap_since, s.recovered_at);
-        return <p key={name} className="footnote">{name} 上次恢复于 {localTime(s.recovered_at,true)}
-          {seconds != null && "，此前采集间隔 " + delayText(seconds)}。可能受服务离线、来源或网络影响。</p>;
-      })}
-      <p className="footnote">从来源发布到服务采集，按当前载入的全部快讯统计，含补采。只计算时间记录完整的来源。发布满 5 分钟的快讯仍可查看，停止即时提醒。</p>
-    </div>
-  </details>;
+  return <div className="news-source-info">
+    {Object.entries(sources).map(([name, s]) => {
+      const last = s.last_success ? "上次成功 " + localTime(s.last_success, true) : "首次检查 " + localTime(s.first_check, true);
+      const gap = s.gap_since && s.recovered_at ? elapsed(s.gap_since, s.recovered_at) : null;
+      return <div key={name} className="tools">
+        <b>{name}</b>
+        <span>{s.stale ? "采集间隔过长，" + last : !s.ok ? "更新异常，" + last : "检查 " + localTime(s.checked_at)}</span>
+        {s.latest && <span>最新发布 {localTime(s.latest, s.latest.slice(0,10) !== s.checked_at.slice(0,10))}</span>}
+        {s.gap_since && s.recovered_at && <p className="footnote">上次恢复于 {localTime(s.recovered_at, true)}
+          {gap !== null && "，此前采集间隔 " + delayText(gap)}。可能受服务离线、来源或网络影响。</p>}
+      </div>;
+    })}
+    {rows.map(r => <div key={r.name} className="tools"><b>{r.name} · {r.size} 条</b>
+      <span>中位数 {delayText(r.median)}</span>
+      {r.size >= 10 && <span>90% 在 {delayText(r.p90)} 内</span>}
+      <span>至少 5 分钟 {r.delayed} 条</span>
+    </div>)}
+    <p className="footnote">{rows.length ? "按当前载入的全部快讯统计从发布到采集的时间，含补采，仅计时间记录完整的来源。" :
+      "暂无时间记录完整的快讯。"}发布满 5 分钟后仍可查看快讯，停止即时提醒。</p>
+  </div>;
 }
 
-function Story({ item, selected = false }: { item: NewsEventItem; selected?: boolean }) {
+const Story = memo(function Story({ item, selected = false }: { item: NewsEventItem; selected?: boolean }) {
   const [expanded, toggle] = useState(selected);
   const stamp = item.published_at;
-  const source = item.source_name.split(" ")[0];
+  const source = sourceLabel(item.source_name);
   const sources: NewsEventItem["origins"] = item.origins.length ? item.origins : [{name:item.source_name,url:item.origin_url,id:String(item.id),published_at:stamp}];
   const lead = "【" + item.title + "】";
   const summary = item.summary?.startsWith(lead) ? item.summary.slice(lead.length) : item.summary;
   return <article className="story" data-active={expanded}>
-    <time dateTime={stamp}>{localTime(stamp)}<small>{stamp.slice(5,10)}</small></time>
-    <div>
-      <button className="story-title" aria-expanded={expanded} onClick={() => toggle(!expanded)}>
-        <span>
-          <span className="story-meta">{source}
-            {item.priority === 1 && <span className="tag neutral">公告</span>}
-            {item.stock_code && <span>{item.stock_name} {item.stock_code}</span>}
-            {item.important && <span className="tag">重要</span>}
-            {item.risk_tags.map(tag => <span key={tag} className="tag">{tag}</span>)}
-            {sources.length > 1 && <span>{sources.length} 个来源</span>}
-          </span>
-          <strong>{item.title}</strong>
-        </span>
-        <ChevronDown />
-      </button>
-      {expanded && <div className="story-detail">
-        {summary && summary !== item.title && <p>{summary}</p>}
-        {sources.map(o => <div className="tools story-source" key={o.name + o.id}>
+    <button type="button" id={"headline-" + item.id} className="story-title" aria-expanded={expanded}
+      aria-labelledby={"meta-" + item.id + " title-" + item.id} aria-describedby={"time-" + item.id} onClick={() => toggle(!expanded)}>
+      <time id={"time-" + item.id} dateTime={stamp}>{localTime(stamp)}<small>{stamp.slice(5,10)}</small></time>
+      <strong id={"title-" + item.id}>{item.title}</strong>
+      <span id={"meta-" + item.id} className="story-meta">
+        {item.important && <span className="tag">重要</span>}
+        {item.priority === 1 && <span className="tag neutral">公告</span>}
+        {item.stock_code && <span>{item.stock_name} {item.stock_code}</span>}
+        {item.risk_tags.map(tag => <span key={tag} className="tag">{tag}</span>)}
+        <span>{source}</span>
+        {sources.length > 1 && <span>{sources.length} 个来源</span>}
+      </span>
+      <ChevronDown aria-hidden />
+    </button>
+    {expanded && <div className="story-detail">
+      {summary && summary !== item.title && <p>{summary}</p>}
+      {sources.map(o => {
+        const delay = item.priority === 2 ? elapsed(o.published_at, o.observed_at) : null;
+        return <div className="tools story-source" key={o.name + o.id}>
           <a href={o.url} target="_blank" rel="noopener noreferrer" className="text-btn">{o.name}<ExternalLink /></a>
           <span>发布于 {providerTime(o.published_at)}</span>
           {o.observed_at && <span>采集于 {providerTime(o.observed_at)}</span>}
-          {item.priority === 2 && elapsed(o.published_at,o.observed_at) != null &&
-            <span>相隔 {delayText(elapsed(o.published_at,o.observed_at)!)}</span>}
-        </div>)}
-      </div>}
-    </div>
+          {delay !== null && <span>相隔 {delayText(delay)}</span>}
+        </div>;
+      })}
+    </div>}
   </article>;
+});
+
+function Stories({ items, filtered, limit }: { items: NewsEventItem[]; filtered: NewsEventItem[]; limit: number }) {
+  // Mount after the initial read. Changes in the filters or merged sources are not arrivals.
+  const [seen, acknowledge] = useState(() => new Set(items.map(x => x.id)));
+  const visible = filtered.slice(0, limit);
+  const arrivals = visible.filter(x => !seen.has(x.id));
+  function showNew() {
+    const next = new Set(items.filter(x => seen.has(x.id)).map(x => x.id));
+    for (const item of arrivals) next.add(item.id);
+    acknowledge(next);
+    requestAnimationFrame(() => {
+      const headline = document.getElementById("headline-" + arrivals[0].id);
+      headline?.focus({ preventScroll: true });
+      headline?.scrollIntoView({ block: "start" });
+    });
+  }
+  return <div className="news-stream">
+    <div className="news-arrivals" aria-live="polite">
+      {arrivals.length > 0 && <button type="button" className="button" onClick={showNew}>
+        <ArrowUp />查看 {arrivals.length} 条新消息
+      </button>}
+    </div>
+    {visible.map(item => <Story key={item.id} item={item} />)}
+  </div>;
 }
 
 function Feed({event}: {event: number}) {
   const [filters, set] = useView<Filters>("feed", { mode:"all", search:"", source:"", limit:30 });
+  const [, suggest] = useView("news-alert-keyword", "");
   const { data: session } = useSession();
   const feed = useResource<News>("/api/news");
-  const { data: unread } = useResource<{count:number}>(session?.actions.includes("subscribe") ? "/api/alerts/unread" : "");
+  const canSubscribe = session?.actions.includes("subscribe");
+  const { data: unread } = useResource<{count:number}>(canSubscribe ? "/api/alerts/unread" : "");
   const items = feed.data?.items;
   const [pinned, pin] = useState(!!event);
   const [status, note] = useState("");
   const chosen = items?.find(item => item.id === event);
-  const single = useResource<News>(pinned && items && !chosen ? "/api/news?event_id=" + event : "", 300000);
+  const single = useResource<News>(pinned && (items || feed.error) && !chosen ? "/api/news?event_id=" + event : "", 300000);
   const selected = chosen || single.data?.items.find(x => x.id === event);
-  const sources = useMemo(() => Array.from(new Set(items?.flatMap(x => x.origins.map(o => o.name)))), [items]);
-  const query = filters.search.trim().normalize("NFKC").toLowerCase();
+  const sources = useMemo(() => Array.from(new Set(items?.flatMap(x => x.origins.length ?
+    x.origins.map(o => o.name) : [x.source_name]))), [items]);
+  const outages = Object.entries(feed.data?.sources ?? {}).filter(([, s]) => !s.ok || s.stale);
+  const keyword = filters.search.trim();
+  const canSuggest = canSubscribe && keyword && Array.from(keyword).length <= 32 && !/[,，、;；]/.test(keyword);
+  const query = keyword.normalize("NFKC").toLowerCase();
+  const filtering = filters.mode !== "all" || !!filters.search || !!filters.source;
   const filtered = useMemo(() => (items || []).filter(x => (!pinned || x.id !== event) &&
-    storyMatches(x, filters.mode) && (!filters.source || x.origins.some(s => s.name === filters.source)) &&
+    storyMatches(x, filters.mode) && (!filters.source || (x.origins.length ?
+      x.origins.some(s => s.name === filters.source) : x.source_name === filters.source)) &&
     (!query || [x.title, x.summary, x.stock_name, x.stock_code, ...x.risk_tags].join(" ").normalize("NFKC").toLowerCase().includes(query))),
     [filters.mode, filters.source, query, items, pinned, event]);
   const change = (patch: Partial<Filters>) => { pin(false); set({ ...filters, limit:30, ...patch }); };
   const write = session?.actions.includes("write");
+  const loaded = !!items;
+  useEffect(() => {
+    if (!loaded || location.hash !== "#sources") return;
+    const info = document.getElementById("sources");
+    if (info instanceof HTMLDetailsElement) {
+      info.open = true;
+      info.scrollIntoView({block: "start"});
+    }
+  }, [loaded]);
   async function reload() {
     if (write) {
       note("");
@@ -157,50 +205,61 @@ function Feed({event}: {event: number}) {
   }
 
   return <div className="stack news">
-    <Heading title="消息中心" subtitle="快讯与自选公告 · 北京时间"><Refresh run={reload} busy={feed.busy} /></Heading>
-    <div className="tools status-line">
-      {Object.entries(feed.data?.sources ?? {}).map(([name,s]) => {
-        const latest = s.latest ? " · 最新发布 " + localTime(s.latest,s.latest.slice(0,10) !== s.checked_at.slice(0,10)) : "";
-        const last = s.last_success ? "上次成功 " + localTime(s.last_success, true) : "首次检查 " + localTime(s.first_check, true);
-        return <span key={name} className={s.ok && !s.stale ? "" : "outage"}>
-          <i />{name} · {s.stale ? "采集间隔过长，" + last : s.ok ? "检查 " + localTime(s.checked_at) + latest : "更新异常，" + last}
-        </span>;
-      })}
-      {unread && unread.count > 0 ? <Link className="text-btn inbox-link" href="/alerts#receipts"><Bell />
-        {unread.count} 条未读提醒</Link> : <Link className="text-btn" href="/alerts"><Bell />提醒设置</Link>}
-      {feed.data && <SourceDelay {...feed.data} />}
-    </div>
+    <Heading title="消息中心" subtitle="快讯与个股公告 · 北京时间">
+      <div className="news-actions">
+        {unread && unread.count > 0 ? <Link className="button inbox-link" href="/alerts#receipts"
+          aria-label={unread.count + " 条未读提醒"}><Bell />
+          <span>{unread.count > 99 ? "99+" : unread.count} 未读<span>提醒</span></span>
+        </Link> : <Link className="button" href="/alerts"><Bell />提醒设置</Link>}
+        <Refresh run={reload} busy={feed.busy} />
+      </div>
+    </Heading>
+    {outages.length > 0 && <p className="warning" role="status">
+      {outages.map(([name, s]) => name + (s.stale ? "采集间隔过长" : "更新异常")).join("，")}，消息可能不全。
+    </p>}
     {(feed.error || status) && <p className={feed.error || status.includes("失败") ? "warning" : "muted"} role="status">{feed.error || status}</p>}
     {pinned && <section className="panel pinned">
       <div className="row-between"><h2>当前消息</h2><button className="text-btn" onClick={() => pin(false)}>收起</button></div>
       {selected ? <Story item={selected} selected /> :
-        <Message text={single.error || (single.data ? "未找到消息或当前账户无权查看" : "读取消息…")} />}
+        <Message text={single.error || (single.data ? "未找到消息或当前工作区无权查看" : "读取消息…")} />}
     </section>}
-    <section className="panel list-panel">
-      <div className="row-between wrap">
+    <section className="panel list-panel news-list" aria-label="消息列表">
+      <div className="news-filters">
         <Segments label="消息分类" items={tabs} value={filters.mode} set={mode => change({mode})} />
-        <div className="tools">
-          <label className="search"><Search /><input aria-label="搜索消息" type="search" placeholder="关键词或股票代码"
+        <div className="news-search">
+          <label className="search"><Search /><input aria-label="搜索消息" autoComplete="off" type="search" placeholder="关键词或代码"
             value={filters.search} onChange={e => change({ search:e.target.value })} /></label>
-          <select aria-label="消息来源" value={filters.source} onChange={e => change({ source:e.target.value })}>
+          <select aria-label="消息来源" title={filters.source || "全部来源"} value={filters.source} onChange={e => change({ source:e.target.value })}>
             <option value="">全部来源</option>
-            {sources.map(name => <option key={name}>{name}</option>)}
+            {filters.source && !sources.includes(filters.source) && <option value={filters.source}>{sourceLabel(filters.source)}</option>}
+            {sources.map(name => <option key={name} value={name} aria-label={name}>{sourceLabel(name)}</option>)}
           </select>
         </div>
       </div>
-      <div className="row-between wrap">
-        <span className="muted">{items ? "匹配 " + filtered.length + " 条 · 点击标题查看原文来源" : "正在读取消息…"}</span>
-        {(filters.mode !== "all" || query || filters.source) &&
-          <button className="text-btn" onClick={() => change({ mode:"all", source:"", search:"" })}>清除筛选</button>}
+      <div className="row-between wrap news-results">
+        <div className="tools">
+          <span className="footnote" role="status">{items ? (filtering ? "匹配 " : "共 ") + filtered.length + " 条" :
+            feed.error ? "暂时无法读取消息" : "正在读取消息…"}</span>
+          {filtering && <button type="button" className="text-btn" onClick={() => change({ mode:"all", source:"", search:"" })}>
+            <X />清除筛选
+          </button>}
+          {canSuggest && <Link className="text-btn" href="/alerts#keywords" onClick={e => {
+            // Keep the draft in this workspace's memory, out of the URL and browser history.
+            if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) suggest(keyword);
+          }}><Bell />关键词提醒</Link>}
+        </div>
+        {feed.data && <details className="news-diagnostics" id="sources">
+          <summary aria-label="查看采集延迟"><span><span className="diagnostic-prefix">查看</span>采集延迟</span><ChevronDown /></summary>
+          <SourceDelay {...feed.data} />
+        </details>}
       </div>
-      {items && !filtered.length ? <Message text={filters.mode === "announce" ?
+      {items && <Stories items={items} filtered={filtered} limit={filters.limit} />}
+      {items && !filtered.length && <Message text={filters.mode === "announce" && !query && !filters.source ?
         session?.strategies.includes("short") ? "最近消息中没有与当前预案和持仓相关的公告" : "在线工作台可查看预案和持仓相关公告" :
-        "最近消息中没有匹配记录"} /> : <div>
-        {filtered.slice(0,filters.limit).map(item => <Story key={item.id} item={item} />)}
-      </div>}
+        filtering ? "没有匹配的消息，请更换关键词或清除筛选。" : "暂无消息"} />}
       {filtered.length > filters.limit && <button className="button more" onClick={() => set({...filters,limit:filters.limit+40})}>
         加载更多</button>}
-      <p className="footnote">最近 250 条可见消息。同日同标题合并来源。重要标记来自消息源或风险关键词，风险标签只作筛选，详情以原文为准。</p>
+      <p className="footnote">最多显示最近 250 条消息，按北京时间倒序排列。同日同标题合并来源。重要标记来自消息源或风险关键词，风险标签仅供筛选，详情以原文为准。</p>
     </section>
   </div>;
 }

@@ -1,17 +1,20 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { CalendarRange, ChevronDown } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown } from "lucide-react";
 import { Heading, Message, Refresh, Segments, SeriesChart } from "@/components/Investing";
 import { costLabels, Exports, freqLabels, Parameters, planName } from "@/components/LabControls";
 import { Allocation, change, Comparisons, Costs, Ledger, Method, Reference, RiskEvidence } from "@/components/LabEvidence";
+import { LossHelp, YieldHelp } from "@/components/MetricHelp";
 import { RegionalComparison, RegionalEvidence, RegionLink, regionOptions, showLab, useRegionalView } from "@/components/LabRegions";
 import LabReview, {type Receipt} from "@/components/LabReview";
 import type { Region } from "@/lib/regions";
 import WeightEditor from "@/components/LabWeights";
 import Cohorts from "@/components/LabCohorts";
 import Liquidity, { showLiquidity } from "@/components/LabLiquidity";
-import Paper, { PaperLink } from "@/components/LabPaper";
+import Paper from "@/components/LabPaper";
+import LabInputs from "@/components/LabInputs";
+import LabSections, { locateSection } from "@/components/LabSections";
 import { useResource, useView } from "@/lib/resource";
 import { number, percent, type Point } from "@/lib/investing";
 import { defaults, regionalDefaults, EQUITY, INVESTED, funds, fundColors, holdingWindows, replayLab, validateLab, validParams,
@@ -22,7 +25,7 @@ const mixOptions = [["base","股债金均衡"],["cross","跨市场分散"]] as c
 const displays = [["nav","净值"],["dd","回撤"],["cash","现金"],["assets","资产"]] as const;
 const chartPoints=(run:LabRun,mode:string):Point[]=>mode==="dd"?run.drawdown:run.daily.map(row=>
   [row[0],mode==="cash"?row[2]*100/row[EQUITY]:mode==="assets"?row[EQUITY]/10000:row[1]]);
-const volatility=(n:number|null)=>n===null?"—":number(n)+"%";
+
 const code=(b:LabRun)=>b.params.region??b.params.mix+"-"+b.params.model;
 
 function History({run,other}:{run:LabRun;other:LabRun}) {
@@ -46,13 +49,14 @@ function History({run,other}:{run:LabRun;other:LabRun}) {
 
 function KPIs({run,other}:{run:LabRun;other:LabRun}) {
   const s=run.stats,c=other.stats,annual=s.annual_pct!==null;
-  return <section className="panel strip performance lab-kpis" aria-label="组合回测结果" aria-live="polite">
-    <div><span>{annual?"扣费年化":"累计收益"}</span>
+  return <section className="panel strip performance lab-kpis" data-large={Math.max(s.ending_value,Math.abs(s.profit))>=1000000} aria-label="组合回测结果" aria-live="polite">
+    <div><span>期末资产（元）</span><b>{number(s.ending_value)}</b>
+      <small>投入 {number(s.invested,0)}</small></div>
+    <div><span>扣费盈亏（元）</span><b>{change(s.profit,"")}</b>
+      <small>对照 {(c.profit>0?"+":"")+number(c.profit)}</small></div>
+    <div><YieldHelp stats={s} deposits={s.contributions>0}/>
       <b>{change(s.annual_pct??s.return_pct)}</b><small>{annual?"对照 "+percent(c.annual_pct):"不足一年不年化"}</small></div>
-    <div><span>最大回撤</span><b>{change(s.drawdown_pct)}</b><small>对照 {percent(c.drawdown_pct)}</small></div>
-    <div><span>年化波动率</span><b>{volatility(s.volatility_pct)}</b><small>对照 {volatility(c.volatility_pct)}</small></div>
-    <div><span>最长回撤期</span><b>{number(s.longest?.days??0,0)} <em>天</em></b>
-      <small>{s.longest?(s.longest.recovered?"已回到前高":"截至期末未修复"):"无回撤"}</small></div>
+    <div><LossHelp stats={s}/><b>{change(s.drawdown_pct)}</b><small>对照 {percent(c.drawdown_pct)}</small></div>
   </section>;
 }
 
@@ -81,17 +85,17 @@ function CashFlows({run}:{run:LabRun}) {
   const s=run.stats,p=run.params;
   return <section className="panel lab-savings">
     <dl>
-      <div><dt>累计投入（元）</dt><dd>{number(s.invested,0)}</dd></div>
-      <div><dt>期末资产（元）</dt><dd>{number(s.ending_value)}</dd></div>
-      <div><dt>扣费盈亏（元）</dt><dd>{change(s.profit,"")}</dd></div>
       <div><dt>资金加权年化</dt><dd>{change(s.xirr_pct)}</dd></div>
+      <div><dt>年化波动率</dt><dd>{s.volatility_pct===null?"—":number(s.volatility_pct)+"%"}</dd></div>
+      <div><dt>最长回撤期</dt><dd>{number(s.longest?.days??0,0)} 天</dd></div>
+      <div><dt>交易成本（元）</dt><dd>{number(s.commission+s.slippage)}</dd></div>
     </dl>
-    <p className="footnote">{s.worst_gap_day?
+    <p className="footnote">累计投入 {number(s.invested,0)} 元。{s.worst_gap_day?
       "有 "+number(s.below_cost_days,0)+" 个交易日收盘资产低于累计投入，"+s.worst_gap_day+" 缺口最大，低了 "+number(s.worst_gap)+" 元。":
       "区间内收盘资产未低于累计投入。"}{p.monthlyContribution?
       "次月起每月追加 "+number(p.monthlyContribution,0)+" 元，共 "+s.contributions+" 次。":
-      "以初始本金一次投入，可在回测参数里设置每月追加。"}
-      资金加权年化按每笔资金实际投入的天数计算（XIRR），投入不足一年留空。顶部收益按单位净值计算，剔除追加款的影响。</p>
+      "本金一次投入，期间未追加。"}
+      资金加权年化按每笔资金实际投入的天数计算（XIRR），投入不足一年留空。顶部收益与回撤按净值计算，剔除追加款的影响。</p>
   </section>;
 }
 
@@ -112,7 +116,7 @@ function Holding({data,run,other}:{data:LabData;run:LabRun;other:LabRun}) {
   const independent=paths.filter((_,i)=>i%size===0);
   const lead=independent.filter((v,i)=>v.annual>reference[i*size].annual+1e-10).length;
   const s=run.stats;
-  return <div className="split-panels lab-holding">
+  return <div className="split-panels lab-holding" id="lab-holding" tabIndex={-1} role="region" aria-label="持有风险">
     <section className="panel list-panel">
       <div className="row-between wrap"><h2>连续持有</h2>
         <Segments label="滚动持有期" value={duration} set={select} items={[["12","一年"],["36","三年"],["60","五年"]]}/></div>
@@ -169,9 +173,10 @@ function Workspace({data,months,notice,response,regional}:{data:LabData;months:s
   const [prior,remember]=useState<{params:Scenario;compare:string;duration:36|60;selected:string}|null>(null);
   const [restore,reopen]=useState<{duration:36|60;selected:string}|null>(null);
   function moveTo(id:string) {
-    requestAnimationFrame(()=>document.getElementById(id)?.scrollIntoView({block:"start"}));
+    requestAnimationFrame(()=>locateSection(id));
   }
   const [ledgerDate,inspect]=useState("");
+  const trigger=useRef<HTMLButtonElement>(null);
   function loadBook(next:Receipt) {
     const target=!!next.params.region;
     rememberReceipt(next);
@@ -215,11 +220,14 @@ function Workspace({data,months,notice,response,regional}:{data:LabData;months:s
     {books.filter(b=>b!==run).map(b=><option key={code(b)} value={code(b)}>{planName(b.params)}</option>)}
   </select></label>;
   const first=data.risk.models.base.records.find(m=>m.forecast_pct!==null)!.date.slice(0,7);
-  const latest=data.through.slice(0,7);
-  const presets=[[months[0],"全区间"],[first,"AI 可用期"],["2023-01","2023 年起"],["2026-01","2026 年起"]];
   return <div className="stack lab" id="lab-start" tabIndex={-1}>
-    <Heading title={regional?"两地分配":"组合回测"} subtitle={"历史模拟 · 截至 "+data.through}>
-      <div className="tools lab-tools"><RegionLink active={regional}/><PaperLink/><Parameters p={p} data={data} months={months} apply={update} resetComparison={()=>setCompare("")}/><Exports data={data} run={run} books={books}/></div>
+    <Heading title={regional?"两地分配":"组合回测"} subtitle={<>模拟至 <time>{run.stats.end}</time></>}>
+      <div className="tools lab-tools">
+        <RegionLink active={regional}/>
+        <Parameters trigger={trigger} p={p} data={data} months={months} apply={update} resetComparison={()=>setCompare("")}/>
+        <LabReview key={data.through+data.data_hash} data={data} months={months} apply={loadBook}/>
+        <Exports data={data} run={run} books={books}/>
+      </div>
     </Heading>
     {notice&&<div role="status" className="warning">{notice}</div>}
     {receipt?.params===p&&receipt.through===data.through&&
@@ -232,41 +240,52 @@ function Workspace({data,months,notice,response,regional}:{data:LabData;months:s
         apply(prior.params); setCompare(prior.compare); reopen({duration:prior.duration,selected:prior.selected}); remember(null);moveTo("lab-cohorts");
       }}>返回逐月对照</button>
     </div>}
-    <div className={regional?"lab-controls region-controls":"lab-controls"}>
-      {p.region?<Segments value={p.region} set={allocate} label="两地股票分配" items={regionOptions}/>:<>
-      <div className="lab-mixes">
-        <Segments value={mix} set={m=>choose(m,model)} label="资产组合" items={mixOptions}/>
-        <WeightEditor p={p} apply={update}/>
+    <section className="panel lab-setup" aria-label="回测设置">
+      <div className="lab-choices">
+        <LabInputs p={p} first={first} months={months} apply={update} customize={()=>trigger.current?.click()}/>
+        <div className="lab-controls">
+          {p.region?<div className="lab-choice">
+            <span>两地股票分配</span>
+            <Segments value={p.region} set={allocate} label="两地股票分配" items={regionOptions}/>
+          </div>:<>
+            <div className="lab-choice">
+              <span>资产组合</span>
+              <div className="lab-mixes">
+                <Segments value={mix} set={m=>choose(m,model)} label="资产组合" items={mixOptions}/>
+                <WeightEditor p={p} apply={update}/>
+              </div>
+            </div>
+            <div className="lab-choice">
+              <span>控仓方式</span>
+              <Segments value={model} set={m=>choose(mix,m)} label="控仓方式" items={modelOptions}/>
+            </div>
+          </>}
+        </div>
       </div>
-      <Segments value={model} set={m=>choose(mix,m)} label="控仓方式" items={modelOptions}/></>}
-      <label className="lab-range"><CalendarRange aria-hidden/>
-        <select aria-label="快捷回测区间" title={p.start+" 至 "+p.end} value={p.end===latest&&presets.some(([key])=>key===p.start)?start:"custom"}
-          onChange={e=>apply({...p,start:e.target.value,end:latest})}>
-          {presets.map(([value,name])=><option key={name} value={value}>{name}</option>)}
-          <option value="custom" disabled>自选区间</option>
-        </select>
-      </label>
-    </div>
-    <div className="lab-assumptions">
-      <span>{number(capital/10000,Number.isInteger(capital/10000)?0:4)} 万元{monthlyContribution>0?" · 月投 "+number(monthlyContribution,0)+" 元":""} · {freqLabels[frequency]}调仓 · {costLabels[funding]}</span>
-      <span>佣金 {commissionBp} bp · 滑点 {slippageBp} bp · 最低 ¥{minimum}</span>
-      {liquidityPct?<button type="button" className="text-btn" onClick={showLiquidity}>
-        前日限额 {liquidityPct}% · 限量 {run.stats.liquidity_shortfalls} 笔
-      </button>:null}
-      <LabReview key={data.through+data.data_hash} data={data} months={months} apply={loadBook}/>
-      {!weights&&comparison}
-    </div>
+      <div className="lab-assumptions">
+        <div>
+          <span>{monthlyContribution>0?"月投 "+number(monthlyContribution,0)+" 元 · ":""}{freqLabels[frequency]}调仓 · {costLabels[funding]}</span>
+          <span>佣金万分之{commissionBp} · 最低 {minimum} 元 · 滑点万分之{slippageBp}</span>
+          {liquidityPct?<button type="button" className="text-btn" onClick={showLiquidity}>
+            前日限额 {liquidityPct}% · 限量 {run.stats.liquidity_shortfalls} 笔
+          </button>:null}
+        </div>
+        {comparison}
+      </div>
+    </section>
     {weights&&<div className="lab-custom row-between wrap">
       <div><strong>{mix==="custom"?"自定配比":other.params.mix==="custom"?"对照配比":"自定配比（未选）"}</strong>{weights.map((n,i)=><span key={i}>
         <i style={{background:fundColors[i]}}/>{funds[i]} {n}%</span>)}</div>
-      {comparison}
     </div>}
     {regional&&<div className="region-rule">
       <strong>股票合计 40%</strong> · 沪深300 与标普500 各占 10% 至 30%，黄金与国债各占 30%。仅调整两地比例，未叠加总仓位控制。
     </div>}
     <ExecutionNote run={run} other={other} canLimit={canLimit}/>
     <KPIs run={run} other={other}/>
-    <div className="overview-grid research-grid lab-main"><History run={run} other={other}/><Allocation data={data} run={run}/></div>
+    <LabSections/>
+    <div className="overview-grid research-grid lab-main" id="lab-trend" tabIndex={-1} role="region" aria-label="收益走势">
+      <History run={run} other={other}/><Allocation data={data} run={run}/>
+    </div>
     <CashFlows run={run}/>
     {regional?<RegionalComparison books={books} run={run} choose={allocate}/>:<Comparisons books={books} run={run} choose={choose}/>}
     {regional&&<RegionalEvidence data={data} run={run}/>}
@@ -281,8 +300,8 @@ function Workspace({data,months,notice,response,regional}:{data:LabData;months:s
     <Annual run={run} other={other}/>
     {!regional&&<RiskEvidence data={data} run={run}/>}
     <Paper response={response}/>
-    <Costs run={run}/>
     <Ledger run={run} date={ledgerDate} setDate={inspect}/>
+    <Costs run={run}/>
     {!regional&&<Reference data={data}/>}
     <Method data={data} p={p}/>
   </div>;

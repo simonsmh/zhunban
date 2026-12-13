@@ -1,9 +1,11 @@
-import { useLayoutEffect, useState, useEffect } from "react";
+import { useRef, useLayoutEffect, useState, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Bell, ChartNoAxesColumnIncreasing, ChartNoAxesColumn, Flame, Layers3, TrendingUp, ChartSpline,
   FileDown, Menu, Download, LockKeyhole,
 } from "lucide-react";
+import { SearchControl, WorkspaceFinder } from "@/components/WorkspaceFinder";
+import { SmallScreenNav } from "@/components/SmallScreenNav";
 import Home from "@/views/Home";
 import ETF from "@/views/Etf";
 import Research from "@/views/Research";
@@ -18,8 +20,8 @@ import { data, current } from "./local";
 const routes = [
   {href: "/", name: "策略总览", icon: ChartNoAxesColumnIncreasing, mobile: "总览", view: Home},
   {href: "/etf", name: "ETF 观察", icon: Layers3, mobile: "ETF", group: "长期投资", view: ETF},
-  {href: "/research", name: "年化研究", icon: TrendingUp, mobile: "年化", view: Research},
-  {href: "/lab", name: "组合回测", icon: ChartSpline, view: Lab},
+  {href: "/lab", name: "组合回测", icon: ChartSpline, mobile: "回测", view: Lab},
+  {href: "/research", name: "年化研究", icon: TrendingUp, view: Research},
   {href: "/market", name: "市场情绪", icon: Flame, group: "短线交易", view: Market},
   {href: "/backtest", name: "涨停回测", icon: ChartNoAxesColumn, view: Replay},
   {href: "/news", name: "消息中心", icon: Bell, mobile: "消息", view: News},
@@ -120,6 +122,10 @@ function Online() {
 }
 
 function reveal(id: string) {
+  if (id === "research-start") {
+    scrollTo(0, 0);
+    return;
+  }
   const item = document.getElementById(id);
   if (item instanceof HTMLDetailsElement) item.open = true;
   item?.scrollIntoView({block: "start", behavior: "instant"});
@@ -128,6 +134,7 @@ function reveal(id: string) {
 function App() {
   const [hash, go] = useState(current);
   const [menu, toggle] = useState(false);
+  const menuToggle = useRef<HTMLButtonElement>(null);
   const part = new URL(hash, "https://offline.invalid");
   const route = routes.find(r => r.href === part.pathname);
   const View = route?.view || Online;
@@ -164,17 +171,20 @@ function App() {
     </a>
   );
   return <div className="workspace">
-    {menu && <button className="menu-shade" aria-label="收起导航" onClick={() => toggle(false)} />}
+    <WorkspaceFinder routes={routes} funds go={href=>{toggle(false);location.hash=href;scrollTo(0,0);}}/>
+    <SmallScreenNav open={menu} setOpen={toggle} trigger={menuToggle}>
     <aside className={"rail " + (menu ? "expanded" : "")}>
       <a className="brand" href="#/" onClick={() => toggle(false)}><span>板</span>准板</a>
+      <SearchControl/>
       <nav aria-label="策略导航">{routes.map(r => <div key={r.href}>
         {r.group && <div className="nav-section">{r.group}</div>}{r.href === "/news" && <hr />}{link(r)}
       </div>)}</nav>
       <footer><div><i />离线快照 · 只读</div><p>{data.asof}</p></footer>
     </aside>
+    </SmallScreenNav>
     <main className="page-area"><View key={part.pathname + part.search} /></main>
     <nav className="bottom-bar" aria-label="底部导航">{routes.filter(r => r.mobile).map(r => link(r, true))}
-      <button className="nav-link" aria-label="全部功能" aria-expanded={menu} onClick={() => toggle(!menu)}>
+      <button className="nav-link" ref={menuToggle} aria-haspopup="dialog" data-current={!!route&&!route.mobile} aria-label="全部功能" aria-expanded={menu} onClick={() => toggle(!menu)}>
         <Menu />更多
       </button>
     </nav>

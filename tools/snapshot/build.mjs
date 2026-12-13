@@ -1,7 +1,7 @@
 // Bundle existing frontend views against the local, read-only resource provider.
 import { build } from "esbuild";
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 
@@ -18,9 +18,15 @@ if (!session.public_market || session.account || session.user || session.actions
     session.strategies.length || routes["/api/market/overview"].private_account ||
     !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(asof)) throw Error("请使用匿名只读导出文件");
 const styles = join(web, ".next/static/chunks");
-const sheets = readdirSync(styles).filter(name => name.endsWith(".css"));
-if (!sheets.length) throw Error("需要先构建前端");
-const css = sheets.sort().map(name => readFileSync(join(styles, name), "utf8")).join("\n") +
+// All routes share the root layout. Follow Next's real cascade order, since
+// the names of its content-hashed chunks can reorder on every build.
+const page = readFileSync(join(web, ".next/server/app/index.html"), "utf8");
+const sheets = [...page.matchAll(/<link\b[^>]*>/gi)]
+  .map(([tag]) => /\brel="stylesheet"/i.test(tag) &&
+    tag.match(/\bhref="\/_next\/static\/chunks\/([\w.-]+\.css)(?:\?[^"]*)?"/i)?.[1])
+  .filter(Boolean);
+if (!sheets.length) throw Error("未找到工作台样式，请检查前端构建");
+const css = sheets.map(name => readFileSync(join(styles, name), "utf8")).join("\n") +
   "\n" + readFileSync(join(dir, "extra.css"), "utf8");
 const app = await build({
   entryPoints: [join(dir, "main.tsx")], absWorkingDir: web,

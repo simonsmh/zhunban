@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { api } from "@/lib/api";
 import type { ExitTrackingParameters, ExitTrackingProfile } from "@/lib/types";
 
@@ -16,9 +16,9 @@ export const exitFields: Array<{
   { key: "flat_target_pct", label: "平开转强所需涨幅（%）", min: 0.1, max: 10, step: 0.1 },
 ];
 
-export const inputClass = "mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-sm text-slate-900";
-export const secondaryButton = "rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50";
-export const primaryButton = "rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-700 disabled:opacity-50";
+export const inputClass = "short-input";
+export const secondaryButton = "button";
+export const primaryButton = "button primary";
 
 export function errorMessage(error: unknown, fallback: string): string {
   const detail = (error as { detail?: unknown } | null)?.detail;
@@ -42,12 +42,13 @@ export function toDraft(parameters: ExitTrackingParameters): ParameterDraft {
   };
 }
 
+function invalidParameter(raw: string, { min, max, step }: typeof exitFields[number]) {
+  const value = Number(raw);
+  return !raw.trim() || !Number.isFinite(value) || value < min || value > max || (step === 1 && !Number.isInteger(value));
+}
+
 export function toParameters(draft: ParameterDraft): ExitTrackingParameters | null {
-  const invalid = exitFields.some(({ key, min, max, step }) => {
-    const value = Number(draft[key]);
-    return !draft[key].trim() || !Number.isFinite(value) || value < min || value > max || (step === 1 && !Number.isInteger(value));
-  });
-  if (invalid) return null;
+  if (exitFields.some(field => invalidParameter(draft[field.key], field))) return null;
   return {
     weak_open_pct: Number(draft.weak_open_pct),
     strong_open_pct: Number(draft.strong_open_pct),
@@ -61,6 +62,13 @@ export function useExitParameterDraft() {
   const [profile, setProfile] = useState<ExitTrackingProfile | null>(null);
   const [draft, setDraft] = useState<ParameterDraft | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+
+  function retry() {
+    setLoadError(null);
+    setAttempt(value => value + 1);
+  }
+
   useEffect(() => {
     let active = true;
     api.getExitTracking().then((config) => {
@@ -68,11 +76,11 @@ export function useExitParameterDraft() {
       setProfile(config);
       setDraft(toDraft(config.parameters));
     }).catch(() => {
-      if (active) setLoadError("无法加载跟踪参数，请刷新后重试。");
+      if (active) setLoadError("无法加载跟踪参数。");
     });
     return () => { active = false; };
-  }, []);
-  return { profile, draft, setDraft, loadError };
+  }, [attempt]);
+  return { profile, draft, setDraft, loadError, retry };
 }
 
 export function ExitParameterFields({ draft, onChange, disabled }: {
@@ -80,15 +88,21 @@ export function ExitParameterFields({ draft, onChange, disabled }: {
   onChange: (draft: ParameterDraft) => void;
   disabled: boolean;
 }) {
+  const id = useId();
   return (
-    <div className="grid grid-cols-2 gap-2.5">
-      {exitFields.map(({ key, label, min, max, step }) => (
-        <label key={key} className="text-xs font-medium text-slate-700">
+    <div className="short-fields exit-fields">
+      {exitFields.map(field => {
+        const { key, label, min, max, step } = field;
+        const invalid = invalidParameter(draft[key], field);
+        return <label key={key}>
           {label}
           <input type="number" min={min} max={max} step={step} value={draft[key]} className={inputClass}
-            disabled={disabled} onChange={(event) => onChange({ ...draft, [key]: event.currentTarget.value })} />
-        </label>
-      ))}
+            aria-label={label} aria-describedby={invalid ? id + key : undefined}
+            inputMode={min < 0 ? undefined : step === 1 ? "numeric" : "decimal"}
+            aria-invalid={invalid} disabled={disabled} onChange={(event) => onChange({ ...draft, [key]: event.currentTarget.value })} />
+          {invalid && <span id={id + key} className="short-error">请输入 {min} 至 {max} 的{step === 1 ? "整数" : "数值"}</span>}
+        </label>;
+      })}
     </div>
   );
 }

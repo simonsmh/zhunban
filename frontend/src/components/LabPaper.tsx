@@ -1,25 +1,14 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ClipboardCheck, Download, ArrowUp } from "lucide-react";
+import { Download, ArrowUp } from "lucide-react";
+import { locateSection } from "./LabSections";
 import { number, localTime } from "@/lib/investing";
 import { funds, symbols, type LabResponse, type Observation } from "@/lib/lab";
 import { download } from "./LabControls";
 import { change } from "./LabEvidence";
 
 const arms=[["fixed","固定仓位"],["ai","AI 控仓"],["naive","近月控仓"]] as const;
-
-function moveTo(id:string) {
-  const node=document.getElementById(id);
-  node?.scrollIntoView({block:"start"});
-  node?.focus({preventScroll:true});
-}
-
-export function PaperLink() {
-  return <button type="button" className="button lab-jump" onClick={()=>moveTo("paper")}>
-    <ClipboardCheck/>AI 观察
-  </button>;
-}
 
 function Results({state}:{state:Observation}) {
   const evals=state.evaluation;
@@ -47,7 +36,7 @@ export default function Paper({response}:{response:LabResponse}) {
   const {observation:state,observation_error:error,evidence,study}=response;
   const [selected,pick]=useState("");
   useEffect(()=>{
-    if(location.hash==="#paper"||location.hash==="#/lab#paper") moveTo("paper");
+    if(location.hash==="#paper"||location.hash==="#/lab#paper") locateSection("paper");
   },[]);
   const latest=state?.records.at(-1);
   const record=state?.records.find(v=>v.session===selected)??latest;
@@ -106,7 +95,7 @@ export default function Paper({response}:{response:LabResponse}) {
         须在 {plan.window[0]} 至 {plan.window[1]}（不含）期间取得标普 500 ETF 同花顺、腾讯两份同日开盘记录，缺失则跳过这只基金。
         全部为模拟，不连接券商。</p>
       <div className="row-between wrap"><p className="footnote">本期登记摘要 <code title={record.hash}>{record.hash.slice(0,16)}…</code></p>
-        <button type="button" className="text-btn" onClick={()=>moveTo("lab-start")}><ArrowUp/>返回回测</button>
+        <button type="button" className="text-btn" onClick={()=>locateSection("lab-start")}><ArrowUp/>返回回测</button>
       </div>
     </div>:!error&&<p className="footnote">{state?"观察与历史行情版本不一致，暂停展示。":"正在核对盘前登记。未满足日历和价格条件时不会补写历史目标。"}</p>}
   </section>;

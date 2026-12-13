@@ -4,7 +4,8 @@ import React, { useCallback, useEffect, useEffectEvent, useMemo, useRef, useStat
 import { ChevronLeft, ChevronRight, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
 import { api } from "@/lib/api";
 import type { KlineBar, KlineResponse } from "@/lib/types";
-import { chartMinutes } from "@/lib/quote-series";
+import { chartMinutes, type PlotMinute } from "@/lib/quote-series";
+import { direction, number, percent } from "@/lib/investing";
 
 interface LocalKlineChartProps {
   code: string;
@@ -30,10 +31,45 @@ const SOURCE_TEXT: Record<string, string> = {
   missing: "数据缺失",
 };
 
-function plotBounds(width: number) {
+const MEAN_STROKE = "#D97706";
+const MA_LINES = [
+  ["ma5", "MA5", MEAN_STROKE],
+  ["ma10", "MA10", "#2563EB"],
+  ["ma20", "MA20", "#475569"],
+] as const;
+
+function IndexReadout({ minute, bar, previous, stroke }: {
+  minute: PlotMinute | null; bar: KlineBar | null; previous: number | null; stroke: string;
+}) {
+  if (minute) return <>
+    <span className="kline-time">{minute.time}</span>
+    <span><i style={{ borderColor: stroke }} />点位 <b>{number(minute.price)}</b></span>
+    <span><i style={{ borderColor: MEAN_STROKE }} />时均 <b>{number(minute.reference)}</b></span>
+    {previous != null && <span><i className="previous-close" />昨收 <b>{number(previous)}</b></span>}
+    <span>成交量 <b>{number(minute.volume, 0)}</b></span>
+  </>;
+  if (bar) return <>
+    <div className="kline-candle">
+      <span className="kline-time">{bar.date}</span>
+      <span>收 <b className={direction(bar.pct_change)}>{number(bar.close)}（{percent(bar.pct_change)}）</b></span>
+      <div className="kline-ohl">
+        <span>开 <b>{number(bar.open)}</b></span>
+        <span>高 <b>{number(bar.high)}</b></span>
+        <span>低 <b>{number(bar.low)}</b></span>
+      </div>
+    </div>
+    <div className="kline-averages">
+      {MA_LINES.map(([key, label, color]) =>
+        <span key={key}><i style={{ borderColor: color }} />{label} <b>{number(bar[key])}</b></span>)}
+    </div>
+  </>;
+  return <span>暂无可核验的行情</span>;
+}
+
+function plotBounds(width: number, axisWidth: number) {
   // Leave room for a 5-digit index, its decimals and the axis inset on narrow screens.
   const padL = 8;
-  return { padL, plotW: Math.max(40, width - padL - 60) };
+  return { padL, plotW: Math.max(40, width - padL - axisWidth) };
 }
 
 function lastSample(data: KlineResponse) {
@@ -58,7 +94,7 @@ export function LocalKlineChart({
   observedAt = "",
   marketDay = "",
   defaultPeriod = "intraday",
-  height = 240,
+  height: preferredHeight = 240,
   limitUpPrice = null,
   intradaySnapshot,
   waitForIntradaySnapshot = false,
@@ -83,6 +119,7 @@ export function LocalKlineChart({
 
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const axisWidth = useRef(68);
   const dragRef = useRef({
     pointer: -1,
     startX: 0,
@@ -149,6 +186,11 @@ export function LocalKlineChart({
   const activeBar = period === "day" ? visibleBars[at] : null;
   const activeIntraday = period === "intraday" ? allIntraday[at] : null;
   const average = isIndex ? "时均" : "均";
+  const lastPrice = allIntraday.at(-1)?.price;
+  const prevClose = payload?.prev_close ?? null;
+  const neutral = isIndex && (prevClose == null || lastPrice === prevClose);
+  const rising = lastPrice != null && lastPrice >= (prevClose ?? allIntraday[0].price);
+  const lineStroke = neutral ? "#475569" : rising ? "#DC2626" : "#059669";
   const valueText = activeIntraday
     ? `${payload?.trade_date ?? ""} ${activeIntraday.time}，价 ${activeIntraday.price.toFixed(2)}，${average} ${activeIntraday.reference.toFixed(2)}，量 ${activeIntraday.volume}`
     : activeBar
@@ -177,7 +219,8 @@ export function LocalKlineChart({
     if (!canvas || !wrapper) return;
 
     const width = wrapper.clientWidth;
-    if (width <= 0) return;
+    const height = wrapper.clientHeight;
+    if (width <= 0 || height <= 0) return;
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const pixelWidth = Math.floor(width * dpr);
@@ -194,9 +237,14 @@ export function LocalKlineChart({
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
-    const { padL, plotW } = plotBounds(width);
-    const padT = 10;
-    const padB = 20;
+    // Match the surrounding workspace, including the browser's text size.
+    const font = getComputedStyle(canvas);
+    const size = parseFloat(font.fontSize);
+    ctx.font = font.fontSize + " " + font.fontFamily;
+    axisWidth.current = Math.ceil(ctx.measureText(isIndex ? "88888.88" : "8888.88").width) + 12;
+    const { padL, plotW } = plotBounds(width, axisWidth.current);
+    const padT = Math.ceil(size / 2 + 6);
+    const padB = Math.ceil(size + 11);
     const totalPlotH = Math.max(80, height - padT - padB);
     const priceH = Math.floor(totalPlotH * 0.72);
     const volTop = padT + priceH + 8;
@@ -205,7 +253,6 @@ export function LocalKlineChart({
     const isMissing = !payload || payload.status === "MISSING";
     if (isMissing) {
       ctx.fillStyle = "#64748B";
-      ctx.font = "12px Inter, sans-serif";
       ctx.textAlign = "center";
       ctx.fillText(loading ? "加载行情中…" : "暂无可核验的行情", width / 2, height / 2);
       return;
@@ -223,22 +270,45 @@ export function LocalKlineChart({
     }
 
     const effectiveLu = limitUpPrice ?? payload.limit_up_price;
+    const axisColor = font.getPropertyValue("--muted");
+    const drawAxis = (low: number, high: number, active: number | undefined) => {
+      const band = size + 7;
+      const yActive = active === undefined ? -100 : padT + (high - active) / (high - low) * priceH;
+      const x = padL + plotW + 6;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = axisColor;
+      for (let g = 0; g <= 3; g++) {
+        const y = padT + priceH * g / 3;
+        if (Math.abs(y - yActive) < band) continue;
+        ctx.fillText((high - (high - low) * g / 3).toFixed(2), x, y);
+      }
+      if (active !== undefined) {
+        ctx.fillStyle = font.getPropertyValue("--ink");
+        ctx.beginPath();
+        ctx.roundRect(x - 4, yActive - band / 2, axisWidth.current - 3, band, 4);
+        ctx.fill();
+        ctx.fillStyle = "white";
+        ctx.fillText(active.toFixed(2), x, yActive);
+      }
+      ctx.fillStyle = axisColor;
+      ctx.textBaseline = "alphabetic";
+    };
 
     if (period === "intraday") {
       if (allIntraday.length === 0) {
         ctx.fillStyle = "#64748B";
-        ctx.font = "12px Inter, sans-serif";
         ctx.textAlign = "center";
         ctx.fillText("暂无分时数据", width / 2, height / 2);
         return;
       }
 
-      const prevClose = payload.prev_close ?? allIntraday[0].price;
+      const reference = prevClose ?? allIntraday[0].price;
       const vals = allIntraday.flatMap((pt) => [pt.price, pt.reference]);
-      if (prevClose) vals.push(prevClose);
+      if (prevClose != null) vals.push(prevClose);
       let minP = Math.min(...vals);
       let maxP = Math.max(...vals);
-      const span = Math.max(maxP - minP, prevClose * 0.008, 0.02);
+      const span = Math.max(maxP - minP, reference * 0.008, 0.02);
       minP -= span * 0.1;
       maxP += span * 0.1;
       const rangeP = maxP - minP;
@@ -248,7 +318,7 @@ export function LocalKlineChart({
       const xOf = (i: number) => padL + (n <= 1 ? plotW / 2 : (i / (n - 1)) * plotW);
 
       // Prev close dashed reference line
-      if (prevClose >= minP && prevClose <= maxP) {
+      if (prevClose != null && prevClose >= minP && prevClose <= maxP) {
         const yPrev = yOf(prevClose);
         ctx.save();
         ctx.setLineDash([4, 4]);
@@ -276,12 +346,9 @@ export function LocalKlineChart({
       }
 
       // Area fill under intraday line
-      const lastPrice = allIntraday[n - 1].price;
-      const isUp = lastPrice >= prevClose;
-      const lineStroke = isUp ? "#DC2626" : "#059669";
       const grad = ctx.createLinearGradient(0, padT, 0, padT + priceH);
-      grad.addColorStop(0, isUp ? "rgba(220,38,38,0.18)" : "rgba(5,150,105,0.18)");
-      grad.addColorStop(1, isUp ? "rgba(220,38,38,0.01)" : "rgba(5,150,105,0.01)");
+      grad.addColorStop(0, lineStroke + "2e");
+      grad.addColorStop(1, lineStroke + "03");
 
       ctx.beginPath();
       allIntraday.forEach((pt, i) => {
@@ -310,7 +377,7 @@ export function LocalKlineChart({
 
       if (n === 1) {
         ctx.beginPath();
-        ctx.arc(xOf(0), yOf(lastPrice), 3.5, 0, 2 * Math.PI);
+        ctx.arc(xOf(0), yOf(allIntraday[0].price), 3.5, 0, 2 * Math.PI);
         ctx.fillStyle = lineStroke;
         ctx.fill();
       }
@@ -323,7 +390,7 @@ export function LocalKlineChart({
         if (i === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       });
-      ctx.strokeStyle = "#D97706";
+      ctx.strokeStyle = MEAN_STROKE;
       ctx.lineWidth = 1.25;
       ctx.stroke();
 
@@ -331,26 +398,16 @@ export function LocalKlineChart({
       const maxVol = Math.max(1, ...allIntraday.map((pt) => pt.volume));
       const barW = Math.max(1, Math.min(14, (plotW / n) * 0.65));
       allIntraday.forEach((pt, i) => {
-        const prevP = i > 0 ? allIntraday[i - 1].price : prevClose;
+        const prevP = i > 0 ? allIntraday[i - 1].price : reference;
         const x = xOf(i) - barW / 2;
         const h = (pt.volume / maxVol) * volH;
         ctx.fillStyle = pt.price >= prevP ? "rgba(220,38,38,0.55)" : "rgba(5,150,105,0.55)";
         ctx.fillRect(x, volTop + volH - h, barW, h);
       });
 
-      // Right price axis labels
-      ctx.fillStyle = "#64748B";
-      ctx.font = "10px ui-monospace, monospace";
-      ctx.textAlign = "left";
-      for (let g = 0; g <= 3; g++) {
-        const pVal = maxP - (rangeP * g) / 3;
-        const y = padT + (priceH * g) / 3;
-        ctx.fillText(pVal.toFixed(2), padL + plotW + 6, y + 3);
-      }
+      drawAxis(minP, maxP, hoverIdx === null ? undefined : allIntraday[hoverIdx]?.price);
 
       // Bottom time labels
-      ctx.fillStyle = "#64748B";
-      ctx.textAlign = "center";
       const labelIndices = n === 1 ? [0] : n === 2 ? [0, 1] : [0, Math.floor(n / 2), n - 1];
       labelIndices.forEach((idx, pos) => {
         if (allIntraday[idx]) {
@@ -390,7 +447,6 @@ export function LocalKlineChart({
     // DAILY K-LINE CANDLESTICKS
     if (visibleBars.length === 0) {
       ctx.fillStyle = "#64748B";
-      ctx.font = "12px Inter, sans-serif";
       ctx.textAlign = "center";
       ctx.fillText("暂无日K线数据", width / 2, height / 2);
       return;
@@ -465,7 +521,7 @@ export function LocalKlineChart({
       let started = false;
       visibleBars.forEach((b, i) => {
         const val = b[key];
-        if (val === null) return;
+        if (val === null) { started = false; return; }
         const x = xCenter(i);
         const y = yOf(val);
         if (!started) {
@@ -475,28 +531,15 @@ export function LocalKlineChart({
           ctx.lineTo(x, y);
         }
       });
-      if (started) {
-        ctx.strokeStyle = stroke;
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
-      }
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
     };
-    drawMa("ma5", "#D97706");
-    drawMa("ma10", "#2563EB");
-    drawMa("ma20", "#475569");
+    for (const [key, , stroke] of MA_LINES) drawMa(key, stroke);
 
-    // Right price axis
-    ctx.fillStyle = "#64748B";
-    ctx.font = "10px ui-monospace, monospace";
-    ctx.textAlign = "left";
-    for (let g = 0; g <= 3; g++) {
-      const pVal = maxP - (rangeP * g) / 3;
-      const y = padT + (priceH * g) / 3;
-      ctx.fillText(pVal.toFixed(2), padL + plotW + 6, y + 3);
-    }
+    drawAxis(minP, maxP, hoverIdx === null ? undefined : visibleBars[hoverIdx]?.close);
 
     // Bottom dates
-    ctx.fillStyle = "#64748B";
     const dayLabels = n === 1 ? [0] : n === 2 ? [0, 1] : [0, Math.floor(n / 2), n - 1];
     dayLabels.forEach((idx, pos) => {
       if (visibleBars[idx]) {
@@ -522,7 +565,7 @@ export function LocalKlineChart({
       ctx.stroke();
       ctx.restore();
     }
-  }, [payload, period, allIntraday, visibleBars, hoverIdx, height, limitUpPrice, loading]);
+  }, [payload, period, allIntraday, visibleBars, hoverIdx, isIndex, limitUpPrice, loading, prevClose, lineStroke]);
 
   // Redraw via requestAnimationFrame whenever local state or container width changes
   useEffect(() => {
@@ -551,7 +594,7 @@ export function LocalKlineChart({
     if (!canvas || !size) return;
     const rect = canvas.getBoundingClientRect();
     if (!rect.width) return;
-    const { padL, plotW } = plotBounds(canvas.clientWidth);
+    const { padL, plotW } = plotBounds(canvas.clientWidth, axisWidth.current);
     const chartX = (clientX - rect.left) * canvas.clientWidth / rect.width - padL;
     const ratio = Math.min(1, Math.max(0, chartX / plotW));
     selectPoint(period === "intraday" ? Math.round(ratio * (size - 1)) : Math.floor(ratio * size));
@@ -610,12 +653,12 @@ export function LocalKlineChart({
   }
 
   return (
-    <div className="space-y-2">
-      {/* Top Toolbar & Local Readout Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2 min-w-0">
-          {title && <span className="text-xs font-bold text-slate-900">{title}</span>}
-          <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200/80 text-[11px]">
+    <div className={isIndex ? "index-chart" : "space-y-2"} data-period={period}>
+      <div className="kline-toolbar flex flex-wrap items-center justify-between gap-2">
+        <div className="kline-title flex flex-wrap items-center gap-2 min-w-0">
+          {title && (isIndex ? <h2>{title}</h2> : <span className="text-xs font-bold text-slate-900">{title}</span>)}
+          <div role="group" aria-label="图表周期"
+            className={isIndex ? "segments kline-periods" : "inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200/80 text-xs"}>
             <button
               type="button"
               aria-pressed={period === "intraday" && !early}
@@ -652,7 +695,7 @@ export function LocalKlineChart({
             )}
           </div>
           {payload?.source && (
-            <span className="text-xs text-slate-600">
+            <span className="kline-provider text-xs text-slate-600">
               {SOURCE_TEXT[payload.source] || payload.source}{payload.trade_date && " · " + payload.trade_date}
               {delayed && <span className="ml-2 text-amber-800">图表尚未更新</span>}
             </span>
@@ -661,6 +704,7 @@ export function LocalKlineChart({
 
         {period === "day" && allBars.length > 0 && (
           <div role="group" aria-label="日K图范围" className="candle-tools flex gap-1">
+            {isIndex && <span className="kline-range">{visibleBars[0].date} 至 {visibleBars[size - 1].date}</span>}
             <button type="button" title="较早交易日" aria-label="较早交易日" disabled={offset >= maxOffset}
               onClick={() => moveTo(offset + Math.floor(size / 2))}><ChevronLeft size={16} /></button>
             <button type="button" title="较晚交易日" aria-label="较晚交易日" disabled={!offset}
@@ -670,15 +714,17 @@ export function LocalKlineChart({
             <button type="button" title="缩小K线" aria-label="缩小K线" disabled={size >= allBars.length}
               onClick={() => zoom(10)}><ZoomOut size={16} /></button>
             <button type="button" title="回到最新" aria-label="回到最新" disabled={!offset}
-              onClick={() => moveTo(0)}><RotateCcw size={16} /></button>
+              onClick={() => moveTo(0)}><RotateCcw size={16} />{isIndex && "最新"}</button>
           </div>
         )}
       </div>
 
       {/* Live OHLCV / MA / VWAP Readout Strip */}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-num bg-slate-50/90 border border-slate-100 rounded-lg px-2.5 py-1.5 min-h-[28px]">
+      <div className={isIndex ? "kline-readout" : "flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-num bg-slate-50/90 border border-slate-100 rounded-lg px-2.5 py-1.5 min-h-[28px]"}>
         {loading ? (
           <span className="text-slate-600">正在获取行情…</span>
+        ) : isIndex ? (
+          <IndexReadout minute={activeIntraday} bar={activeBar} previous={prevClose} stroke={lineStroke} />
         ) : period === "intraday" && activeIntraday ? (
           <>
             <span className="text-slate-500">{activeIntraday.time}</span>
@@ -711,8 +757,8 @@ export function LocalKlineChart({
       {/* Pure Local Canvas Surface */}
       <div
         ref={wrapperRef}
-        className="relative w-full select-none touch-pan-y touch-pinch-zoom cursor-crosshair rounded-xl ring-1 ring-slate-100 bg-white overflow-hidden focus-visible:outline-2 focus-visible:outline-blue-600"
-        style={{ height }}
+        className="kline-surface relative w-full select-none touch-pan-y touch-pinch-zoom cursor-crosshair rounded-xl ring-1 ring-slate-100 bg-white overflow-hidden focus-visible:outline-2 focus-visible:outline-blue-600"
+        style={{ height: preferredHeight }}
         role={size ? "slider" : undefined}
         tabIndex={size ? 0 : undefined}
         aria-label={size ? `${title ?? code}${early ? "盘前" : period === "intraday" ? "分时" : "日K"}，方向键逐点查看` : undefined}
@@ -733,7 +779,7 @@ export function LocalKlineChart({
         onPointerMove={e => {
           if (!e.isPrimary) return;
           if (dragRef.current.pointer === e.pointerId && period === "day" && size) {
-            const step = plotBounds(e.currentTarget.clientWidth).plotW / size;
+            const step = plotBounds(e.currentTarget.clientWidth, axisWidth.current).plotW / size;
             const delta = Math.round((e.clientX - dragRef.current.startX) / step);
             moveTo(dragRef.current.startOffset + delta);
           } else if (e.pointerType === "mouse" || e.buttons) pick(e.clientX);
@@ -743,12 +789,15 @@ export function LocalKlineChart({
         onPointerCancel={e => { endDrag(e); setCursor(null); }}
         onPointerLeave={e => { if (e.pointerType === "mouse") setCursor(null); }}
       >
-        <canvas ref={canvasRef} aria-hidden="true" className="block w-full h-full" />
+        <canvas ref={canvasRef} aria-hidden="true" className="block w-full h-full text-xs" />
       </div>
-      {average === "时均" && period === "intraday" && (
-        <p className="footnote">{early
-          ? "盘前参考点位单独计算，不计入交易时段。"
-          : "时均线取交易时段已报点位的算术平均。"} 成交量按行情源口径。</p>
+      {isIndex && size > 0 && (
+        <p className="footnote kline-caption">
+          <span>{period === "day" ? "MA5、MA10、MA20 分别为 5、10、20 日均线。"
+            : early ? "盘前时均单独计算，不计入交易时段。"
+            : "时均为截至所选时刻已报点位的算术平均。"}</span>
+          <span>成交量按行情源口径。</span>
+        </p>
       )}
     </div>
   );

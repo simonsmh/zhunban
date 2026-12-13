@@ -1,11 +1,14 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import Link from "next/link";
 import { Heading, Refresh } from "@/components/Investing";
 import {
   AlertTriangle,
+  ArrowRight,
+  BriefcaseBusiness,
   CheckCircle2,
+  Settings2,
   ShieldAlert,
   TrendingDown,
   TrendingUp,
@@ -25,8 +28,8 @@ import { api } from "@/lib/api";
 import { useResource, refresh } from "@/lib/resource";
 import { fmtAlertTime } from "@/lib/format";
 import { useMarket, useSession } from "@/components/MarketProvider";
-import { ModalOverlay } from "@/components/ModalOverlay";
-import { PositionExitSettings } from "@/components/PositionExitSettings";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { openExitSettings, PositionExitSettings } from "@/components/PositionExitSettings";
 import { fmtCurrency, fmtNumber, fmtSignedPct, pctColorClass } from "@/lib/format";
 import type { OpenPosition, TradeAnalytics, TradeLogItem } from "@/lib/types";
 
@@ -43,6 +46,7 @@ export default function PortfolioPage() {
   const [closeError, setCloseError] = useState("");
   const [closingPos, setClosingPos] = useState<OpenPosition | null>(null);
   const [sellPrice, setSellPrice] = useState("");
+  const sellInput = useRef<HTMLInputElement>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const loadAll = () => Promise.all(["/api/positions", "/api/trades/analytics", "/api/trades"]
@@ -69,11 +73,11 @@ export default function PortfolioPage() {
     const waitingLabels: Record<string, string> = { WAIT_T1: "待 T+1", WAIT_WINDOW: "等待跟踪时段", WAIT_QUOTE: "等待当日行情" };
     const waiting = waitingLabels[action];
     if (waiting) {
-      return <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-600">{waiting}</span>;
+      return <span className="rounded-full bg-slate-100 px-2.5 py-0.5 short-note font-bold text-slate-600">{waiting}</span>;
     }
     if (action === "STOP_LOSS_NOW") {
       return (
-        <span className="px-2.5 py-0.5 rounded-full bg-red-600 text-white text-[11px] font-bold">
+        <span className="px-2.5 py-0.5 rounded-full bg-red-600 text-white short-note font-bold">
           P1 无条件止损
         </span>
       );
@@ -84,20 +88,20 @@ export default function PortfolioPage() {
       action === "EXIT_NO_STRENGTH"
     ) {
       return (
-        <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-bold">
+        <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 short-note font-bold">
           P1 触发离场止盈
         </span>
       );
     }
     if (action === "LOCK_LIMIT_UP") {
       return (
-        <span className="px-2.5 py-0.5 rounded-full bg-red-50 text-red-700 border border-red-200 text-[11px] font-bold">
+        <span className="px-2.5 py-0.5 rounded-full bg-red-50 text-red-700 border border-red-200 short-note font-bold">
           封板锁仓
         </span>
       );
     }
     return (
-      <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-bold">
+      <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 short-note font-bold">
         守住均线观察
       </span>
     );
@@ -105,14 +109,15 @@ export default function PortfolioPage() {
 
   return (
     <div className="short-work portfolio-pane">
-      <Heading title="持仓与归因" subtitle="次日 09:30–10:00 离场跟踪">
+      <Heading title="持仓与归因" subtitle="次日 09:30–10:00 跟踪离场">
         <div className="tools">
-          {session?.actions.includes("write") && <a href="#exit-tracking" className="text-btn">离场设置</a>}
+          {session?.actions.includes("write") && <a href="#exit-tracking" className="button" onClick={openExitSettings}>
+            <Settings2 aria-hidden />离场设置
+          </a>}
           <Refresh run={loadAll} busy={portfolio.busy || history.busy || attribution.busy} />
         </div>
       </Heading>
 
-      {session?.browser_workspace && <p className="footnote">这里仅记录持仓，不会下单。记录关联本浏览器，清除 Cookie 或换设备后无法找回。</p>}
       {(portfolio.error || attribution.error || history.error) && <div className="warning" role="alert">
         {portfolio.error || attribution.error || history.error}<button className="text-btn" onClick={loadAll}>重新获取</button>
       </div>}
@@ -130,21 +135,24 @@ export default function PortfolioPage() {
       )}
 
       {/* 1. Open Positions & Next-Day Exit Discipline */}
-      <section className="card-surface p-5 space-y-3.5">
+      <section className="panel card-surface holdings" aria-labelledby="holdings-heading">
         <div className="row-between wrap">
-          <h2>当前持仓</h2>
-          <div className="text-xs text-slate-500">
-            持仓浮盈
-            <span className={`font-num font-bold ${pctColorClass(totalFloatPnl)}`}>
-              {fmtCurrency(totalFloatPnl, true)}
-            </span>
-          </div>
+          <h2 id="holdings-heading">当前持仓{positions.length > 0 && <small> {positions.length} 笔</small>}</h2>
+          {portfolio.data && <div className="muted">
+            持仓浮盈亏 <strong className={pctColorClass(totalFloatPnl)}>{fmtCurrency(totalFloatPnl, true)}</strong>
+          </div>}
         </div>
 
-        {!portfolio.data ? <p>{portfolio.error ? "持仓读取失败" : "正在读取持仓…"}</p> : positions.length === 0 ? (
-          <div className="empty-positions">
-            <p>该账户暂无持仓记录</p>
-            {session?.actions.includes("record") && <Link className="text-btn" href="/watchlist">查看短线预案</Link>}
+        {!portfolio.data ? <p className="muted" role="status">{portfolio.error ? "持仓读取失败" : "正在读取持仓…"}</p> : positions.length === 0 ? (
+          <div className="holdings-start">
+            <BriefcaseBusiness aria-hidden />
+            <div>
+              <strong>暂无持仓记录</strong>
+              <p className="muted">{session?.actions.includes("record")
+                ? "在短线预案中找到已买入的股票。竞价、盘口和风控通过后，点“记录持仓”填写股数。"
+                : "当前账户只能查看持仓，无法新增记录。"}</p>
+            </div>
+            {session?.actions.includes("record") && <Link className="button primary" href="/watchlist">查看短线预案<ArrowRight aria-hidden /></Link>}
           </div>
         ) : (
           <div className="space-y-3">
@@ -155,7 +163,7 @@ export default function PortfolioPage() {
                     <span className="font-extrabold text-sm text-slate-900">{pos.stock_name}</span>
                     <span className="font-num text-xs text-slate-500">{pos.stock_code}</span>
                     <span
-                      className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${
+                      className={`px-2 py-0.5 rounded-md short-note font-semibold ${
                         pos.was_sealed_yesterday
                           ? "bg-red-50 text-red-700"
                           : "bg-slate-900 text-white"
@@ -164,7 +172,7 @@ export default function PortfolioPage() {
                       {pos.was_sealed_yesterday ? "昨日封板" : "昨日炸板未封"}
                     </span>
                     {!pos.is_disciplined && (
-                      <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[11px] font-semibold">
+                      <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 short-note font-semibold">
                         违纪开仓
                       </span>
                     )}
@@ -174,13 +182,14 @@ export default function PortfolioPage() {
 
                   <button
                     type="button"
+                    aria-haspopup="dialog"
                     disabled={!session?.actions.includes("record")}
                     onClick={() => {
                       setCloseError("");
                       setClosingPos(pos);
                       setSellPrice(pos.current_price?.toFixed(2) ?? "");
                     }}
-                    className="btn-tactile px-3.5 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 cursor-pointer"
+                    className="button primary"
                   >
                     平仓结算
                   </button>
@@ -188,13 +197,13 @@ export default function PortfolioPage() {
 
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
                   <div>
-                    <span className="text-slate-400 block text-[11px]">成本 / 现价</span>
+                    <span className="text-slate-600 block short-note">成本 / 现价</span>
                     <span className="font-num font-bold text-slate-900 mt-0.5 block">
                       {pos.buy_price.toFixed(2)} / {pos.current_price?.toFixed(2) ?? "—"}
                     </span>
                   </div>
                   <div>
-                    <span className="text-slate-400 block text-[11px]">开盘涨幅</span>
+                    <span className="text-slate-600 block short-note">开盘涨幅</span>
                     <span
                       className={`font-num font-bold mt-0.5 block ${pctColorClass(
                         pos.exit_discipline.open_pct
@@ -204,7 +213,7 @@ export default function PortfolioPage() {
                     </span>
                   </div>
                   <div>
-                    <span className="text-slate-400 block text-[11px]">分时均价（VWAP）</span>
+                    <span className="text-slate-600 block short-note">分时均价（VWAP）</span>
                     <span
                       className={`font-num font-bold mt-0.5 block ${
                         pos.exit_discipline.below_vwap ? "text-red-600" : "text-emerald-700"
@@ -214,13 +223,13 @@ export default function PortfolioPage() {
                     </span>
                   </div>
                   <div>
-                    <span className="text-slate-400 block text-[11px]">持仓股数</span>
+                    <span className="text-slate-600 block short-note">持仓股数</span>
                     <span className="font-num font-bold text-slate-900 mt-0.5 block">
                       {pos.shares.toLocaleString()} 股
                     </span>
                   </div>
                   <div>
-                    <span className="text-slate-400 block text-[11px]">实时浮盈</span>
+                    <span className="text-slate-600 block short-note">实时浮盈</span>
                     <span
                       className={`font-num font-bold mt-0.5 block ${pctColorClass(pos.float_pnl)}`}
                     >
@@ -230,25 +239,26 @@ export default function PortfolioPage() {
                 </div>
 
                 <div className="text-xs text-slate-700 bg-white border border-slate-200/80 rounded-xl px-3.5 py-2.5">
-                  <strong className="text-slate-900">执行纪律：</strong>
+                  <strong className="text-slate-900">执行纪律 </strong>
                   {pos.exit_discipline.guidance}
                 </div>
               </div>
             ))}
           </div>
         )}
+        <p className="footnote holdings-note">这里仅记录持仓，不会下单。{session?.browser_workspace && "记录关联本浏览器，清除 Cookie 或换设备后无法找回。"}</p>
       </section>
 
       {session?.actions.includes("write") && <PositionExitSettings onSaved={() => void loadAll()} />}
 
       {/* 2. Analytics & Rolling 20-Trade EV Curve + Violation Cost */}
       {analytics && analytics.total_trades > 0 && (
-        <section className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <div className="lg:col-span-7 card-surface p-5 flex flex-col justify-between">
+        <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 portfolio-analysis">
+          <div className="lg:col-span-7 panel flex flex-col justify-between">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-3.5">
               <div>
-                <h2 className="text-sm font-bold text-slate-900">滚动 20 笔数学期望（EV）曲线</h2>
-                <p className="text-[11px] text-slate-500 mt-0.5">
+                <h2>滚动 20 笔数学期望（EV）曲线</h2>
+                <p className="short-note text-slate-500 mt-0.5">
                   EV = 封板胜率 × 次日均盈 − 炸板败率 × 均亏 − 双边交易成本
                 </p>
               </div>
@@ -264,13 +274,13 @@ export default function PortfolioPage() {
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={analytics.rolling_ev_curve}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#E5E7EB" vertical={false} />
-                  <XAxis dataKey="trade_index" tick={{ fontSize: 11, fill: "#64748B" }} />
-                  <YAxis tick={{ fontSize: 11, fill: "#64748B" }} unit="%" />
+                  <XAxis dataKey="trade_index" tick={{ fontSize: "var(--text-note)", fill: "var(--muted)" }} />
+                  <YAxis tick={{ fontSize: "var(--text-note)", fill: "var(--muted)" }} unit="%" />
                   <Tooltip
                     contentStyle={{
                       borderRadius: 12,
                       border: "1px solid #E5E7EB",
-                      fontSize: 12,
+                      fontSize: "var(--text-ui)",
                       boxShadow: "0 8px 20px -6px rgba(15,23,42,0.12)",
                     }}
                     formatter={(value) => [`${Number(value).toFixed(2)}%`, "滚动 EV"]}
@@ -280,9 +290,9 @@ export default function PortfolioPage() {
                   <Line
                     type="monotone"
                     dataKey="ev_pct"
-                    stroke="#DC2626"
+                    stroke="var(--red)"
                     strokeWidth={2.5}
-                    dot={{ r: 3.5, fill: "#FFFFFF", stroke: "#DC2626", strokeWidth: 2 }}
+                    dot={{ r: 3.5, fill: "#FFFFFF", stroke: "var(--red)", strokeWidth: 2 }}
                     activeDot={{ r: 5 }}
                   />
                 </LineChart>
@@ -297,18 +307,18 @@ export default function PortfolioPage() {
             )}
           </div>
 
-          <div className="lg:col-span-5 card-surface p-5 space-y-4">
-            <h2 className="text-sm font-bold text-slate-900">按交易纪律归因</h2>
+          <div className="lg:col-span-5 panel space-y-4">
+            <h2>按交易纪律归因</h2>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 gap-3 discipline-stats">
               <div className="rounded-xl bg-emerald-50/75 border border-emerald-200/80 p-3.5">
                 <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-800">
                   <CheckCircle2 className="w-3.5 h-3.5" /> 严守纪律交易
                 </div>
-                <div className="mt-2 font-num text-lg font-bold text-emerald-700">
+                <div className="mt-2 font-num short-total text-emerald-700">
                   {fmtCurrency(analytics.disciplined_stats.net_pnl, true)}
                 </div>
-                <div className="mt-1 text-[11px] text-emerald-700/85 font-num">
+                <div className="mt-1 short-note text-emerald-700/85 font-num">
                   {analytics.disciplined_stats.count} 笔 · 胜率{" "}
                   {analytics.disciplined_stats.count ? fmtNumber(analytics.disciplined_stats.win_rate, 1, "%") : "—"}
                 </div>
@@ -318,10 +328,10 @@ export default function PortfolioPage() {
                 <div className="flex items-center gap-1.5 text-xs font-bold text-red-800">
                   <TrendingDown className="w-3.5 h-3.5" /> 违纪开仓代价
                 </div>
-                <div className="mt-2 font-num text-lg font-bold text-red-700">
+                <div className="mt-2 font-num short-total text-red-700">
                   {fmtCurrency(analytics.undisciplined_stats.net_pnl, true)}
                 </div>
-                <div className="mt-1 text-[11px] text-red-700/85 font-num">
+                <div className="mt-1 short-note text-red-700/85 font-num">
                   {analytics.undisciplined_stats.count} 笔 · 胜率{" "}
                   {analytics.undisciplined_stats.count ? fmtNumber(analytics.undisciplined_stats.win_rate, 1, "%") : "—"}
                 </div>
@@ -336,7 +346,7 @@ export default function PortfolioPage() {
                 </span>
               </div>
               <div className="space-y-1.5 pt-1">
-                <div className="text-[11px] font-bold text-slate-500">按板位归因</div>
+                <div className="short-note font-bold text-slate-500">按板位归因</div>
                 {analytics.by_board_position.map((g) => (
                   <div key={g.label} className="flex items-center justify-between text-xs">
                     <span className="text-slate-700 font-medium">
@@ -354,15 +364,15 @@ export default function PortfolioPage() {
       )}
 
       {/* 3. Full Trade Logs (Responsive Mobile Cards + Desktop Table) */}
-      <section className="card-surface overflow-hidden">
-        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-          <h2>已结算交易</h2>
-          <span className="text-[11px] text-slate-400">已扣除双边佣金、过户费与卖出印花税</span>
+      <section className="panel trade-log" aria-labelledby="trade-log-heading">
+        <div className="row-between wrap">
+          <h2 id="trade-log-heading">已结算交易{trades.length > 0 && <small> {trades.length} 笔</small>}</h2>
+          <span className="footnote">已扣除双边佣金、过户费与卖出印花税</span>
         </div>
 
-        {!trades.length ? <div className="empty-positions">
+        {!trades.length ? <div className="trade-log-empty">
           <p>{history.error ? "流水暂不可用" : history.data ? "暂无已结算交易" : "正在读取交易…"}</p>
-          <p className="footnote">结算后可查看胜率和交易纪律归因。积累 20 笔后显示滚动收益曲线。</p>
+          {history.data && !history.error && <p className="muted">平仓结算后可查看胜率和交易纪律归因。积累 20 笔后显示滚动期望曲线。</p>}
         </div> : <>
         {/* Mobile Cards */}
         <div className="md:hidden divide-y divide-slate-100">
@@ -372,24 +382,24 @@ export default function PortfolioPage() {
                 <div>
                   <div className="font-bold text-slate-900">
                     {t.stock_name}{" "}
-                    <span className="font-num font-normal text-slate-400">{t.stock_code}</span>
+                    <span className="font-num font-normal text-slate-600">{t.stock_code}</span>
                   </div>
-                  <div className="font-num text-[11px] text-slate-400 mt-0.5">
+                  <div className="font-num short-note text-slate-600 mt-0.5">
                     {t.trade_date} · {t.board_position} · {t.trigger_mode === "MODE_B_SEAL" ? "回封" : "扫板"}
                   </div>
                 </div>
                 <div className={`text-right font-num font-bold ${pctColorClass(t.net_pnl)}`}>
                   <div>{fmtCurrency(t.net_pnl, true)}</div>
-                  <div className="text-[11px]">{fmtSignedPct(t.pnl_pct)}</div>
+                  <div className="short-note">{fmtSignedPct(t.pnl_pct)}</div>
                 </div>
               </div>
-              <div className="flex items-center justify-between text-[11px] text-slate-500 font-num">
+              <div className="flex items-center justify-between short-note text-slate-500 font-num">
                 <span>
                   {t.buy_price.toFixed(2)} → {t.sell_price.toFixed(2)} ({t.shares}股)
                 </span>
                 <span>税费 ¥{t.fee_total.toFixed(2)}</span>
               </div>
-              <div className="text-[11px]">
+              <div className="short-note">
                 {t.is_disciplined ? (
                   <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
                     <TrendingUp className="w-3 h-3" /> 严守纪律
@@ -423,9 +433,9 @@ export default function PortfolioPage() {
                   <td className="px-5 py-3">
                     <div className="font-bold text-slate-900">
                       {t.stock_name}{" "}
-                      <span className="font-num font-normal text-slate-400">{t.stock_code}</span>
+                      <span className="font-num font-normal text-slate-600">{t.stock_code}</span>
                     </div>
-                    <div className="font-num text-[11px] text-slate-400">{t.trade_date}</div>
+                    <div className="font-num short-note text-slate-600">{t.trade_date}</div>
                   </td>
                   <td className="px-3 py-3">
                     <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-medium mr-1">
@@ -437,17 +447,17 @@ export default function PortfolioPage() {
                   </td>
                   <td className="px-3 py-3 text-right font-num">
                     {t.buy_price.toFixed(2)} → {t.sell_price.toFixed(2)}
-                    <div className="text-[10px] text-slate-400">{t.shares} 股</div>
+                    <div className="short-note text-slate-600">{t.shares} 股</div>
                   </td>
                   <td className="px-3 py-3 text-right font-num text-slate-600">
                     ¥{t.fee_total.toFixed(2)}
-                    <div className="text-[10px] text-slate-400">
+                    <div className="short-note text-slate-600">
                       佣{t.commission.toFixed(1)} 印{t.stamp_duty.toFixed(1)}
                     </div>
                   </td>
                   <td className={`px-3 py-3 text-right font-num font-bold ${pctColorClass(t.net_pnl)}`}>
                     {fmtCurrency(t.net_pnl, true)}
-                    <div className="text-[11px]">{fmtSignedPct(t.pnl_pct)}</div>
+                    <div className="short-note">{fmtSignedPct(t.pnl_pct)}</div>
                   </td>
                   <td className="px-5 py-3">
                     {t.is_disciplined ? (
@@ -468,56 +478,31 @@ export default function PortfolioPage() {
 
       {/* Close Position Modal */}
       {closingPos && (
-        <ModalOverlay>
-          <form
-            onSubmit={handleClosePosition}
-            className="card-surface rounded-b-none sm:rounded-2xl max-w-sm w-full max-h-[90dvh] overflow-y-auto overscroll-contain p-5 shadow-2xl space-y-4 animate-enter"
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-slate-900">平仓结算 · {closingPos.stock_name}</h2>
-              <button
-                type="button"
-                onClick={() => setClosingPos(null)}
-                className="text-slate-400 hover:text-slate-600 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+        <Dialog open onOpenChange={open => { if (!open) setClosingPos(null); }}>
+          <DialogContent centered={false} className="panel short-dialog" showCloseButton={false} initialFocus={sellInput}>
+            <form onSubmit={handleClosePosition}>
+              <div className="row-between">
+                <DialogTitle>平仓结算 · {closingPos.stock_name}</DialogTitle>
+                <DialogClose type="button" className="icon-btn" aria-label="关闭"><X /></DialogClose>
+              </div>
+              <label htmlFor="close-price">
                 实际卖出成交价（元）
+                <input id="close-price" ref={sellInput} className="short-input" required type="number" inputMode="decimal"
+                  step="0.01" value={sellPrice} onChange={(e) => setSellPrice(e.target.value)} />
               </label>
-              <input
-                required
-                type="number"
-                step="0.01"
-                value={sellPrice}
-                onChange={(e) => setSellPrice(e.target.value)}
-                className="w-full font-num rounded-xl border border-slate-300 px-3 py-2 text-sm"
-              />
-            </div>
-            <p className="text-[11px] text-slate-500">
-              系统将自动扣除双边佣金（最低5元）、过户费与卖出印花税（0.05%）并写入实盘归因流水。
-            </p>
-            {closeError && <div className="warning" role="alert">{closeError}</div>}
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setClosingPos(null)}
-                className="btn-tactile px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 cursor-pointer"
-              >
-                取消
-              </button>
-              <button
-                type="submit"
-                disabled={submitting}
-                className="btn-tactile px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700 cursor-pointer"
-              >
-                {submitting ? "结算中..." : "确认平仓"}
-              </button>
-            </div>
-          </form>
-        </ModalOverlay>
+              <DialogDescription className="footnote">
+                仅记录已完成的卖出，不会下单。结算时扣除双边佣金（最低 5 元）、过户费与卖出印花税（0.05%），并写入交易流水。
+              </DialogDescription>
+              {closeError && <div className="warning" role="alert">{closeError}</div>}
+              <div className="flex justify-end gap-2">
+                <DialogClose type="button" className="button">取消</DialogClose>
+                <button type="submit" disabled={submitting} className="button primary">
+                  {submitting ? "结算中…" : "确认平仓"}
+                </button>
+              </div>
+            </form>
+          </DialogContent>
+        </Dialog>
       )}
     </div>
   );

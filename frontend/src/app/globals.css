@@ -1,21 +1,158 @@
 @import "tailwindcss";
+@import "tw-animate-css";
 
+/* The shadcn primitives and the financial views share one, zoomable type scale.
+   Only the layout adapts continuously. Text changes by role and breakpoint. */
+@theme inline {
+  --color-background: var(--bg-canvas);
+  --color-foreground: var(--ink);
+  --color-card: var(--bg-surface);
+  --color-card-foreground: var(--ink);
+  --color-popover: var(--bg-surface);
+  --color-popover-foreground: var(--ink);
+  --color-primary: var(--red);
+  --color-primary-foreground: #fff;
+  --color-secondary: var(--bg-well);
+  --color-secondary-foreground: var(--ink);
+  --color-muted: var(--bg-well);
+  --color-muted-foreground: var(--muted);
+  --color-accent: var(--active-bg);
+  --color-accent-foreground: var(--active-ink);
+  --color-destructive: var(--red);
+  --color-border: var(--line);
+  --color-input: var(--border-strong);
+  --color-ring: var(--focus);
+}
 :root {
-  --bg-canvas: hsl(40 16% 96.5%);
-  --bg-surface: hsl(0 0% 100%);
-  --bg-well: hsl(40 14% 97.5%);
-  --bg-subtle: hsl(40 10% 94%);
-  --ink-primary: hsl(222 47% 11%);
-  --ink-secondary: hsl(215 16% 36%);
-  --ink-muted: hsl(215 14% 56%);
-  --border-hairline: hsl(220 13% 89%);
-  --border-strong: hsl(220 13% 80%);
-  --ashare-up: hsl(356 78% 48%);
-  --ashare-up-soft: hsl(356 85% 96.5%);
-  --ashare-down: hsl(161 78% 30%);
-  --ashare-down-soft: hsl(156 68% 95.5%);
-  --warn-amber: hsl(32 92% 40%);
-  --warn-amber-soft: hsl(44 96% 95%);
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+  --font-mono: var(--font-sans);
+  --text-micro: .75rem;
+  --text-note: .8125rem;
+  --text-ui: .875rem;
+  --text-body: .9375rem;
+  --text-emphasis: 1rem;
+  --text-section: 1.125rem;
+  --text-metric: 1.25rem;
+  --text-title: 1.625rem;
+  --text-value: 1.625rem;
+  --text-price: 1.875rem;
+  --text-field: var(--text-ui);
+  --control-height: 38px;
+  --bottom-space: 0px;
+  --bg-canvas: #f4f6f9;
+  --bg-surface: #fff;
+  --bg-well: #f5f7fa;
+  --bg-subtle: #edf1f7;
+  --ink: #141e30;
+  --muted: #56647a;
+  --line: #dfe5ee;
+  --focus: #315fdb;
+  --red: #ce272d;
+  --green: #00764d;
+  --wash: #fff1f1;
+  --active-ink: #bd1c26;
+  --active-bg: #ffeff0;
+  --border-strong: #c9d2df;
+  --ink-primary: var(--ink);
+  --ink-secondary: #3d4d65;
+  --ink-muted: var(--muted);
+  --border-hairline: var(--line);
+  --ashare-up: var(--red);
+  --ashare-up-soft: var(--wash);
+  --ashare-down: var(--green);
+  --ashare-down-soft: #e8f8f1;
+  --warn-amber: #975006;
+  --warn-amber-soft: #fff7e6;
+  --radius: .625rem;
+}
+@media(max-width:1100px) {
+  :root { --text-value: 1.5rem; }
+}
+@media(max-width:960px) {
+  :root {
+    --bottom-space: calc(68px + env(safe-area-inset-bottom));
+    --text-field: 1rem;
+    --control-height: 42px;
+  }
+}
+@media(max-width:760px) {
+  :root {
+    --text-title: 1.375rem;
+    --text-value: 1.375rem;
+    --text-price: 1.625rem;
+    --text-body: .875rem;
+    --text-section: 1.0625rem;
+    --text-metric: 1.125rem;
+  }
+}
+
+@custom-variant data-open {
+  &:where([data-state="open"]),
+  &:where([data-open]:not([data-open="false"])) {
+    @slot;
+  }
+}
+
+@custom-variant data-closed {
+  &:where([data-state="closed"]),
+  &:where([data-closed]:not([data-closed="false"])) {
+    @slot;
+  }
+}
+
+@custom-variant data-checked {
+  &:where([data-state="checked"]),
+  &:where([data-checked]:not([data-checked="false"])) {
+    @slot;
+  }
+}
+
+@custom-variant data-unchecked {
+  &:where([data-state="unchecked"]),
+  &:where([data-unchecked]:not([data-unchecked="false"])) {
+    @slot;
+  }
+}
+
+@custom-variant data-selected {
+  &:where([data-selected="true"]) {
+    @slot;
+  }
+}
+
+@custom-variant data-disabled {
+  &:where([data-disabled="true"]),
+  &:where([data-disabled]:not([data-disabled="false"])) {
+    @slot;
+  }
+}
+
+@custom-variant data-active {
+  &:where([data-state="active"]),
+  &:where([data-active]:not([data-active="false"])) {
+    @slot;
+  }
+}
+
+@custom-variant data-horizontal {
+  &:where([data-orientation="horizontal"]) {
+    @slot;
+  }
+}
+
+@custom-variant data-vertical {
+  &:where([data-orientation="vertical"]) {
+    @slot;
+  }
+}
+
+@utility no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 * {
@@ -25,21 +162,18 @@
 html,
 body {
   background-color: var(--bg-canvas);
-  background-image: radial-gradient(
-    circle at 50% 0%,
-    hsla(0, 0%, 100%, 0.75) 0%,
-    hsla(40, 16%, 96.5%, 0) 58%
-  );
-  color: var(--ink-primary);
-  font-family: var(--font-sans), "PingFang SC", "Noto Sans SC", "Hiragino Sans GB",
-    "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: var(--font-sans);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums lining-nums;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
 }
 
 .font-num {
-  font-family: var(--font-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
 }
@@ -48,11 +182,8 @@ body {
 .card-surface {
   background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
-  border-radius: 16px;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.9),
-    0 1px 2px rgba(15, 23, 42, 0.04),
-    0 8px 20px -12px rgba(15, 23, 42, 0.08);
+  border-radius: 12px;
+  box-shadow: 0 1px 2px #20325a05;
 }
 
 .card-surface-hover {
@@ -119,4 +250,15 @@ body {
 
 ::-webkit-scrollbar-track {
   background: transparent;
+}
+
+body { line-height: 1.55; text-wrap: pretty; }
+button, input, select, textarea { font-family: inherit; }
+button, a, summary, label { -webkit-tap-highlight-color: transparent; }
+button, summary, a { touch-action: manipulation; }
+small { font-size: var(--text-note); }
+strong, b { font-weight: 650; }
+:where(a, button, select, input, summary, [tabindex]) { scroll-margin-block: 12px calc(var(--bottom-space) + 12px); }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }

@@ -1,14 +1,17 @@
 "use client";
 
-import { ChevronRight, ShieldCheck, Zap } from "lucide-react";
+import { BriefcaseBusiness, Calculator, ChevronRight, ShieldCheck, Zap } from "lucide-react";
 import Link from "@/components/WorkspaceLink";
-import { GroupTable, Heading, Message, PricePanel, Refresh } from "@/components/Investing";
+import { GroupTable, Heading, Message, PricePanel, Refresh, Segments } from "@/components/Investing";
 import { useMarket, useSession } from "@/components/MarketProvider";
-import { direction, localTime, number, percent, type News } from "@/lib/investing";
+import { direction, localTime, number, percent, type FundChart, type News } from "@/lib/investing";
 import { useBoard } from "@/lib/board";
-import { useResource } from "@/lib/resource";
+import { fundChartKey } from "@/lib/fundCharts";
+import { funds as assetNames, symbols } from "@/lib/lab";
+import { useResource, useView } from "@/lib/resource";
 
 const labels = ["上证指数", "深证成指", "创业板指"];
+const assets = symbols.map((code,i) => [code,assetNames[i]] as const);
 
 export default function Home() {
   const { overview, refreshOverview } = useMarket();
@@ -18,7 +21,13 @@ export default function Home() {
   const funds = useBoard(showFunds);
   const feed = useResource<News>("/api/news", 60000);
   const board = funds.data ?? session?.home?.funds;
-  const anchor = board && ("items" in board ? board.items.find(row => row.thscode === board.anchor.thscode) : board.row);
+  const [code, select] = useView("dashboard-asset", symbols[0]);
+  const selected = board && ("items" in board ? board.items.find(row => row.thscode === code) :
+    board.row.thscode === code ? board.row : undefined);
+  const isAnchor = code === board?.anchor.thscode;
+  const key = !isAnchor && selected && funds.data ? fundChartKey(selected, funds.data) : "";
+  const detail = useResource<FundChart>(key, 600000);
+  const chart = isAnchor ? board?.anchor : detail.data?.thscode === code ? detail.data : undefined;
   const date = market?.trade_date || board?.date;
   const risk = market?.risk;
   const closed = risk?.cycle_label === "非交易时段";
@@ -29,8 +38,12 @@ export default function Home() {
   const stale = Object.values(feed.data?.sources ?? session?.home?.sources ?? {}).filter(s => s.stale).length;
   return (
     <div className="stack dashboard">
-      <Heading title="策略总览" subtitle={date ? `${date}  ·  ${label || "最近快照"}` : "正在同步行情"}>
-        <Refresh run={() => Promise.all([refreshOverview(), funds.refresh(), feed.refresh()])} />
+      <Heading title="策略总览" subtitle={date ? <><time>{date}</time><span>{label || "最近快照"}</span></> : "正在同步行情"}>
+        <div className="tools home-tools">
+          {session?.strategies.includes("short") && <Link href="/portfolio" className="button"><BriefcaseBusiness/>我的持仓</Link>}
+          {showFunds && <Link href="/lab" className="button primary"><Calculator/>试算组合收益</Link>}
+          <Refresh run={() => Promise.all([refreshOverview(), funds.refresh(), feed.refresh(), detail.refresh()])} />
+        </div>
       </Heading>
 
       <section className="panel strip indices" aria-label="大盘指数" title={market?.data_source_label}>
@@ -45,8 +58,10 @@ export default function Home() {
       </section>
 
       <div className={showFunds ? "overview-grid" : "stack"}>
-        {showFunds && <PricePanel chart={board?.anchor} row={anchor} loading={!board}
-          status={funds.error || board?.error || (board?.stale ? "历史快照 · 等待交易日核验" :
+        {showFunds && <PricePanel chart={chart} row={selected}
+          picker={<div className="home-assets"><Segments label="查看组合中的基金" items={assets} value={code} set={select}/></div>}
+          loading={!chart && !detail.error && !funds.error && (!funds.data || !!selected)}
+          status={detail.error || funds.error || board?.error || (board?.stale ? "历史快照 · 等待交易日核验" :
             board?.date && (board.date !== date || board.slot !== "15:00") ? `${board.date} ${board.slot} · 图为已收盘日线` : null)} />}
         <section className="panel flashes">
           <div className="row-between">
@@ -79,7 +94,7 @@ export default function Home() {
         </div>
         {board ? <GroupTable board={board} limit={3} /> : <Message text="读取分组…" />}
       </section>}
-      <p className="footnote">{market?.data_source_label}{showFunds && <> · ETF {anchor?.source || "等待行情"} ·
+      <p className="footnote">{market?.data_source_label}{showFunds && <> · ETF {selected?.source || "等待行情"} ·
         分组按跟踪标的核对，涨跌按成交额加权。{board?.date && `基线 ${board.previous_date} ${board.slot}。`}</>}</p>
     </div>
   );

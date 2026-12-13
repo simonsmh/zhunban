@@ -1,6 +1,13 @@
-import type { Fund, FundChart, Point } from "./investing";
+import type { Etfs, Fund, FundChart, Point } from "./investing";
 
 export const chartBatchURL = "/api/etfs/charts/batch";
+
+/** Use the same cache entry when opening a chart from the dashboard or the ETF list. */
+export function fundChartKey(selected: Fund, board: Etfs) {
+  const asOf = selected.last_date || (board.slot === "15:00" ? board.date : board.previous_date);
+  return "/api/etfs/" + selected.thscode + "?as_of=" + (asOf || "")
+    + "&minutes=" + (board.turnover_as_of || "") + "-" + (board.turnover_count || 0);
+}
 
 export type ChartBatch = {
   version: string;

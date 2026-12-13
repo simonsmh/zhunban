@@ -8,6 +8,8 @@ import {
   Bell, Bookmark, ChartNoAxesColumnIncreasing, ChartNoAxesColumn, ChevronRight, Flame, Layers, Layers3, List, LoaderCircle, ChartSpline,
   LogOut, Menu, ShieldCheck, ShieldAlert, TrendingUp, X, type LucideIcon,
 } from "lucide-react";
+import { SearchControl, WorkspaceFinder } from "./WorkspaceFinder";
+import { SmallScreenNav } from "./SmallScreenNav";
 import { request } from "@/lib/api";
 import { isMarketPath } from "@/lib/marketPaths";
 import { prepareRoute, readAlerts, useResource } from "@/lib/resource";
@@ -18,8 +20,8 @@ type Route = { href: string; name: string; icon: LucideIcon; mobile?: string; gr
 const routes: Route[] = [
   { href: "/", name: "策略总览", icon: ChartNoAxesColumnIncreasing, mobile: "总览" },
   { href: "/etf", name: "ETF 观察", icon: Layers3, mobile: "ETF", group: "长期投资" },
-  { href: "/research", name: "年化研究", icon: TrendingUp, mobile: "年化" },
-  { href: "/lab", name: "组合回测", icon: ChartSpline },
+  { href: "/lab", name: "组合回测", icon: ChartSpline, mobile: "回测" },
+  { href: "/research", name: "年化研究", icon: TrendingUp },
   { href: "/market", name: "市场情绪", icon: Flame, group: "短线交易" },
   { href: "/watchlist", name: "预案与指令", icon: List },
   { href: "/portfolio", name: "持仓与归因", icon: Layers },
@@ -98,6 +100,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const count = unread.data?.count ?? 0;
   const [showMenu, setMenu] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
+  const menuToggle = useRef<HTMLButtonElement>(null);
   const askAccess = () => { setMenu(false); dialog.current?.showModal(); };
   const locked = accessRequired(pathname, session);
   const risk = overview?.risk;
@@ -127,6 +130,17 @@ export function AppShell({ children }: { children: ReactNode }) {
     scroll.delete(href);
     if (href === pathname) window.scrollTo({ top: 0, behavior: "instant" });
   };
+  function find(href: string) {
+    setMenu(false);
+    const target = href.split(/[?#]/, 1)[0];
+    scroll.delete(target);
+    prepareRoute(target, session);
+    if (isMarketPath(pathname) && isMarketPath(target)) {
+      if (location.pathname + location.search + location.hash !== href)
+        window.history.pushState(null, "", href);
+      window.scrollTo({ top: 0, behavior: "instant" });
+    } else router.push(href);
+  }
   const link = ({href, name, icon, mobile}: Route, small = false) => {
     const active = pathname === href;
     const primary = !active && isMarketPath(href) && !accessRequired(href, session);
@@ -146,9 +160,13 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   return (
     <div className="workspace">
-      {showMenu && <button className="menu-shade" aria-label="收起导航" onClick={() => setMenu(false)} />}
+      <a href="#workspace-main" className="skip-nav">跳到主要内容</a>
+      <WorkspaceFinder routes={routes.filter(r=> !accessRequired(r.href, session))} go={find}
+        funds={!accessRequired("/etf", session)}/>
+      <SmallScreenNav open={showMenu} setOpen={setMenu} trigger={menuToggle}>
       <aside className={`rail ${showMenu ? "expanded" : ""}`}>
         <Link href="/" prefetch={false} className="brand" onClick={navigate("/")}><span>板</span>准板</Link>
+        <SearchControl/>
         <nav aria-label="策略导航">{routes.map(route => <div key={route.href}>
           {route.group && <div className="nav-section">{route.group}</div>}
           {route.href === "/news" && <hr />}{link(route)}
@@ -159,7 +177,8 @@ export function AppShell({ children }: { children: ReactNode }) {
             session && <button onClick={askAccess}><ShieldCheck />{session.account || "只读访问"}</button>}
         </footer>
       </aside>
-      <main className="page-area">
+      </SmallScreenNav>
+      <main id="workspace-main" tabIndex={-1} className="page-area">
         <span className="sr-only" role="status">{routes.find(route => route.href === pathname)?.name}</span>
         {displayVeto && <div className="warning" role="alert"><ShieldAlert />{risk.veto_reasons.join(" · ")}</div>}
         {(apiError || sessionError) && <div className="warning" role="status">{apiError || sessionError}</div>}
@@ -175,7 +194,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       </main>
       <nav className="bottom-bar" aria-label="底部导航">
         {routes.filter(r => r.mobile).map(r => link(r, true))}
-        <button className="nav-link" aria-label="全部功能" aria-expanded={showMenu} onClick={() => setMenu(!showMenu)}>
+        <button className="nav-link" ref={menuToggle} aria-haspopup="dialog" data-current={routes.some(r=>r.href===pathname&&!r.mobile)} aria-label="全部功能" aria-expanded={showMenu} onClick={() => setMenu(!showMenu)}>
           <Menu />更多
         </button>
       </nav>
@@ -183,13 +202,14 @@ export function AppShell({ children }: { children: ReactNode }) {
         <Account session={session} close={() => dialog.current?.close()} />
       </dialog>}
       <div className="toasts" aria-live="polite">
-        {toasts.slice(0, 1).map(t => <div key={t.id} className="panel toast" data-level={t.level}>
+        {toasts.filter(t => t.level!=="NEWS" || !["/news","/alerts"].includes(pathname)).slice(0, 1).map(t => <div key={t.id} className="panel toast" data-level={t.level}>
           <div className="toast-content">
             <Link prefetch={false} href={t.target_url || "/alerts"} onClick={() => {
               dismissToast(t.id);
               void readAlerts([Number(t.id)]).catch(() => undefined);
             }}>
-              <strong>{t.title}</strong><p>{t.body}</p><small>{t.source_footer}</small>
+              {t.level === "NEWS" ? <><Bell aria-hidden/><strong>{t.title}</strong></>
+                : <><strong>{t.title}</strong><p>{t.body}</p><small>{t.source_footer}</small></>}
             </Link>
             {toasts.length > 1 && <Link className="toast-more" href="/alerts#receipts" prefetch={false}
               onClick={() => toasts.forEach(item => dismissToast(item.id))}>

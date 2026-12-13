@@ -1,14 +1,16 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "@/components/WorkspaceLink";
+import ResearchIndex from "@/components/ResearchIndex";
+import { LossHelp, YieldHelp } from "@/components/MetricHelp";
 import Attribution from "@/components/Attribution";
 import AllocationStudy from "@/components/AllocationStudy";
 import PairedStudy from "@/components/PairedObservation";
 import ReplicationStudy from "@/components/Replication";
 import DiversificationStudy from "@/components/Diversification";
 import EntryMonths from "@/components/EntryMonths";
-import { Bell, CalendarCheck2, ChevronDown, Download, Info } from "lucide-react";
+import { ArrowUp, Bell, Calculator, CalendarCheck2, ChevronDown, Download, Info } from "lucide-react";
 import { Heading, Message, Refresh, Segments, SeriesChart } from "@/components/Investing";
 import { API_BASE } from "@/lib/api";
 import { researchURL } from "@/lib/research";
@@ -46,7 +48,7 @@ function Chart({ run, benchmark }: { run: Result; benchmark: Result }) {
   const line = useMemo(() => dd ? drawdown(run.curve) : run.curve, [dd, run]);
   const comparison = useMemo(() => run === benchmark ? undefined :
     dd ? drawdown(benchmark.curve) : benchmark.curve, [benchmark, run, dd]);
-  return <section className="panel chart-panel">
+  return <section className="panel chart-panel" tabIndex={-1} id="strategy-chart" aria-label="策略走势">
     <div className="row-between wrap">
       <h2>{run.label}</h2>
       <Segments value={display} set={set} items={displays} label="回测曲线" />
@@ -175,6 +177,55 @@ function FollowUp({ report, selected, choose }: { report: Report; selected: Rule
   </section>;
 }
 
+function StrategyTable({ runs, rule, choose }: { runs: Record<Rule, Result>; rule: Rule; choose: (id: Rule) => void }) {
+  const [group, setGroup] = useState("main");
+  const columns = [
+    {group:"main", title:"扣费年化", cell:(r:Result)=>metric(r.annual_pct)},
+    {group:"main", title:"最大回撤", cell:(r:Result)=>metric(r.drawdown_pct)},
+    {group:"risk", title:"年化波动", cell:(r:Result)=>number(r.volatility_pct)+"%"},
+    {group:"risk", title:"夏普", cell:(r:Result)=>number(r.sharpe)},
+    {group:"assets", title:"成交笔数", cell:(r:Result)=>r.trades},
+    {group:"assets", title:"期末资产（元）", cell:(r:Result)=>number(r.ending_value)},
+  ];
+  return <section id="comparison" className="panel list-panel">
+    <div className="row-between wrap">
+      <h2>同区间对照</h2>
+      <select value={group} aria-label="策略对照指标" onChange={e=>setGroup(e.target.value)}>
+        <option value="main">收益和回撤</option>
+        <option value="risk">波动和夏普</option>
+        <option value="assets">成交和资产</option>
+      </select>
+      <span className="muted">点选策略，查看下方的回撤和收益来源</span>
+    </div>
+    <div className="table-scroll">
+      <table className="clean-table numeric" aria-label="同区间策略对照">
+        <thead><tr><th scope="col">策略</th>
+          {columns.map(c=><th scope="col" key={c.title} data-extra={group!==c.group}>{c.title}</th>)}
+        </tr></thead>
+        <tbody>{strategies.map(key => {
+          const r = runs[key];
+          return <tr key={key} data-selected={rule===key} onClick={()=>choose(key)}>
+            <td><button type="button" aria-pressed={rule===key} className="table-link">
+              {r.label}
+              {(key === "defensive" || key === "hive") && <span className="tag neutral">探索</span>}
+              {key === "benchmark" && <span className="tag neutral">基准</span>}
+            </button></td>
+            {columns.map(c=><td key={c.title} data-extra={group!==c.group}>{c.cell(r)}</td>)}
+          </tr>;
+        })}</tbody>
+      </table>
+    </div>
+    <div className="strategy-choice row-between wrap">
+      <span aria-live="polite">已选 {runs[rule].label}</span>
+      <button type="button" className="text-btn" onClick={()=>{
+        const chart=document.getElementById("strategy-chart");
+        chart?.focus({preventScroll:true});
+        chart?.scrollIntoView({block:"start"});
+      }}>查看走势<ArrowUp/></button>
+    </div>
+  </section>;
+}
+
 function Results({ report }: { report: Report }) {
   const [period, setPeriod] = useView<Period>("research-period", "validation");
   const [rule, setRule] = useView<Rule>("research-rule", "balanced");
@@ -195,8 +246,8 @@ function Results({ report }: { report: Report }) {
       <span className="muted">{run.start} 至 {run.end} · {run.sessions} 个交易日</span>
     </div>
     <section className="panel strip performance">
-      <div><span>扣费年化</span><b>{metric(run.annual_pct)}</b><small>基准 {percent(base.annual_pct)}</small></div>
-      <div><span>最大回撤</span><b>{metric(run.drawdown_pct)}</b><small>基准 {percent(base.drawdown_pct)}</small></div>
+      <div><YieldHelp stats={run}/><b>{metric(run.annual_pct)}</b><small>基准 {percent(base.annual_pct)}</small></div>
+      <div><LossHelp stats={run}/><b>{metric(run.drawdown_pct)}</b><small>基准 {percent(base.drawdown_pct)}</small></div>
       <div><span>累计收益</span><b>{metric(run.return_pct)}</b><small>初始 {number(report.capital/10000,0)} 万元</small></div>
       <div><span>{latestYear} 年{ongoing && "至今"}</span><b>{metric(run.yearly[latestYear])}</b>
         <small>基准 {percent(base.yearly[latestYear])}</small></div>
@@ -218,21 +269,7 @@ function Results({ report }: { report: Report }) {
         <p className="footnote">按月末及区间末收盘回看一年，窗口彼此重叠。费用压力情景计入单边 5 bp 佣金和 10 bp 滑点。</p>
       </section>
     </div>
-    <section id="comparison" className="panel list-panel">
-      <div className="row-between wrap"><h2>同区间对照</h2><span className="muted">选择策略查看曲线与流水</span></div>
-      <div className="table-scroll"><table className="clean-table numeric">
-        <thead><tr><th>策略</th><th>年化</th><th>最大回撤</th><th>年化波动</th><th>夏普</th><th>成交笔数</th><th>期末资产（元）</th></tr></thead>
-        <tbody>{strategies.map(key => {
-          const r = runs[key];
-          return <tr key={key} data-selected={rule === key}>
-            <td><button aria-pressed={rule === key} className="table-link" onClick={() => setRule(key)}>{r.label}
-              {(key === "defensive" || key === "hive") && <span className="tag neutral">探索</span>}{key === "benchmark" && <span className="tag neutral">基准</span>}</button></td>
-            <td>{metric(r.annual_pct)}</td><td>{metric(r.drawdown_pct)}</td><td>{number(r.volatility_pct)}%</td>
-            <td>{number(r.sharpe)}</td><td>{r.trades}</td><td>{number(r.ending_value)}</td>
-          </tr>;
-        })}</tbody>
-      </table></div>
-    </section>
+    <StrategyTable runs={runs} rule={rule} choose={setRule}/>
     <section className="panel recovery">
       <div><h2>最大回撤区间</h2>
         <p>{run.drawdown_peak} 至 {run.drawdown_bottom}</p></div>
@@ -287,45 +324,6 @@ function Results({ report }: { report: Report }) {
   </>;
 }
 
-function Index({ report }: { report: Report }) {
-  function reveal(id: string) {
-    const target = document.getElementById(id);
-    if (!target) return;
-    if (target instanceof HTMLDetailsElement) target.open = true;
-    target.tabIndex = -1;
-    target.focus({preventScroll: true});
-    if (id === "research-start") window.scrollTo({top: 0, behavior: "instant"});
-    else target.scrollIntoView({block: "start", behavior: "instant"});
-  }
-  const cross = report.diversification;
-  return <label className="text-btn research-index">研究目录<ChevronDown aria-hidden />
-    <select aria-label="跳至研究章节" value="" onChange={event => reveal(event.target.value)}>
-      <option value="" disabled>研究目录</option>
-      <optgroup label="回测与风险">
-        <option value="research-start">回到顶部 · 选择策略</option>
-        <option value="comparison">同区间对照与回撤</option>
-        <option value="attribution">收益归因</option>
-        {report.entries && <option value="entries">不同月份入场</option>}
-        <option value="years">逐年收益与动量</option>
-        <option value="ledger">调仓流水</option>
-        <option value="method">数据、假设与局限</option>
-      </optgroup>
-      {(report.forward || report.paired) && <optgroup label="登记后跟踪">
-        {report.forward && <option value="forward">模型目标与开盘核验</option>}
-        {report.paired && <option value="paired">跨市场登记与开盘核验</option>}
-      </optgroup>}
-      {(cross || report.allocation) && <optgroup label="独立研究">
-        {cross && <option value="diversification">跨市场分散</option>}
-        {cross && <option value="cross-sources">跨市场收益差拆解</option>}
-        {cross?.capital && <option value="capital">本金与调仓频率</option>}
-        {cross?.execution && <option value="execution">执行时点与溢价公告</option>}
-        {cross?.replication && <option value="replication">换用同指数基金</option>}
-        {report.allocation && <option value="allocation">股、金、债配置对照</option>}
-      </optgroup>}
-    </select>
-  </label>;
-}
-
 export default function ResearchPage() {
   const { data, error, refresh, busy } = useResource<Research>(researchURL, 600000);
   const report = data?.report;
@@ -337,45 +335,15 @@ export default function ResearchPage() {
     const timer = window.setInterval(retry, 10000);
     return () => window.clearInterval(timer);
   }, [available, data?.error, refresh]);
-  const root = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const page = root.current;
-    const header = page?.querySelector<HTMLElement>(".page-heading");
-    const tools = header?.querySelector<HTMLElement>(".tools");
-    if (!page || !header || !tools) return;
-    // Keep only the controls pinned when the phone layout has a separate title row.
-    const resize = () => {
-      const skip = tools.offsetTop > 25 ? tools.offsetTop - 6 : 0;
-      page.style.setProperty("--skip-title", skip + "px");
-      page.style.setProperty("--pinned", (header.offsetHeight - skip) + "px");
-    };
-    resize();
-    const observer = new ResizeObserver(resize);
-    observer.observe(header);
-    observer.observe(tools);
-    return () => observer.disconnect();
-  }, []);
-  useEffect(() => {
-    const target = location.hash.slice(1);
-    if (!available || !["forward","allocation","diversification","cross-sources","replication","paired","execution","capital"].includes(target)) return;
-    const frame = requestAnimationFrame(() => {
-      const item = document.getElementById(target);
-      if (item instanceof HTMLDetailsElement) item.open = true;
-      item?.scrollIntoView({ block: "start", behavior: "instant" });
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [available]);
   const behind = report && data?.expected_date && report.as_of < data.expected_date;
-  return <div className="stack research" id="research-start" ref={root}>
-    <Heading title="年化研究" subtitle={report ? "历史回测 · 截至 " + report.as_of : "同步历史数据"}>
-      <div className="tools">
-        <Link href="/lab" className="text-btn">组合回测</Link>
-        {report?.forward && <a className="text-btn" href="#forward">登记后跟踪<ChevronDown /></a>}
-        {report?.diversification && <a className="text-btn" href="#diversification">跨市场<ChevronDown /></a>}
-        {report && <Index report={report} />}
+  return <div className="stack research" id="research-start">
+    <Heading title="年化研究" subtitle={report ? <>回测至 <time>{report.as_of}</time></> : "同步历史数据"}>
+      <div className="tools study-tools">
+        <Link href="/lab" className="button"><Calculator/>组合回测</Link>
         <Refresh run={refresh} busy={busy} />
       </div>
     </Heading>
+    {report && <ResearchIndex report={report}/>}
     {(error || data?.error || behind) && <div className="warning" role="status">
       {error || data?.error || "等待最新交易日核验"}{report && "，保留上次结果"}
     </div>}

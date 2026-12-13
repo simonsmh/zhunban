@@ -45,6 +45,7 @@ function Daily({ series, follow }: { series: Series; follow: boolean }) {
   const pairs = useMemo(() => series.days.filter(d => d.sealed.mean != null && d.broken.mean != null), [series]);
   const sealed = useMemo(() => pairs.map((d): Point => [d.day, d.sealed.mean!]), [pairs]);
   const broken = useMemo(() => pairs.map((d): Point => [d.day, d.broken.mean!]), [pairs]);
+  if (!series.days.length) return <section className="panel"><Message text="所选区间暂无可用的逐日样本" /></section>;
   const maximum = series.days.reduce((a,b) => a.sealed.n + a.broken.n >= b.sealed.n + b.broken.n ? a : b);
   const daily = series.days.slice().reverse();
   return <>
@@ -94,6 +95,7 @@ function Results({ report }: { report: NonNullable<Study["report"]> }) {
   const [interval, setInterval] = useView<"gap" | "follow">("overnight-interval", "gap");
   const [exclude, setExclude] = useView("overnight-exclude", false);
   const options = Object.keys(report.windows).sort((a, b) => Number(b) - Number(a));
+  if (!options.length) return <section className="panel"><Message text="暂时没有可用的隔夜观察区间" /></section>;
   const days = options.includes(scope) ? scope : options[0];
   const window = report.windows[days];
   const follow = interval === "follow";
