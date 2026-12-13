@@ -1,11 +1,12 @@
 // The lab is a read-only, in-memory ledger. Editing a parameter never sends an order or a request.
 import { localRisk, PROTOCOL } from "./localRisk";
+import { pairRisk, regionalSignals, type Region } from "./regions";
 
 export type Preset = "base" | "cross";
 export type Mix = Preset | "custom";
 export type Model = "off" | "ai" | "naive";
 export type Scenario = {
-  mix: Mix; weights?: number[]; model: Model; start: string; end: string; capital: number; monthlyContribution: number;
+  mix: Mix; weights?: number[]; region?:Region; model: Model; start: string; end: string; capital: number; monthlyContribution: number;
   frequency: "monthly" | "quarterly"; funding: "open" | "prefunded";
   commissionBp: number; slippageBp: number; minimum: number; budgetPct: number;
 };
@@ -86,6 +87,10 @@ export function defaults(data: LabData): Scenario {
     commissionBp:2.5, slippageBp:2.5, minimum:5, model:"off", budgetPct:10};
 }
 
+export function regionalDefaults(data: LabData):Scenario {
+  return {...defaults(data),region:"ai"};
+}
+
 export function validateLab(data: LabData) {
   const {entries,closes,risk} = data;
   assert(data.schema === "zhunban.lab.v1" && data.symbols.join() === symbols.join() &&
@@ -120,6 +125,8 @@ export function validateLab(data: LabData) {
 export function validParams(p: Scenario, months: string[]) {
   const range = (n:number,min:number,max:number) => Number.isFinite(n) && n >= min && n <= max;
   return (p.mix === "base" || p.mix === "cross" || p.mix === "custom") &&
+    (p.region===undefined || (["fixed","ai","naive"].includes(p.region) && p.mix==="cross" &&
+      p.model==="off" && !p.weights && p.frequency==="monthly")) &&
     (p.weights===undefined ? p.mix!=="custom" : validWeights(p.weights)) && ["off","ai","naive"].includes(p.model) &&
     ["prefunded","open"].includes(p.funding) && ["monthly","quarterly"].includes(p.frequency) &&
     months.includes(p.start) && months.includes(p.end) && p.start <= p.end &&
@@ -133,6 +140,7 @@ export type Daily = [day:string, nav:number, cash:number, due:number, ...holding
 export const FLOW = 8, INVESTED = 9, EQUITY = 10, PROFIT = 11;
 export type Trade = [string, string, number, number, number, number];
 type Decision = {date:string; signal:string; estimate_pct:number|null; multiplier:number; targets:number[];
+  weights?:number[]; regional_pct?:[number,number]|null;
   pre_cash:number; contribution:number; cash:number; spent:number; blocked:[string,number][]; shortfalls:[string,number][]};
 type Episode = {peak:string; end:string; recovered:boolean; depth_pct:number; days:number};
 // ACT/365. Contributions are all positive, so future value increases strictly with the rate.
@@ -237,6 +245,7 @@ export function replayLab(data: LabData, p: Scenario, months: string[]) {
   const start = data.entries[k].index, stop = data.entries[j+1]?.index ?? data.closes.length;
   // Exclude the realization of every forecast from the decision inputs.
   const allocation = mixWeights(p);
+  const regions = p.region ? regionalSignals(data) : null;
   const signals = modelRows(data,p).map(f => f.forecast_pct === null || p.model === "off" ? null :
     p.model === "ai" ? f.forecast_pct : f.naive_pct);
   const positions = [0,0,0,0], pnl = [0,0,0,0];
@@ -245,6 +254,7 @@ export function replayLab(data: LabData, p: Scenario, months: string[]) {
   const rate = p.commissionBp/10000, slip = p.slippageBp/10000;
   let cash = p.capital, equity = cash, income = 0, commission = 0, slippage = 0, turnover = 0, receivable = 0;
   let floorTrades = 0, blocked = 0, shortfalls = 0, noBonds = 0, cashShare = 0, bondShare = 0;
+  let stockShare=0;
   let largest: number | null = null, when: string | null = null, fund: string | null = null;
   let aboveOne = 0, aboveFive = 0, unknown = 0, next = k;
   const daily: Daily[] = [[data.closes[start-1][0],1,cash,0,...positions,0,cash,equity,0]];
@@ -284,13 +294,19 @@ export function replayLab(data: LabData, p: Scenario, months: string[]) {
       if (!pending.size) receivable=0;
     }
     if (entry && i === entry.index) {
+      const region = regions?.[next];
       const estimate = signals[next++];
       if (i === start || p.frequency === "monthly" || (Number(day.slice(5,7))-1)%3===0) {
         const scale = estimate && estimate>0 ? Math.min(1,p.budgetPct/estimate) : 1;
-        const targets = allocation.map((w,id) => lots(equity*w*scale/100/prices[id]));
+        const targetWeights=region&&p.region?region[p.region]:allocation;
+        const targets = targetWeights.map((w,id) => lots(equity*w*scale/100/prices[id]));
         const changes = targets.map((n,id) => n-positions[id]);
         const d: Decision = {date:day,signal:prior,estimate_pct:estimate,multiplier:scale,targets,pre_cash:before-contribution,contribution,
           cash:0,spent:0,blocked:[],shortfalls:[]};
+        if (region && p.region) {
+          d.weights=targetWeights;
+          d.regional_pct=pairRisk(region,p.region);
+        }
         // Always sell first. The conservative variant still excludes both sale proceeds and
         // distributions received today from the pool available to finance purchases.
         for (const side of [-1,1]) for (const id of ids) {
@@ -344,6 +360,7 @@ export function replayLab(data: LabData, p: Scenario, months: string[]) {
     assert(equity>0 && Math.abs(invested+pnl[0]+pnl[1]+pnl[2]+pnl[3]-commission-slippage-equity)<0.0001);
     daily.push([day,equity/shares,cash,receivable,...positions,contribution,invested,equity,equity-invested]);
     cashShare += cash/equity; bondShare += positions[3]*prices[3]/equity;
+    if (p.region) stockShare+=(positions[0]*prices[0]+positions[1]*prices[1])/equity;
     if (!positions[3]) noBonds++;
   }
   const {stats,drawdown,episodes} = statistics(daily,p.capital);
@@ -351,6 +368,7 @@ export function replayLab(data: LabData, p: Scenario, months: string[]) {
   assert(Math.abs(effects.reduce((sum,x)=>sum+x,0)-stats.return_pct)<1e-6);
   return {params:p,daily,trades,participation,decisions,drawdown,episodes,pnl,effects,stats:{
     ...stats,cash,receivable,positions:Object.fromEntries(ids.filter(i=>positions[i]).map(i=>[symbols[i],positions[i]])),
+    ...(p.region?{stock_pct:stockShare*100/stats.sessions,cost:commission+slippage}:{}),
     trades:trades.length,decisions:decisions.length,commission,slippage,dividends:income,traded_amount:turnover,
     cash_pct:100*cashShare/stats.sessions,bond_pct:100*bondShare/stats.sessions,no_bonds:noBonds,
     blocked,cash_shortfalls:shortfalls,floor_trades:floorTrades,scaled_count:decisions.filter(d=>d.multiplier<1).length,

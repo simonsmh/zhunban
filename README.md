@@ -69,6 +69,7 @@ Redis 为可选的共享行情缓存。只给后端设置 `REDIS_URL`。使用 U
 
 - [回测说明](docs/lab.md)区分时间加权净值、按投入日期计算的 XIRR、累计投入与期末资产。另见[自定配比复核](docs/lab.md#复算自定配比)、[长期持有](docs/durability.md)、[定期追加](docs/savings.md)与[收益差拆分](docs/contributions.md)。
 - [AI 控仓](docs/risk-model.md)使用本地滚动岭回归估计下月年化波动。仅在预测超过目标时收缩仓位，保留固定仓位和上月波动对照。无需外部模型或密钥。[独立账本](docs/lab-audit.md)显示预测误差降低不保证收益更高。
+- [两地股票分配](http://localhost:3000/lab#region)保持股票合计目标 40%，在均分、AI 与近月分配之间逐月重建账本。[历史对照](docs/region.md)包含未通过替换标准的窗口。
 - [AI 观察](http://localhost:3000/lab#paper)按[登记规则](docs/ai-shadow.md)独立锁定盘前模拟目标，只凭登记后可核验的行情记账。网页修改参数不改变这三组固定方案。
 
 ## 研究与验证

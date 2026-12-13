@@ -5,12 +5,14 @@ import { CalendarRange, ChevronDown } from "lucide-react";
 import { Heading, Message, Refresh, Segments, SeriesChart } from "@/components/Investing";
 import { costLabels, Exports, freqLabels, Parameters, planName } from "@/components/LabControls";
 import { Allocation, change, Comparisons, Costs, Ledger, Method, Reference, RiskEvidence } from "@/components/LabEvidence";
+import { RegionalComparison, RegionalEvidence, RegionLink, regionOptions, useRegionalView } from "@/components/LabRegions";
+import type { Region } from "@/lib/regions";
 import WeightEditor from "@/components/LabWeights";
 import Cohorts from "@/components/LabCohorts";
 import Paper, { PaperLink } from "@/components/LabPaper";
 import { useResource, useView } from "@/lib/resource";
 import { number, percent, type Point } from "@/lib/investing";
-import { defaults, EQUITY, INVESTED, funds, fundColors, holdingWindows, replayLab, validateLab, validParams,
+import { defaults, regionalDefaults, EQUITY, INVESTED, funds, fundColors, holdingWindows, replayLab, validateLab, validParams,
   type LabData, type LabResponse, type LabRun, type Mix, type Model, type Scenario } from "@/lib/lab";
 
 const modelOptions = [["off","固定仓位"],["ai","AI 控仓"],["naive","近月控仓"]] as const;
@@ -19,10 +21,10 @@ const displays = [["nav","净值"],["dd","回撤"],["cash","现金"],["assets","
 const chartPoints=(run:LabRun,mode:string):Point[]=>mode==="dd"?run.drawdown:run.daily.map(row=>
   [row[0],mode==="cash"?row[2]*100/row[EQUITY]:mode==="assets"?row[EQUITY]/10000:row[1]]);
 const volatility=(n:number|null)=>n===null?"—":number(n)+"%";
-const code=(b:LabRun)=>b.params.mix+"-"+b.params.model;
+const code=(b:LabRun)=>b.params.region??b.params.mix+"-"+b.params.model;
 
 function History({run,other}:{run:LabRun;other:LabRun}) {
-  const [mode,changeMode]=useView<"nav"|"dd"|"cash"|"assets">("lab-chart","nav");
+  const [mode,changeMode]=useView<"nav"|"dd"|"cash"|"assets">(run.params.region?"region-chart":"lab-chart","nav");
   const points=useMemo(()=>chartPoints(run,mode),[run,mode]);
   const comparison=useMemo(()=>mode==="assets"?
     run.daily.map((row):Point=>[row[0],row[INVESTED]/10000]):chartPoints(other,mode),[run,other,mode]);
@@ -145,10 +147,11 @@ function Annual({run,other}:{run:LabRun;other:LabRun}) {
   </details>;
 }
 
-function Workspace({data,months,notice,response}:{data:LabData;months:string[];notice?:string|null;response:LabResponse}) {
-  const [requested,apply]=useView<Scenario>("lab-params",defaults(data));
-  const p=validParams(requested,months)?requested:defaults(data);
-  const [compare,setCompare]=useView("lab-reference","");
+function Workspace({data,months,notice,response,regional}:{data:LabData;months:string[];notice?:string|null;response:LabResponse;regional:boolean}) {
+  const initial=regional?regionalDefaults(data):defaults(data);
+  const [requested,apply]=useView<Scenario>(regional?"region-params":"lab-params",initial);
+  const p=validParams(requested,months)?requested:initial;
+  const [compare,setCompare]=useView(regional?"region-reference":"lab-reference","");
   const [prior,remember]=useState<{params:Scenario;compare:string;duration:36|60;selected:string}|null>(null);
   const [restore,reopen]=useState<{duration:36|60;selected:string}|null>(null);
   function moveTo(id:string) {
@@ -157,18 +160,24 @@ function Workspace({data,months,notice,response}:{data:LabData;months:string[];n
   const {mix,model,start,end,capital,monthlyContribution,frequency,funding,commissionBp,slippageBp,minimum,budgetPct,weights}=p;
   const settings=useMemo(()=>({start,end,capital,monthlyContribution,frequency,funding,commissionBp,slippageBp,minimum,budgetPct}),
     [start,end,capital,monthlyContribution,frequency,funding,commissionBp,slippageBp,minimum,budgetPct]);
-  const standard=useMemo(()=>mixOptions.flatMap(([m])=>modelOptions.map(([method])=>
-    replayLab(data,{...settings,mix:m,model:method},months))),[data,months,settings]);
+  const standard=useMemo(()=>regional?
+    regionOptions.map(([region])=>replayLab(data,{...settings,mix:"cross",model:"off",region},months)):
+    mixOptions.flatMap(([m])=>modelOptions.map(([method])=>replayLab(data,{...settings,mix:m,model:method},months))),
+    [data,months,settings,regional]);
   const books=useMemo(()=>weights?[...standard,...modelOptions.map(([method])=>
     replayLab(data,{...settings,mix:"custom",model:method,weights},months))]:standard,[data,months,settings,standard,weights]);
-  const run=books.find(b=>b.params.mix===mix&&b.params.model===model)!;
+  const run=books.find(b=>b.params.mix===mix&&b.params.model===model&&b.params.region===p.region)!;
   const autoMix=model!=="off"?mix:mix==="cross"?"base":"cross";
-  const auto=books.find(b=>b.params.mix===autoMix&&b.params.model==="off")!;
+  const auto=regional?books[p.region==="fixed"?1:0]:books.find(b=>b.params.mix===autoMix&&b.params.model==="off")!;
   const selected=books.find(b=>b!==run&&code(b)===compare);
   const other=selected||auto;
   function choose(next:Mix,method:Model) {
     if (compare===next+"-"+method) setCompare("");
     apply({...p,mix:next,model:method});
+  }
+  function allocate(region:Region) {
+    if (compare===region) setCompare("");
+    apply({...p,region});
   }
   function update(next:Scenario) {
     if ((weights&&!next.weights) || compare===next.mix+"-"+next.model) setCompare("");
@@ -182,8 +191,8 @@ function Workspace({data,months,notice,response}:{data:LabData;months:string[];n
   const latest=data.through.slice(0,7);
   const presets=[[months[0],"全区间"],[first,"AI 可用期"],["2023-01","2023 年起"],["2026-01","2026 年起"]];
   return <div className="stack lab" id="lab-start" tabIndex={-1}>
-    <Heading title="组合回测" subtitle={"历史模拟 · 截至 "+data.through}>
-      <div className="tools"><PaperLink/><Parameters p={p} data={data} months={months} apply={update} resetComparison={()=>setCompare("")}/><Exports data={data} run={run} books={books}/></div>
+    <Heading title={regional?"两地分配":"组合回测"} subtitle={"历史模拟 · 截至 "+data.through}>
+      <div className="tools lab-tools"><RegionLink active={regional}/><PaperLink/><Parameters p={p} data={data} months={months} apply={update} resetComparison={()=>setCompare("")}/><Exports data={data} run={run} books={books}/></div>
     </Heading>
     {notice&&<div role="status" className="warning">{notice}</div>}
     {prior&&<div className="row-between wrap lab-return"><span>正在查看逐月建仓中的一段回测</span>
@@ -191,12 +200,13 @@ function Workspace({data,months,notice,response}:{data:LabData;months:string[];n
         apply(prior.params); setCompare(prior.compare); reopen({duration:prior.duration,selected:prior.selected}); remember(null);moveTo("lab-cohorts");
       }}>返回逐月对照</button>
     </div>}
-    <div className="lab-controls">
+    <div className={regional?"lab-controls region-controls":"lab-controls"}>
+      {p.region?<Segments value={p.region} set={allocate} label="两地股票分配" items={regionOptions}/>:<>
       <div className="lab-mixes">
         <Segments value={mix} set={m=>choose(m,model)} label="资产组合" items={mixOptions}/>
         <WeightEditor p={p} apply={update}/>
       </div>
-      <Segments value={model} set={m=>choose(mix,m)} label="控仓方式" items={modelOptions}/>
+      <Segments value={model} set={m=>choose(mix,m)} label="控仓方式" items={modelOptions}/></>}
       <label className="lab-range"><CalendarRange aria-hidden/>
         <select aria-label="快捷回测区间" title={p.start+" 至 "+p.end} value={p.end===latest&&presets.some(([key])=>key===p.start)?start:"custom"}
           onChange={e=>apply({...p,start:e.target.value,end:latest})}>
@@ -215,27 +225,32 @@ function Workspace({data,months,notice,response}:{data:LabData;months:string[];n
         <i style={{background:fundColors[i]}}/>{funds[i]} {n}%</span>)}</div>
       {comparison}
     </div>}
+    {regional&&<div className="region-rule">
+      <strong>股票合计 40%</strong> · 沪深300 与标普500 各占 10% 至 30%，黄金与国债各占 30%。仅调整两地比例，未叠加总仓位控制。
+    </div>}
     <ExecutionNote run={run} other={other}/>
     <KPIs run={run} other={other}/>
     <div className="overview-grid research-grid lab-main"><History run={run} other={other}/><Allocation data={data} run={run}/></div>
     <CashFlows run={run}/>
-    <Comparisons books={books} run={run} choose={choose}/>
+    {regional?<RegionalComparison books={books} run={run} choose={allocate}/>:<Comparisons books={books} run={run} choose={choose}/>}
+    {regional&&<RegionalEvidence data={data} run={run}/>}
     <Cohorts key={start+end+(prior?"inspect":"main")} data={data} months={months} p={run.params} other={other.params}
       initial={prior?undefined:restore??undefined} review={(row,duration)=>{
         remember({params:p,compare,duration,selected:row.start});apply({...p,start:row.start,end:row.end});moveTo("lab-start");
       }}/>
     <Holding key={start+end} data={data} run={run} other={other}/>
     <Annual run={run} other={other}/>
-    <RiskEvidence data={data} run={run}/>
+    {!regional&&<RiskEvidence data={data} run={run}/>}
     <Paper response={response}/>
     <Costs run={run}/>
     <Ledger run={run}/>
-    <Reference data={data}/>
+    {!regional&&<Reference data={data}/>}
     <Method data={data} p={p}/>
   </div>;
 }
 
 export default function Lab() {
+  const regional=useRegionalView();
   const {data,error,refresh,busy}=useResource<LabResponse>("/api/research/lab",300000);
   const study=data?.study;
   const months=useMemo(()=>{
@@ -247,9 +262,9 @@ export default function Lab() {
     const timer=window.setInterval(()=>{ if (!document.hidden) void refresh(); },10000);
     return ()=>window.clearInterval(timer);
   },[study,error,data?.error,refresh]);
-  if(data&&study&&months) return <Workspace response={data} data={study} months={months} notice={error??data?.error}/>;
+  if(data&&study&&months) return <Workspace key={regional?"region":"main"} regional={regional} response={data} data={study} months={months} notice={error??data?.error}/>;
   return <div className="stack lab">
-    <Heading title="组合回测"><Refresh run={refresh} busy={busy}/></Heading>
+    <Heading title={regional?"两地分配":"组合回测"}><Refresh run={refresh} busy={busy}/></Heading>
     <section className="panel"><Message text={error||data?.error||(study?"回测数据未通过完整性核验":"正在核对日线、分红与逐月模型…")} action={refresh}/></section>
   </div>;
 }

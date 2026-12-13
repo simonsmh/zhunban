@@ -3,8 +3,9 @@
 import { useEffect, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { ArrowRight, ChevronDown, Download } from "lucide-react";
 import { Segments } from "@/components/Investing";
-import { describe, rebuild, type Cohort } from "@/lib/cohorts";
+import { beatsBoth, describe, rebuild, type Cohort } from "@/lib/cohorts";
 import { number } from "@/lib/investing";
+import { regionLabels } from "@/lib/regions";
 import { mixWeights, symbols, type LabData, type Scenario } from "@/lib/lab";
 import { costLabels, csv, download, freqLabels, planName } from "./LabControls";
 import { change } from "./LabEvidence";
@@ -13,16 +14,18 @@ type Duration=36|60;
 type Inputs={data:LabData;months:string[];p:Scenario;refPlan:Scenario;duration:Duration;selected?:string};
 function save(rows:Cohort[],{p,refPlan,duration}:Inputs) {
   const custom=p.mix==="custom"||refPlan.mix==="custom";
-  const columns=custom?["方案","对照"].flatMap(arm=>symbols.map(s=>arm+s+"权重%")):[];
+  const columns=custom?["方案","对照"].flatMap(arm=>symbols.map(s=>arm+s+"权重%")):
+    p.region?["另一对照","扣费盈亏","资金加权年化%","时间加权年化%","最大回撤%","最高占成交额%","缺成交额笔数","相对两组同时达标"]:[];
   const table=csv([["持有月数","建仓日","期末日","互不重叠","本金","每月追加","每组累计投入","调仓","可用资金",
-    "波动目标%","佣金bp","滑点bp","最低佣金","方案","扣费盈亏","资金加权年化%","时间加权年化%","最大回撤%","最高占成交额%","缺成交额笔数",
+    p.region?"股票目标%":"波动目标%","佣金bp","滑点bp","最低佣金","方案","扣费盈亏","资金加权年化%","时间加权年化%","最大回撤%","最高占成交额%","缺成交额笔数",
     "对照","扣费盈亏","资金加权年化%","时间加权年化%","最大回撤%","最高占成交额%","缺成交额笔数","资金加权年化差(百分点)",...columns],
-    ...rows.map(({current:v,reference:r,independent,diff})=>[duration,v.start,v.end,independent?"是":"否",p.capital,
-      p.monthlyContribution,v.invested,freqLabels[p.frequency],costLabels[p.funding],p.budgetPct,p.commissionBp,
+    ...rows.map(({current:v,reference:r,independent,diff,third:t},i)=>[duration,v.start,v.end,independent?"是":"否",p.capital,
+      p.monthlyContribution,v.invested,freqLabels[p.frequency],costLabels[p.funding],p.region?40:p.budgetPct,p.commissionBp,
       p.slippageBp,p.minimum,planName(p),v.profit,v.xirr,v.twr,v.drawdown,v.participation,v.unknown,
       planName(refPlan),r.profit,r.xirr,r.twr,r.drawdown,r.participation,r.unknown,diff,
-      ...(custom?[...mixWeights(p),...mixWeights(refPlan)]:[])])]);
-  download("准板-逐月建仓-"+p.start+"至"+p.end+"-"+duration+"个月"+
+      ...(custom?[...mixWeights(p),...mixWeights(refPlan)]:t?
+        [regionLabels[t.region],t.profit,t.xirr,t.twr,t.drawdown,t.participation,t.unknown,beatsBoth(rows[i])?"是":"否"]:[])])]);
+  download("准板-逐月建仓-"+(p.region?planName(p)+"对"+planName(refPlan)+"-":"")+p.start+"至"+p.end+"-"+duration+"个月"+
     (custom?"-"+mixWeights(p).join("-")+"对"+mixWeights(refPlan).join("-"):"")+".csv",table);
 }
 
@@ -69,6 +72,11 @@ function Findings({rows,input,review}:{rows:Cohort[];input:Inputs;review:(c:Coho
       <div>资金加权年化领先<b>{summary.wins} / {rows.length}</b></div>
       <div>三项同时达标<b>{summary.joint} / {rows.length}</b></div>
     </div>
+    {row.third&&<p className="region-outcome">
+      三项同时达标的窗口中，相对{planName(refPlan)}有 <b>{summary.joint} / {rows.length}</b>，
+      相对{regionLabels[row.third.region]}有 <b>{summary.againstThird} / {rows.length}</b>，
+      对两组都达标的有 <b>{summary.both} / {rows.length}</b>。
+    </p>}
     <div className="row-between wrap">
       <h3>资金加权年化差 <small>百分点</small></h3>
       <button type="button" className="text-btn" onClick={()=>save(rows,input)}><Download/>逐月结果</button>
@@ -88,12 +96,12 @@ function Findings({rows,input,review}:{rows:Cohort[];input:Inputs;review:(c:Coho
       年化差 {change(row.diff," 个百分点")}</p>
     <div className="table-scroll"><table className="clean-table numeric compact">
       <thead><tr><th>方案</th><th>资金加权年化</th><th>净值年化</th><th>扣费盈亏（元）</th><th>最大回撤</th><th>最高占全天成交额</th></tr></thead>
-      <tbody>{[row.current,row.reference].map((s,i)=><tr key={i}>
-        <td>{planName(i?refPlan:p)}</td><td>{change(s.xirr)}</td><td>{change(s.twr)}</td><td>{change(s.profit,"")}</td>
+      <tbody>{[row.current,row.reference,...(row.third?[row.third]:[])].map((s,i)=><tr key={i}>
+        <td>{i===2?regionLabels[row.third!.region]:planName(i?refPlan:p)}</td><td>{change(s.xirr)}</td><td>{change(s.twr)}</td><td>{change(s.profit,"")}</td>
         <td>{change(s.drawdown)}</td><td>{s.participation===null?"—":number(s.participation)+"%"}</td></tr>)}</tbody>
     </table></div>
     <div className="row-between wrap">
-      <span className="muted">两组扣费盈亏相差 {number(Math.abs(row.current.profit-row.reference.profit))} 元</span>
+      <span className="muted">{row.third?"当前方案与所选对照":"两组"}扣费盈亏相差 {number(Math.abs(row.current.profit-row.reference.profit))} 元</span>
       <button type="button" className="text-btn" onClick={()=>review(row)}>查看这段回测<ArrowRight/></button>
     </div>
     <p className="footnote">三项达标指资金加权年化和净值年化都更高，最大回撤未加深。
@@ -145,7 +153,7 @@ export default function Cohorts({data,months,p,other,review,initial}:{data:LabDa
           set={v=>pick(v==="36"?36:60)}/></div>
       <p className="muted">沿用上方参数，首笔 {number(p.capital,0)} 元，次月起每月追加 {number(p.monthlyContribution,0)} 元。
         按各期入金日期和期末资产比较结果。所有计算只在本机进行。</p>
-      <Compute input={input} key={JSON.stringify([p,other.mix,other.model,other.weights,duration,data.through])}
+      <Compute input={input} key={JSON.stringify([p,other.mix,other.model,other.region,other.weights,duration,data.through])}
         review={row=>review(row,duration)}/>
     </div>}
   </details>;

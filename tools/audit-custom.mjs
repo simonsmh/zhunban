@@ -1,5 +1,5 @@
 // Compare the actual browser engine with the independent Decimal reconstruction.
-// All input comes from app.audit_custom's checked, historical market archives.
+// Sources are app.audit_custom's checked archives and, optionally, app.study_region.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -48,7 +48,7 @@ function compare(actual, expected, path, table) {
 }
 
 try {
-  execFileSync(process.execPath, ["node_modules/typescript/bin/tsc", "src/lib/lab.ts", "--target", "es2022",
+  execFileSync(process.execPath, ["node_modules/typescript/bin/tsc", "src/lib/cohorts.ts", "--target", "es2022",
     "--lib", "dom,esnext", "--skipLibCheck", "--strict", "--module", "commonjs", "--outDir", temp],
     { cwd:fileURLToPath(new URL("../frontend/", import.meta.url)), stdio:"inherit" });
   const { localRisk } = require(join(temp, "localRisk.js"));
@@ -68,10 +68,10 @@ try {
       result.truncatedPredictions++;
     }
   }
-  for (const item of [...summary.runs, ...summary.boundaries]) {
-    assert.match(item.id, /^[BC][0-9]+$/);
+  function checkBook(item, readFile, target) {
+    assert.match(item.id, /^[BCRW][0-9]+$/);
     assert.equal(item.file, "papers/"+item.id+".json.gz");
-    const blob = read(item.file);
+    const blob = readFile(item.file);
     assert.equal(digest(blob), item.sha256, item.id);
     const expected = JSON.parse(gunzipSync(blob));
     assert.deepEqual(item.params, expected.params);
@@ -79,10 +79,49 @@ try {
     for (const table of ["daily","trades","participation","decisions","stats","pnl","effects"]) {
       compare(actual[table], expected[table], item.id+"/"+table, table);
     }
-    result.accounts++;
-    result.sessions += actual.stats.sessions;
-    result.decisions += actual.decisions.length;
-    result.trades += actual.trades.length;
+    target.accounts++;
+    target.sessions += actual.stats.sessions;
+    target.decisions += actual.decisions.length;
+    target.trades += actual.trades.length;
+  }
+  for (const item of [...summary.runs, ...summary.boundaries]) checkBook(item, read, result);
+  if (process.argv[3]) {
+    const regional = filename => readFileSync(join(process.argv[3],filename));
+    const { regionalSignals, REGION_PROTOCOL } = require(join(temp,"regions.js"));
+    const { rebuild, describe, beatsBoth } = require(join(temp,"cohorts.js"));
+    const groups = JSON.parse(regional("summary.json"));
+    assert.equal(groups.protocol, REGION_PROTOCOL);
+    assert.equal(groups.protocol, digest(readFileSync(new URL("../docs/region-protocol.md", import.meta.url))));
+    assert.equal(groups.weights_sha256, digest(regional("weights.json")));
+    assert.equal(groups.windows_sha256, digest(regional("windows.json")));
+    assert.equal(groups.hashes.forecasts, summary.hashes.forecasts);
+    const windows = JSON.parse(regional("windows.json"));
+    assert.deepEqual(regionalSignals(study), JSON.parse(regional("weights.json")).records);
+    const target = result.regional = { accounts:0, sessions:0, trades:0, decisions:0, windows:0 };
+    for (const item of [...groups.runs,...windows.runs]) checkBook(item, regional, target);
+    assert.equal(target.accounts, 1314);
+    for (const group of windows.groups) {
+      const { capital, monthlyContribution, months:duration } = group;
+      const p = { ...groups.runs[1].params, capital, monthlyContribution };
+      assert.equal(p.region, "ai");
+      const rows = [...rebuild(study,months,p,{ ...p,region:"fixed" },duration)];
+      const wanted = windows.entries.filter(w=>w.months===duration && w.params.capital===capital &&
+        w.params.monthlyContribution===monthlyContribution);
+      assert.equal(rows.length, wanted.length);
+      const stats = describe(rows);
+      assert.equal(stats.both, group.all.both_joint);
+      for (const [i,row] of rows.entries()) {
+        const ref=wanted[i];
+        assert.equal(row.start,ref.params.start);
+        assert.equal(row.end,ref.params.end);
+        assert.equal(row.independent,ref.nonoverlap);
+        assert.equal(beatsBoth(row),ref.both_joint);
+        compare(row.diff,ref.pairs.ai_fixed.delta.xirr_pct,ref.id+"/first");
+        compare(row.current.xirr-row.third.xirr,ref.pairs.ai_naive.delta.xirr_pct,ref.id+"/second");
+        target.windows++;
+      }
+    }
+    assert.equal(target.windows,414);
   }
   assert.equal(result.accounts, 1164);
   assert.equal(result.truncatedPredictions, 1170);

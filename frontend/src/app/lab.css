@@ -297,3 +297,55 @@ body:has(.lab-sheet[open]) { overflow:hidden; }
   .lab-assumptions .lab-benchmark { width:100%; margin-top:4px; }
   .lab-assumptions .lab-benchmark select { flex:1; font-size:13px; }
 }
+
+/* Experimental regional split. The dashed rule always represents 20% / 20%. */
+.lab .lab-mode { color:#234db8; border-color:#b9caee; }
+.region-rule { font-size:14px; line-height:1.6; color:#425676; padding:10px 13px; border-radius:10px;
+  background:#edf3ff; border:1px solid #dae5fc; }
+.region-rule strong { color:#214cb0; }
+.region-grid { display:grid; grid-template-columns:minmax(0,1.35fr) minmax(342px,1fr); gap:var(--pad); }
+.region-grid > div { min-width:0; }
+.region-key { display:flex; align-items:center; flex-wrap:wrap; gap:8px 19px; font-size:14px; color:#394b6a; }
+.region-key i { display:inline-block; width:10px; height:10px; margin-right:6px; border-radius:2px; }
+.region-sequence { --plot-height:154px; margin-block:18px 11px; position:relative; padding-left:36px;
+  font-size:13px; color:var(--muted); }
+.region-axis { position:absolute; left:0; top:-.6em; width:29px; height:calc(var(--plot-height) + 1.2em);
+  display:flex; flex-direction:column; justify-content:space-between; align-items:flex-end; line-height:1.2; }
+.region-bars { position:relative; display:flex; height:var(--plot-height); margin-bottom:10px; isolation:isolate;
+  touch-action:pan-y; cursor:crosshair; background:linear-gradient(#f4f7fd 50%,#f8f6fd 50%);
+  border-block:1px dashed #d2d9e9; }
+.region-bars::after { position:absolute; content:""; left:0; right:0; top:50%; height:1px; background:#7f94b4;
+  pointer-events:none; z-index:2; }
+.region-bars span { position:relative; display:block; flex:1 1 0; opacity:.85; }
+.region-bars i { position:absolute; left:0; right:0; box-shadow:inset -1px 0 #ffffff45; }
+.region-bars small { pointer-events:none; position:absolute; width:100%; text-align:center; top:14%; font-size:13px; }
+.region-bars .active { z-index:1; opacity:1; box-shadow:0 0 0 1px #24365c; background:#3457a126; }
+.lab-regions td { padding-block:8px; }
+.lab-regions tbody tr[data-selected=true] td,.lab .lab-regions tbody tr[data-selected=true] td:first-child {
+  background:#f1f5ff; color:#244cb0; font-weight:650;
+}
+.lab-regions .footnote { margin-top:10px; }
+.lab-regions > .footnote { margin-top:0; padding-top:13px; border-top:1px solid var(--line); }
+@media (max-width:1060px) {
+  .region-grid { grid-template-columns:minmax(0,1fr); gap:14px; }
+}
+@media (max-width:790px) {
+  .lab .lab-tools { gap:7px; }
+  .lab .lab-controls.region-controls { grid-template-columns:minmax(0,1fr) 133px; }
+}
+@media (max-width:570px) {
+  .lab .page-heading .lab-tools { display:grid; grid-template-columns:auto auto auto auto; width:100%; gap:6px; }
+  .lab .page-heading .lab-tools > .button { font-size:13px; padding-inline:4px; gap:4px; }
+  .lab .lab-controls.region-controls { grid-template-columns:minmax(0,1fr) 110px; }
+  .region-key { gap:5px 12px; font-size:13px; }
+  .region-sequence { --plot-height:132px; font-size:12px; }
+  .region-rule { font-size:13px; padding:8px 10px; }
+}
+@media (max-width:370px) {
+  .lab .page-heading .lab-tools > .button svg { display:none; }
+  .lab .lab-controls.region-controls { grid-template-columns:minmax(0,1fr) 99px; }
+  .region-key { gap:5px 9px; font-size:12px; }
+}
+
+.region-outcome { padding:11px 14px; color:#35476a; background:#f2f6fd; font-size:14px; line-height:1.75; border-radius:9px; }
+.region-outcome b { color:#1e3984; white-space:nowrap; }

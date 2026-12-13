@@ -82,6 +82,7 @@ function Archive() {
       <div className="tools">
         <a className="text-btn" href="#/research">年化与逐月入场</a>
         {Boolean(data.routes["/api/research/lab"])&&<><a className="text-btn" href="#/lab">组合回测与月投</a>
+          <a className="text-btn" href="#/lab#region">两地股票分配</a>
           <a className="text-btn" href="#/lab#paper">AI 登记后对照</a></>}
         {report.forward && <a className="text-btn" href="#/research#forward">模型登记与目标</a>}
         {report.allocation && <a className="text-btn" href="#/research#allocation">股金债配置</a>}

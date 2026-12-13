@@ -5,6 +5,7 @@ import { Activity, ArrowRight, Check, ChevronDown } from "lucide-react";
 import { Segments } from "@/components/Investing";
 import { direction, number, percent } from "@/lib/investing";
 import { fundColors as colors, funds, methods, mixes, symbols, mixWeights, modelRows, type LabData, type LabRun, type Mix, type Model, type Scenario } from "@/lib/lab";
+import { REGION_PROTOCOL, regionLabels } from "@/lib/regions";
 import { costLabels, freqLabels } from "./LabControls";
 
 export function change(n:number|null,unit="%") {
@@ -20,7 +21,8 @@ export function Allocation({data,run}:{data:LabData;run:LabRun}) {
   const {params:p,decisions} = run;
   const latest=decisions.at(-1)!;
   const f=modelRows(data,p).find(r=>r.date===latest.date)!;
-  const pieces=[...mixWeights(p).map(n=>n*latest.multiplier),100*(1-latest.multiplier)];
+  const pieces=[...(latest.weights??mixWeights(p)).map(n=>n*latest.multiplier),100*(1-latest.multiplier)];
+  const risk=latest.regional_pct;
   return <section className="panel analysis-panel lab-allocation">
     <div className="row-between wrap"><h2>目标配置</h2><time>{latest.date}</time></div>
     <div className="lab-weights" aria-hidden>{pieces.map((v,i)=>v>0&&
@@ -28,7 +30,16 @@ export function Allocation({data,run}:{data:LabData;run:LabRun}) {
     <dl className="lab-pieces">{pieces.map((v,i)=>v>0&&<div key={i}>
       <dt><i style={{background:colors[i]}}/>{funds[i]??"现金"}</dt><dd>{number(v,v%1===0?0:1)}%</dd>
     </div>)}</dl>
-    <div className="lab-model">
+    {p.region?<div className="lab-model">
+      <div className="row-between"><strong><Activity size={17}/>{regionLabels[p.region]}</strong><small>{latest.signal} 信号</small></div>
+      <div className="lab-signal">
+        <span>沪深波动<b>{fmt(risk?.[0]??null)}</b></span><span>标普波动<b>{fmt(risk?.[1]??null)}</b></span>
+        <span>日均股票<b>{fmt(run.stats.stock_pct??null)}</b></span>
+      </div>
+      <p>{p.region==="fixed"?"各占账户 20%，无需波动信号。":!risk?"训练期未满，采用两地均分。":
+        "按"+(p.region==="ai"?"预测的月度":"最近完整月份的")+"年化波动率分配，波动较低的一方权重更大。"}
+        {latest.blocked.length>0&&"本月有开盘限制。"}日均股票占比按全区间收盘持仓计算。</p>
+    </div>:<div className="lab-model">
       <div className="row-between"><strong><Activity size={17}/>调仓月波动预测</strong><small>年化口径</small></div>
       <div className="lab-signal">
         <span>AI 预测<b>{fmt(f.forecast_pct)}</b></span><span>近月估计<b>{fmt(f.naive_pct)}</b></span>
@@ -37,7 +48,7 @@ export function Allocation({data,run}:{data:LabData;run:LabRun}) {
       <p>{p.model==="off" ? "固定仓位，预测仅作对照。" : latest.estimate_pct===null ?
         "训练历史不足，维持固定仓位。" : methods[p.model]+"，目标投入 "+number(latest.multiplier*100)+"%。"}
         {latest.blocked.length>0&&"有未满足开盘条件的调仓。"}实际持仓受现金与整手限制。</p>
-    </div>
+    </div>}
   </section>;
 }
 
@@ -188,13 +199,13 @@ export function Ledger({run}:{run:LabRun}) {
     </div>
     <p className="muted">{freqLabels[p.frequency]}调仓 · {d.signal} 收盘信号 · 目标投入 {fmt(d.multiplier*100)} · 前收现金 ¥{number(d.pre_cash)}{d.contribution>0&&" · 当日追加 ¥"+number(d.contribution)}</p>
     <div className="table-scroll"><table className="clean-table numeric compact">
-      <thead><tr><th>基金</th><th>目标份额</th><th>成交份额</th><th>开盘价</th><th>含滑点成交价</th>
+      <thead><tr><th>基金</th>{p.region&&<th>目标比例</th>}<th>目标份额</th><th>成交份额</th><th>开盘价</th><th>含滑点成交价</th>
         <th>佣金（元）</th><th>成交后份额</th><th>执行情况</th></tr></thead>
       <tbody>{symbols.map((symbol,i)=>{
         if (!mixWeights(p)[i]) return null;
         const t=run.trades.find(item=>item[0]===d.date&&item[1]===symbol);
         const short=d.shortfalls.find(v=>v[0]===symbol),blocked=d.blocked.some(v=>v[0]===symbol);
-        return <tr key={symbol}><td>{funds[i]}<small>{symbol}</small></td><td>{number(d.targets[i],0)}</td>
+        return <tr key={symbol}><td>{funds[i]}<small>{symbol}</small></td>{d.weights&&<td>{d.weights[i]}%</td>}<td>{number(d.targets[i],0)}</td>
           <td>{t?(t[2]>0?"+":"")+number(t[2],0):"—"}</td><td>{number(t?.[3],3)}</td>
           <td>{number(t?.[4],6)}</td><td>{number(t?.[5])}</td><td>{number(day[4+i] as number,0)}</td>
           <td>{blocked?"开盘受限":short?"资金少买 "+number(short[1],0)+" 份":t?"已模拟成交":"无需调仓"}</td></tr>;
@@ -245,8 +256,10 @@ export function Method({data,p}:{data:LabData;p:Scenario}) {
         “仅用前收现金”再排除当天到账分红和卖款，不对未成交的部分追补。账户不借款、不做空。</p>
       <p>选定首月以本金建仓，次月起每月首个交易日开盘前将追加款加入现金和目标资产基数。按前收单位净值增加份额，入金不计作收益。
         季度调仓时，非调仓月的追加款持有为现金。资金加权年化（XIRR）按首笔及每次入金日至期末的实际天数、每年 365 天计算，首笔投入不足一年不年化。</p>
-      <p>固定仓位为选定组合的原始比例。AI 与近月方式按波动目标 {p.budgetPct}% 除以对应预测，取不超过 100% 的比例投入，剩余持有现金。
-        AI 训练不足时两种方式均维持固定仓位。季度调仓只查看调仓时点的预测，不在季中改仓。</p>
+      {p.region?<p>两地分配仅比较股票内部的比例。持有沪深300 和标普500 的份额按前一交易日的信息决定，标普500 使用境内人民币报价。
+        数据预热完成前，以及两只基金波动率之和为零时，两地目标均为 20%。不套用波动预算，不调整黄金和国债的目标。与常规回测及登记后的 AI 观察分别计算。</p>:
+        <p>固定仓位为选定组合的原始比例。AI 与近月方式按波动目标 {p.budgetPct}% 除以对应预测，取不超过 100% 的比例投入，剩余持有现金。
+        AI 训练不足时两种方式均维持固定仓位。季度调仓只查看调仓时点的预测，不在季中改仓。</p>}
       {p.mix==="custom"&&<p>自定配比在本机按所选权重逐月重训岭回归，预测下月波动，高波动时可收缩仓位。模型不预测涨跌。
         自定配比只用于历史回测，不修改「AI 观察」中已登记的组合。</p>}
       <p>净值与回撤按时间加权，年化按建仓前一交易日收盘至截止日的自然日复合计算，不足 365 日不年化。夏普和波动率基于每日净值，按 252 个交易日折算。
@@ -255,6 +268,7 @@ export function Method({data,p}:{data:LabData;p:Scenario}) {
         当日不能按开盘价模拟该腿。跨境 ETF 有溢价与汇率风险。{data.origin} 之后仅接续已核验的收盘日，开盘证据缺失时跳过对应交易。</p>
       <p>量价摘要 <code>{data.prices_hash}</code></p><p>公司行动及日线摘要 <code>{data.data_hash}</code></p>
       <p>AI 规则摘要 <code>{data.risk.protocol}</code></p>
+      {p.region&&<p>两地分配规则摘要 <code>{REGION_PROTOCOL}</code></p>}
     </div>
   </details>;
 }

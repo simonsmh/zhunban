@@ -2,10 +2,11 @@
 
 import { useState, type FormEvent, type ReactNode } from "react";
 import { Download, RotateCcw, SlidersHorizontal, X } from "lucide-react";
-import { defaults, EQUITY, FLOW, INVESTED, PROFIT, methods, mixes, mixWeights, modelRows, symbols, validParams, type LabData, type LabRun, type Scenario } from "@/lib/lab";
+import { defaults, regionalDefaults, EQUITY, FLOW, INVESTED, PROFIT, methods, mixes, mixWeights, modelRows, symbols, validParams, type LabData, type LabRun, type Scenario } from "@/lib/lab";
 import { number } from "@/lib/investing";
+import { REGION_PROTOCOL, regionalSignals, regionLabels } from "@/lib/regions";
 
-export const planName = (p:Scenario) => mixes[p.mix]+" · "+methods[p.model];
+export const planName = (p:Scenario) => p.region?regionLabels[p.region]:mixes[p.mix]+" · "+methods[p.model];
 export const costLabels = {open:"当日卖款可用",prefunded:"仅用前收现金"};
 export const freqLabels = {monthly:"每月",quarterly:"每季"};
 
@@ -39,11 +40,11 @@ export function Parameters({p,months,data,apply,resetComparison}:ConfigProps) {
     const value = (key:string) => Number(fields.get(key));
     const next: Scenario = {
       ...p, start:String(fields.get("start")), end:String(fields.get("end")),
-      frequency:fields.get("frequency")==="quarterly"?"quarterly":"monthly",
+      frequency:!p.region&&fields.get("frequency")==="quarterly"?"quarterly":"monthly",
       funding:fields.get("funding")==="open"?"open":"prefunded",
       capital:value("capital"),monthlyContribution:value("monthlyContribution"),
       model:fields.get("model")==="ai"?"ai":fields.get("model")==="naive"?"naive":"off",
-      budgetPct:value("budgetPct"),commissionBp:value("commissionBp"),
+      budgetPct:p.region?p.budgetPct:value("budgetPct"),commissionBp:value("commissionBp"),
       slippageBp:value("slippageBp"),minimum:value("minimum"),
     };
     if (!validParams(next,months)) { showError("起始月应早于或等于结束月，请核对设置。"); return; }
@@ -59,16 +60,18 @@ export function Parameters({p,months,data,apply,resetComparison}:ConfigProps) {
           <label>初始本金（元）<input type="number" name="capital" defaultValue={p.capital} min={10000} max={1000000} step={1} required inputMode="numeric"/></label>
           <label>每月追加（元）<input type="number" min={0} max={100000} step={1} required name="monthlyContribution"
             defaultValue={p.monthlyContribution} inputMode="numeric"/></label>
-          <label>调仓频率<select name="frequency" defaultValue={p.frequency}>
+          <label>调仓频率<select name="frequency" defaultValue={p.frequency} disabled={!!p.region}>
             <option value="monthly">月首交易日</option><option value="quarterly">季首交易日</option></select></label>
           <label>买入可用资金<select name="funding" defaultValue={p.funding}>
             <option value="prefunded">仅用前收现金</option><option value="open">当日卖款可用</option></select></label>
-          <label>仓位管理<select name="model" defaultValue={p.model}>
+          {!p.region&&<><label>仓位管理<select name="model" defaultValue={p.model}>
             {Object.entries(methods).map(([key,label])=><option key={key} value={key}>{label}</option>)}
           </select></label>
-          <label>年化波动目标（%）<input type="number" min={6} max={16} step="0.5" required name="budgetPct" defaultValue={p.budgetPct} inputMode="decimal"/></label>
+          <label>年化波动目标（%）<input type="number" min={6} max={16} step="0.5" required name="budgetPct" defaultValue={p.budgetPct} inputMode="decimal"/></label></>}
         </div>
-        <p>本金 1 万至 100 万元。次月起每月首个交易日开盘前追加 0 至 10 万元。季度调仓时，未到调仓日的追加款保留为现金。目标仅用于 AI 和近月控仓，实际波动可能更高。</p>
+        <p>本金 1 万至 100 万元。次月起每月首个交易日开盘前追加 0 至 10 万元。{p.region?
+          "两地分配按月调仓，股票目标合计 40%，参数与常规回测分开设置。":
+          "季度调仓时，未到调仓日的追加款保留为现金。目标仅用于 AI 和近月控仓，实际波动可能更高。"}</p>
       </fieldset>
       <fieldset>
         <legend>每笔交易成本</legend>
@@ -81,7 +84,7 @@ export function Parameters({p,months,data,apply,resetComparison}:ConfigProps) {
       </fieldset>
       {error && <p role="alert" className="warning">{error}</p>}
       <div className="lab-actions"><button type="button" className="text-btn"
-        onClick={()=>{apply(defaults(data));resetComparison();close();}}><RotateCcw/>恢复默认</button>
+        onClick={()=>{apply(p.region?regionalDefaults(data):defaults(data));resetComparison();close();}}><RotateCcw/>恢复默认</button>
         <button type="button" className="button" onClick={close}>取消</button><button type="submit" className="button primary">应用参数</button>
       </div>
     </form>}
@@ -103,10 +106,14 @@ export function download(name:string,text:string) {
 }
 const round=(value:number|null,digits=6)=>value==null?"":Number(value.toFixed(digits));
 export function Exports({data,run,books}:{data:LabData;run:LabRun;books:LabRun[]}) {
-  const p=run.params, records=modelRows(data,p).filter(f=>f.date>=run.stats.start&&f.date<=run.stats.end);
+  const p=run.params;
+  const within=(r:{date:string})=>r.date>=run.stats.start&&r.date<=run.stats.end;
+  const regional=p.region?regionalSignals(data).filter(within):null;
+  const records=regional?[]:modelRows(data,p).filter(within);
   const custom=books.length>6;
   const ratios=p.mix==="custom"?"-"+mixWeights(p).join("-"):"";
-  const name="准板-"+p.start+"至"+p.end+"-"+mixes[p.mix]+ratios+"-"+methods[p.model]+"-";
+  const label=p.region?"两地股票-"+regionLabels[p.region]:mixes[p.mix]+ratios+"-"+methods[p.model];
+  const name="准板-"+p.start+"至"+p.end+"-"+label+"-";
   const transactions=()=>csv([
     ["成交日期","基金代码","带方向份额","开盘价","成交价","佣金（元）","占全天成交额（%）"],
     ...run.trades.map(([day,sym,n,open,fill,fee],i)=>[day,sym,n,open,round(fill,9),round(fee,8),round(run.participation[i])]),
@@ -116,33 +123,39 @@ export function Exports({data,run,books}:{data:LabData;run:LabRun;books:LabRun[]
     ...run.daily.map((row,i)=>[row[0],round(row[1],10),round(row[EQUITY],4),round(run.drawdown[i][1]),round(row[2],4),
       round(row[3],2),...row.slice(4,8),row[FLOW],row[INVESTED],round(row[PROFIT],4)]),
   ]);
-  const models=()=>csv([
+  const models=()=>regional?csv([
+    ["月份首日","信号日","已完成预热","AI 沪深波动（%）","AI 标普波动（%）","近月沪深波动（%）","近月标普波动（%）",
+      "均分沪深（%）","均分标普（%）","AI 沪深（%）","AI 标普（%）","近月沪深（%）","近月标普（%）","黄金（%）","国债（%）"],
+    ...regional.map(r=>[r.date,r.signal,Number(r.active),...(r.ai_pct??[null,null]),...(r.naive_pct??[null,null]),
+      ...r.fixed.slice(0,2),...r.ai.slice(0,2),...r.naive.slice(0,2),30,30]),
+  ]):csv([
     ["模型月份","信号日","最晚训练日","训练月份数","AI 预测（%）","近月估计（%）","实现波动（%）","实际调仓目标倍数","截距","5日贡献","近月贡献","63日贡献","126日贡献"],
     ...records.map(f=>[f.date,f.signal,f.train_end,f.train_count,f.forecast_pct,f.naive_pct,
       f.realized_pct,run.decisions.find(d=>d.date===f.date)?.multiplier,f.intercept_pct,...(f.contributions_pp??[null,null,null,null])]),
   ]);
   const summary=()=>csv([
-    ["组合","仓位","起点","截止","本金","调仓","资金","目标波动（%）","佣金bp","滑点bp","最低佣金","年化（%）","累计（%）","最大回撤（%）","波动（%）","夏普","期末资产","费用","成交数","最长回撤天数","月追加","累计投入","扣费盈亏","资金加权年化XIRR（%）",
+    ["组合","仓位","起点","截止","本金","调仓","资金",regional?"日均股票占比（%）":"目标波动（%）","佣金bp","滑点bp","最低佣金","年化（%）","累计（%）","最大回撤（%）","波动（%）","夏普","期末资产","费用","成交数","最长回撤天数","月追加","累计投入","扣费盈亏","资金加权年化XIRR（%）",
       ...(custom?symbols.map(s=>s+" 初始权重（%）"):[])],
-    ...books.map(({stats:s,params:b})=>[mixes[b.mix],methods[b.model],s.start,s.end,p.capital,freqLabels[p.frequency],
-      costLabels[p.funding],p.budgetPct,p.commissionBp,p.slippageBp,p.minimum,round(s.annual_pct),round(s.return_pct),round(s.drawdown_pct),
+    ...books.map(({stats:s,params:b})=>[b.region?"两地股票":mixes[b.mix],b.region?regionLabels[b.region]:methods[b.model],s.start,s.end,p.capital,freqLabels[p.frequency],
+      costLabels[p.funding],regional?round(s.stock_pct??null):p.budgetPct,p.commissionBp,p.slippageBp,p.minimum,round(s.annual_pct),round(s.return_pct),round(s.drawdown_pct),
       round(s.volatility_pct),round(s.sharpe),round(s.ending_value,4),round(s.commission+s.slippage,4),s.trades,s.longest?.days??0,p.monthlyContribution,s.invested,round(s.profit,4),round(s.xirr_pct),
       ...(custom?mixWeights(b):[])]),
   ]);
-  const audit=()=>JSON.stringify({schema:ratios?"zhunban.lab.book.v3":"zhunban.lab.book.v2",through:data.through,data_hash:data.data_hash,
-    ...(ratios?{forecast_origin:"local_research",registered:false}:{}),
-    prices_hash:data.prices_hash,pair_hash:data.pair_hash,protocol:data.risk.protocol,symbols,forecasts:records,
+  const audit=()=>JSON.stringify({schema:regional?"zhunban.region.book.v1":ratios?"zhunban.lab.book.v3":"zhunban.lab.book.v2",through:data.through,data_hash:data.data_hash,
+    ...(ratios||regional?{forecast_origin:"local_research",registered:false}:{}),
+    ...(regional?{region_protocol:REGION_PROTOCOL}:{}),
+    prices_hash:data.prices_hash,pair_hash:data.pair_hash,protocol:data.risk.protocol,symbols,forecasts:regional??records,
     daily_fields:["date","nav","cash","receivable",...symbols,"contribution","invested","equity","profit"],
     effects_pp:[...symbols,"costs"],trade_fields:["date","symbol","units","open","fill","commission"],...run});
   return <Sheet title="导出" icon={<Download/>}>{close=><>
     <p>{planName(p)}{ratios&&" · "+mixWeights(p).join(" / ")+" %"} · {run.stats.start} 至 {run.stats.end}</p>
     <div className="lab-exports">
-      {([[custom?"九组对照":"六组对照",summary,books.length],["每日净值与持仓",curve,run.daily.length],["逐笔模拟成交",transactions,run.trades.length],
-        ["逐月波动预测",models,records.length],["完整账本",audit,null]] as const).map(([label,make,n])=>
+      {([[regional?"三组对照":custom?"九组对照":"六组对照",summary,books.length],["每日净值与持仓",curve,run.daily.length],["逐笔模拟成交",transactions,run.trades.length],
+        [regional?"逐月两地配比":"逐月波动预测",models,regional?.length??records.length],["完整账本",audit,null]] as const).map(([label,make,n])=>
         <button key={label} className="button" type="button" onClick={()=>{
           download(name+label+(n===null?".json":".csv"),make());close();
         }}><Download/>{label}<small>{n===null?"JSON":number(n,0)+" 行 CSV"}</small></button>)}
     </div>
-    <p>完整账本含参数、模型预测、调仓记录、现金和成交。净值首行是建仓前收盘，波动预测的最后一个月可能尚未结算。</p>
+    <p>完整账本含参数、模型预测、调仓记录、现金和成交。净值首行是建仓前收盘。{regional?"两地配比按整个账户的百分比记录，训练期内两地各占 20%。":"波动预测的最后一个月可能尚未结算。"}</p>
   </>}</Sheet>;
 }
