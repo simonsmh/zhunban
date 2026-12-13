@@ -59,6 +59,7 @@ from app.services.market_data import MARKET_TIMEZONE, MarketDataService, evaluat
 from app.services.breadth import breadth
 from app.services.etf_board import etf_board
 from app.services import feed_health
+from app.services.research import research
 from app.services.news_service import serialize_news, sync_live_news_and_announcements, watched_codes
 from app.services.limit_up_backtest import prepare_limit_up_backtest, prior_close_references
 from app.services.portfolio_backtest import BacktestMarketUnavailable, prepare_position_backtest
@@ -120,6 +121,7 @@ async def health() -> dict[str, Any]:
         "status": "ok",
         "ws_clients": ws_manager.active_count,
         "market_cache": status,
+        "annual_history": research.projection,
         "scenario": market_service.scenario,
         "data_source": market_service.latest_snapshot.data_source,
         "timestamp": datetime.now(MARKET_TIMEZONE).isoformat(),

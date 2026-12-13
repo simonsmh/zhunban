@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta
 from hashlib import sha256
 import json
 import logging
+from time import monotonic
 
 from app.db.datasets import read_dataset, save_datasets
 from app.engine import paired
@@ -64,6 +65,7 @@ class Research:
     def __init__(self):
         self.report: dict | None = None
         self.error: str | None = None
+        self.projection: dict[str, str | int] | None = None
         self._encoded = _payloads(None)
         self._next_attempt: datetime | None = None
         self._next_open_check: datetime | None = None
@@ -83,7 +85,8 @@ class Research:
                 + b',"expected_date":' + encode(expected) + b'}')
 
     async def _publish(self, raw: dict, *, save: bool) -> None:
-        report = await historical_report(raw)
+        started = monotonic()
+        report, source = await historical_report(raw)
         if raw.get("sina_days"):
             report["sina_days"] = raw["sina_days"]
         previous = await read_dataset(TRACK_KEY)
@@ -130,6 +133,7 @@ class Research:
         if updates:
             await save_datasets(updates)
         self.report, self._encoded, self.error, self._format = report, encoded, None, raw.get("format")
+        self.projection = {"source": source, "elapsed_ms": round(1000 * (monotonic() - started))}
         self.changed.set()
 
     async def freeze_targets(self) -> None:

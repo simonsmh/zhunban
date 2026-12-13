@@ -64,7 +64,9 @@ class Lab:
         through = (pair or {}).get("through", CUT)
         latest = report.get("as_of", CUT)
         version = through, latest, report.get("hash")
-        if version == self._version:
+        # A first publication can precede the annual report. Its stored hash
+        # comes from raw, so (CUT, CUT, None) cannot match until research is ready.
+        if version == self._version or not report and self._version is not None:
             return
         raw = await read_dataset(DATA_KEY)
         if not raw or report and raw["hash"] != report["hash"]:

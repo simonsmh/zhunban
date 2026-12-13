@@ -54,7 +54,7 @@ def _read(cache: dict, identity: str, raw: dict) -> dict | None:
     return None
 
 
-async def historical_report(raw: dict) -> dict:
+async def historical_report(raw: dict) -> tuple[dict, str]:
     """Trust only exact inputs and matching calculation code. A miss falls back to full replay."""
     identity = await asyncio.to_thread(_identity, raw)
     try:
@@ -62,7 +62,7 @@ async def historical_report(raw: dict) -> dict:
         if cache:
             report = await asyncio.to_thread(_read, cache, identity, raw)
             if report:
-                return report
+                return report, "restored"
     except Exception as exc:
         logger.warning("Historical projection cache unavailable: %s", type(exc).__name__)
     report = await asyncio.to_thread(research_report, raw)
@@ -72,4 +72,4 @@ async def historical_report(raw: dict) -> dict:
             await save_dataset(KEY, {"identity": identity, "digest": digest, "report": report})
         except Exception as exc:
             logger.warning("Historical projection cache not saved: %s", type(exc).__name__)
-    return report
+    return report, "replayed"
