@@ -37,6 +37,7 @@ from app.services.adapters import (
     fetch_tencent_orderbooks_batch,
     normalize_stock_code,
     summarize_limit_pools,
+    trading_date_iso,
 )
 from app.services.chart_cache import SharedChartCache
 from app.services.fuyao import AUCTION_END, AuctionQuote, FuyaoMarketData
@@ -153,6 +154,11 @@ class MarketOverviewSnapshot:
     intraday_series: list[dict[str, Any]] = field(default_factory=list)
     intraday_source: str | None = None
     intraday_prev_close: float | None = None
+
+    def __post_init__(self) -> None:
+        # Old index-only snapshots can contain the compact Tencent date (YYYYMMDD).
+        # Normalize on load as well, before comparing them with dated exchange archives.
+        self.trade_date = trading_date_iso(self.trade_date)
 
 
 def evaluate_snapshot_risk(
@@ -406,10 +412,17 @@ class MarketDataService:
                     self._pools_cache_date = now_dt.date()
 
             prior = self.latest_snapshot
-            day = (pools or {}).get("trade_date") or (chart or {}).get("trade_date") or ""
-            if ((idx_payload is None and pools is None) or day < prior.trade_date or
-                    (not pools and prior.pools_source and day == prior.trade_date and
-                     not prior.pools_source.endswith("_archive"))):
+            chart_day = trading_date_iso((chart or {}).get("trade_date"))
+            day = trading_date_iso(pools.get("trade_date")) if pools else chart_day
+            # A chart may already quote the new session before an auction has ended.
+            # It must not replace the last closed pool or give it a new date.
+            invalid_day = (not day or day > now_dt.date().isoformat()
+                           or bool(sessions) and day != sessions[-1].isoformat())
+            incomplete = (not _is_complete_pools_bundle(pools) and prior.seal_rate is not None
+                          and prior.limit_down_count is not None)
+            if (invalid_day or (idx_payload is None and pools is None) or day < prior.trade_date or
+                    (prior.pools_source and day == prior.trade_date and (not pools or incomplete)
+                     and not prior.pools_source.endswith("_archive"))):
                 # Never redate yesterday's indices or promote a stale market to a fresh signal.
                 snap = replace(prior, is_snapshot_delayed=True, freshness_tag="上次快照" if prior.trade_date else "上游不可用")
                 snap.risk = asdict(evaluate_snapshot_risk(self.rule_engine, snap, now_dt))
@@ -513,9 +526,9 @@ class MarketDataService:
                                "fuyao_archive": "扶摇涨停收盘归档", "eastmoney_archive": "东财涨停收盘归档"}[pool_source])
 
             series = []
-            if chart and chart.get("trade_date") == trade_date_str:
+            if chart and chart_day == trade_date_str:
                 try:
-                    series_date = date.fromisoformat(str(chart["trade_date"]))
+                    series_date = date.fromisoformat(chart_day)
                     for point in chart["intraday"]:
                         timestamp = datetime.combine(
                             series_date, time.fromisoformat(point["time"]), MARKET_TIMEZONE

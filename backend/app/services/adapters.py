@@ -34,6 +34,17 @@ SINA_HEADERS = {
 }
 
 
+def trading_date_iso(value: object) -> str:
+    """Map the two provider date formats to a single comparable calendar day."""
+    raw = str(value)
+    if not re.fullmatch(r"[0-9]{8}|[0-9]{4}-[0-9]{2}-[0-9]{2}", raw):
+        return ""
+    try:
+        return date.fromisoformat(raw).isoformat()
+    except ValueError:
+        return ""
+
+
 def normalize_stock_code(code: str) -> str:
     digits = "".join(ch for ch in code.strip() if ch.isdigit())
     return digits.zfill(6)[:6] if digits else code.strip()
@@ -1143,7 +1154,10 @@ async def fetch_intraday_minute_bars(
                         vol = _safe_float(segs[3]) or 0.0
                         vwap = _safe_float(segs[4]) or price
                         if price is not None:
-                            trade_date = segs[0].split(" ", 1)[0]
+                            day = trading_date_iso(segs[0].split(" ", 1)[0])
+                            if not day or (trade_date and trade_date != day):
+                                raise ValueError("东财分时日期缺失或混入多个交易日")
+                            trade_date = day
                             pts.append(
                                 {
                                     "time": hhmm,
@@ -1202,13 +1216,14 @@ async def fetch_intraday_minute_bars(
                             "volume": round(delta_vol, 0),
                         }
                     )
-            if pts:
+            trade_date = trading_date_iso(minute_data.get("date"))
+            if pts and trade_date:
                 return {
                     "name": str(name),
                     "prev_close": prev_close or pts[0]["price"],
                     "intraday": pts,
                     "source": "tencent_intraday",
-                    "trade_date": minute_data.get("date"),
+                    "trade_date": trade_date,
                 }
     except Exception as exc:
         logger.debug("Tencent intraday failed for %s: %s", c_norm, exc)
