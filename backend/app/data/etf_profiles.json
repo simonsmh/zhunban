@@ -406,6 +406,16 @@
       "size_date": "2026-09-30",
       "target": "创业板指数(价格)"
     },
+    "159812.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 14.44,
+      "custody": 0.1,
+      "group": "黄金9999",
+      "management": 0.5,
+      "name": "黄金ETF前海开源",
+      "size_date": "2026-09-30",
+      "target": "黄金9999"
+    },
     "159820.SZ": {
       "assets_yi": 17.7,
       "custody": 0.1,
@@ -423,6 +433,36 @@
       "name": "创业板ETF中银证券",
       "size_date": "2026-09-30",
       "target": "创业板指数(价格)"
+    },
+    "159830.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 35.23,
+      "custody": 0.05,
+      "group": "上海金",
+      "management": 0.25,
+      "name": "金ETF天弘",
+      "size_date": "2026-09-30",
+      "target": "上海金"
+    },
+    "159831.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 26.92,
+      "custody": 0.1,
+      "group": "上海金",
+      "management": 0.5,
+      "name": "金ETF嘉实",
+      "size_date": "2026-09-30",
+      "target": "上海金"
+    },
+    "159834.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 23.07,
+      "custody": 0.05,
+      "group": "上海金",
+      "management": 0.15,
+      "name": "金ETF南方",
+      "size_date": "2026-09-30",
+      "target": "上海金"
     },
     "159845.SZ": {
       "assets_yi": 79.74,
@@ -496,6 +536,16 @@
       "size_date": "2026-09-30",
       "target": "沪深300指数"
     },
+    "159934.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 366.42,
+      "custody": 0.1,
+      "group": "黄金9999",
+      "management": 0.5,
+      "name": "黄金ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "黄金9999"
+    },
     "159935.SZ": {
       "assets_yi": 0.67,
       "custody": 0.1,
@@ -504,6 +554,16 @@
       "name": "中证500ETF景顺",
       "size_date": "2026-09-30",
       "target": "中证500指数"
+    },
+    "159937.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 417.63,
+      "custody": 0.1,
+      "group": "黄金9999",
+      "management": 0.5,
+      "name": "黄金ETF博时",
+      "size_date": "2026-09-30",
+      "target": "黄金9999"
     },
     "159941.SZ": {
       "as_of": "2026-12-15",
@@ -1075,14 +1135,85 @@
       "size_date": "2026-09-30",
       "target": "中证1000指数"
     },
+    "518600.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 77.23,
+      "custody": 0.1,
+      "group": "上海金",
+      "management": 0.5,
+      "name": "金ETF广发",
+      "size_date": "2026-09-30",
+      "target": "上海金"
+    },
+    "518660.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 89.97,
+      "custody": 0.05,
+      "group": "黄金9999",
+      "management": 0.15,
+      "name": "黄金ETF工银",
+      "size_date": "2026-09-30",
+      "target": "黄金9999"
+    },
+    "518680.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 81.64,
+      "custody": 0.05,
+      "group": "上海金",
+      "management": 0.15,
+      "name": "金ETF富国",
+      "size_date": "2026-09-30",
+      "target": "上海金"
+    },
+    "518800.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 354.22,
+      "custody": 0.1,
+      "group": "黄金9999",
+      "management": 0.5,
+      "name": "黄金ETF国泰",
+      "size_date": "2026-09-30",
+      "target": "黄金9999"
+    },
+    "518850.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 176.75,
+      "custody": 0.05,
+      "group": "黄金9999",
+      "management": 0.15,
+      "name": "黄金ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "黄金9999"
+    },
+    "518860.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 42.38,
+      "custody": 0.1,
+      "group": "上海金",
+      "management": 0.5,
+      "name": "上海金ETF建信",
+      "size_date": "2026-09-30",
+      "target": "上海金"
+    },
     "518880.SH": {
+      "as_of": "2026-12-15",
       "assets_yi": 1026.16,
       "custody": 0.1,
-      "group": "黄金",
+      "group": "黄金9999",
       "management": 0.5,
       "name": "黄金ETF华安",
       "size_date": "2026-09-30",
       "target": "黄金9999"
+    },
+    "518890.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 32.83,
+      "custody": 0.1,
+      "group": "上海金",
+      "management": 0.5,
+      "name": "上海金ETF中银",
+      "size_date": "2026-09-30",
+      "target": "上海金"
     },
     "530000.SH": {
       "assets_yi": 12.57,

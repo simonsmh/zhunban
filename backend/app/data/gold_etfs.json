@@ -1,0 +1,25 @@
+{
+  "as_of": "2026-12-14",
+  "listing": "https://www.sge.com.cn/sjzx/goldEtf?end_date=2026-12-14&start_date=2026-12-14",
+  "benchmarks": "https://www.sge.com.cn/cpfw/hjetf",
+  "groups": {
+    "黄金9999": {
+      "518880.SH": "黄金ETF华安",
+      "518800.SH": "黄金ETF国泰",
+      "159934.SZ": "黄金ETF易方达",
+      "159937.SZ": "黄金ETF博时",
+      "518850.SH": "黄金ETF华夏",
+      "518660.SH": "黄金ETF工银",
+      "159812.SZ": "黄金ETF前海开源"
+    },
+    "上海金": {
+      "518680.SH": "金ETF富国",
+      "518600.SH": "金ETF广发",
+      "518860.SH": "上海金ETF建信",
+      "518890.SH": "上海金ETF中银",
+      "159830.SZ": "金ETF天弘",
+      "159834.SZ": "金ETF南方",
+      "159831.SZ": "金ETF嘉实"
+    }
+  }
+}

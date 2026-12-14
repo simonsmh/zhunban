@@ -46,3 +46,28 @@ test("Nasdaq, S&P and research filters remain independent", () => {
   assert.ok(isCrossBorder({ cross_border: true, supplement: false }));
   assert.ok(!isCrossBorder({ research: true }));
 });
+
+const au = ["159812.SZ", "159934.SZ", "159937.SZ", "518660.SH", "518800.SH", "518850.SH", "518880.SH"];
+const shau = ["159830.SZ", "159831.SZ", "159834.SZ", "518600.SH", "518680.SH", "518860.SH", "518890.SH"];
+const allGold = [...au, ...shau].sort();
+
+test("gold search includes short abbreviations without pooling distinct benchmarks", () => {
+  for (const query of ["黄金", "黄金ETF", "黄金现货", "GOLD"]) {
+    assert.deepEqual(find(query), allGold, query);
+  }
+  for (const query of ["黄金9999", "Au99.99", "AU9999"]) assert.deepEqual(find(query), au, query);
+  for (const query of ["上海金", "上海金ETF", "SHAU"]) assert.deepEqual(find(query), shau, query);
+  assert.deepEqual(find("黄金 南方"), ["159834.SZ"]);
+  assert.deepEqual(find("上海金 广发"), ["518600.SH"]);
+  assert.deepEqual(find("黄金股", "黄金"), []);
+});
+
+test("old gold links show both groups while benchmark filters stay separate", () => {
+  assert.deepEqual(find("", "黄金"), allGold);
+  assert.deepEqual(find("黄金", "黄金9999"), au);
+  assert.deepEqual(find("黄金", "上海金"), shau);
+  assert.deepEqual(find("Au99.99", "上海金"), []);
+  assert.deepEqual(find("SHAU", "黄金9999"), []);
+  assert.ok(matchesFund({ group: "黄金", thscode: "518880.SH" }, undefined, [], "黄金"));
+  assert.ok(!matchesFund({ group: "上海金" }, undefined, [], "research"));
+});

@@ -1,8 +1,17 @@
 import type { Fund, FundProfile } from "./investing";
 
+// These are separate return series. The old “黄金” link is now a combined
+// list filter only; it never creates a pooled quote or a mixed peer table.
+export const goldBenchmarks = new Map([
+  ["黄金9999", "上金所 Au99.99 现货实盘合约收盘价"],
+  ["上海金", "上金所上海金（SHAU）午盘定盘价"],
+]);
+
 // Both the ETF board and the workspace finder must match the index even when
 // a fund's exchange abbreviation uses a different form (纳指 vs 纳斯达克).
 const aliases = new Map([
+  ["黄金9999", "黄金ETF 黄金现货 金ETF Au99.99 Au9999 GOLD"],
+  ["上海金", "黄金ETF 黄金现货 上海金ETF SHAU GOLD"],
   ["标普500", "跨境宽基 标普ETF S&P500 S&P 500 SP500 SPX"],
   ["纳斯达克100", "纳指ETF 纳指100ETF 纳斯达克ETF 纳斯达克100ETF NASDAQ100 NASDAQ-100 NDX"],
 ]);
@@ -21,7 +30,9 @@ export function fundTokens(query: string) {
 }
 
 export function matchesFund(row: Fund, profile: FundProfile | undefined, words: string[], group = "") {
-  if (group === "research" ? !row.research : group && group !== row.group) return false;
+  if (group === "research") {
+    if (!row.research) return false;
+  } else if (group && group !== row.group && !(group === "黄金" && goldBenchmarks.has(row.group))) return false;
   if (!words.length) return true;
   const text = [row.thscode, row.name, row.group, profile?.name, profile?.target, aliases.get(resolveFundGroup(row.group))]
     .join(" ").normalize("NFKC").toLowerCase();

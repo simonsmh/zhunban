@@ -24,9 +24,13 @@ from app.services import fund_minutes
 logger = logging.getLogger(__name__)
 CATALOG = json.loads((Path(__file__).parents[1] / "data/etfs.json").read_text(encoding="utf-8"))
 FUNDS = {item["thscode"]: item for item in CATALOG["items"]}
-# Preserve the Hive catalogue, then add research assets in distinct groups.
-for _code, _class in (("518880.SH", "黄金"), ("511010.SH", "国债")):
-    FUNDS[_code] = {"thscode": _code, "name": UNIVERSE[_code], "group": _class}
+# The SGE publishes two distinct spot benchmarks. Subscribe to neither as a new
+# research universe: added funds use the board's existing batch quote path.
+GOLD = json.loads((Path(__file__).parents[1] / "data/gold_etfs.json").read_text(encoding="utf-8"))
+for _group, _members in GOLD["groups"].items():
+    for _code, _name in _members.items():
+        FUNDS[_code] = {"thscode": _code, "name": _name, "group": _group, "sampled": False}
+FUNDS["511010.SH"] = {"thscode": "511010.SH", "name": UNIVERSE["511010.SH"], "group": "国债"}
 # Each cross-border peer group tracks one index. Only S&P funds have replication research.
 for _group, _members in (("标普500", SP500), ("纳斯达克100", NASDAQ100)):
     for _code, _name in _members.items():
