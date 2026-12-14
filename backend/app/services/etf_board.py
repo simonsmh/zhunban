@@ -17,7 +17,7 @@ from app.services.fund_data import Bar, closed_sessions, fund_bars, trading_cale
 from app.services.fuyao import FuyaoMarketData, SHANGHAI, _items, _number, _shanghai_datetime
 from app.services.fund_events import RETIRED
 from app.services.fund_charts import ChartPack, encode_charts
-from app.services.fund_disclosures import SP500, disclosures
+from app.services.fund_disclosures import NASDAQ100, SP500, disclosures
 from app.services.research_data import UNIVERSE
 from app.services import fund_minutes
 
@@ -27,8 +27,11 @@ FUNDS = {item["thscode"]: item for item in CATALOG["items"]}
 # Preserve the Hive catalogue, then add research assets in distinct groups.
 for _code, _class in (("518880.SH", "黄金"), ("511010.SH", "国债")):
     FUNDS[_code] = {"thscode": _code, "name": UNIVERSE[_code], "group": _class}
-for _code, _name in SP500.items():
-    FUNDS[_code] = {"thscode": _code, "name": _name, "group": "跨境宽基", "sampled": True, "supplement": True}
+# Retain the S&P group URL and its research links. Each peer group tracks one index.
+for _group, _members in (("跨境宽基", SP500), ("纳斯达克100", NASDAQ100)):
+    for _code, _name in _members.items():
+        FUNDS[_code] = {"thscode": _code, "name": _name, "group": _group, "sampled": True,
+                        "cross_border": True, "supplement": _code in SP500}
 for _code in UNIVERSE:
     FUNDS[_code] = {**FUNDS[_code], "sampled": True, "research": True}
 GROUPS = Counter(item["group"] for item in FUNDS.values())

@@ -36,6 +36,7 @@ export interface Fund {
   sampled: boolean;
   research?: boolean;
   supplement?: boolean;
+  cross_border?: boolean;
   amount: number | null;
   pct: number | null;
   price: number | null;
@@ -76,7 +77,7 @@ export interface EtfDisclosure {
 }
 export type FundProfile = {
   name: string; target: string; group: string; management: number; custody: number;
-  assets_yi: number; size_date: string;
+  assets_yi: number; size_date: string; as_of?: string;
 };
 export interface Etfs {
   profiles?: { as_of: string; items: Record<string, FundProfile> };

@@ -6,6 +6,7 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } fr
 import { Command, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { Button } from "@/components/ui/button";
 import { useBoard } from "@/lib/board";
+import { fundTokens, matchesFund } from "@/lib/fundDirectory";
 import type { Etfs } from "@/lib/investing";
 
 type Destination = { href: string; name: string; icon: LucideIcon };
@@ -28,9 +29,7 @@ function matchFunds(board: Etfs | undefined, tokens: string[]) {
   if (!tokens.length || !board) return [];
   return board.items.flatMap(row => {
     const code = row.thscode.toLowerCase(), name = normalize(row.name);
-    const profile = board.profiles?.items[row.thscode];
-    const text = code + " " + name + " " + normalize([row.group, profile?.name, profile?.target].join(" "));
-    if (!tokens.every(word => text.includes(word))) return [];
+    if (!matchesFund(row, board.profiles?.items[row.thscode], tokens)) return [];
     const priority = code.startsWith(tokens[0]) ? 0 : name.startsWith(tokens[0]) ? 1 : 2;
     return [{ row, priority }];
   }).sort((a,b) => a.priority - b.priority || a.row.thscode.localeCompare(b.row.thscode));
@@ -55,7 +54,7 @@ export function WorkspaceFinder({ routes, go, funds }: {
   const savedFocus = useRef<HTMLElement | null>(null);
   const { data, error, refresh } = useBoard(isOpen && funds);
   const description = useId();
-  const tokens = useMemo(() => query.trim().split(/\s+/).map(normalize).filter(Boolean), [query]);
+  const tokens = useMemo(() => fundTokens(query), [query]);
   const hits = useMemo(() => matchFunds(data, tokens), [data, tokens]);
   const links = routes.filter(({href,name}) => {
     const text = normalize(name + " " + (guide[href]?.join(" ") || ""));

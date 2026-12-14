@@ -5,6 +5,7 @@ import { ChevronDown } from "lucide-react";
 import { Segments } from "@/components/Investing";
 import { amount, number, percent, type Etfs, type Fund, type FundProfile } from "@/lib/investing";
 import { useView } from "@/lib/resource";
+import { isCrossBorder } from "@/lib/fundDirectory";
 
 const sorts = [["fee", "费率低"], ["size", "规模大"], ["volume", "成交多"]] as const;
 const fee = (p: FundProfile) => Math.round((p.management + p.custody) * 10000) / 10000;
@@ -35,7 +36,7 @@ export default function FundPeers({ board, current, choose }: {
   const rates = peers.map(x => x.rate);
   const low = Math.min(...rates), high = Math.max(...rates);
   const sameDay = peers.every(p => p.profile.size_date === selected.size_date);
-  const cross = current.supplement;
+  const cross = isCrossBorder(current);
   const dates = new Set(peers.map(({ row }) => board.disclosures?.[row.thscode]?.basis?.day));
   const joint = dates.size === 1 && !dates.has(undefined);
   return <details className="panel fund-peers" id="fund-peers"
@@ -50,7 +51,7 @@ export default function FundPeers({ board, current, choose }: {
         "两项费率合计 " + number(low) + "% 至 " + number(high) + "%"}</h3>
       {peers.length > 1 && <Segments label="同标的基金排序" items={sorts} value={sort} set={sortBy} />}
     </div>
-    <p className="footnote">天天基金资料核对日 {profiles.as_of}
+    <p className="footnote">天天基金资料核对日 {selected.as_of ?? profiles.as_of}
       {sameDay && " · 规模截至 " + selected.size_date} · 成交额为 {board.date} {board.slot} 累计值。
       管理费和托管费已反映在基金净值中。还需考虑买卖价差、跟踪误差和交易费用。
       <span className="peer-scroll-note">左右滚动表格可查看费率明细和来源。</span></p>

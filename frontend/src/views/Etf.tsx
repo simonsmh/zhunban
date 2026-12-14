@@ -10,6 +10,7 @@ import { GroupTable, Heading, Message, PricePanel, Refresh, Segments } from "@/c
 import { amount, direction, localTime, number, percent, type Etfs, type EtfDisclosure, type EtfWatch, type Fund, type FundChart } from "@/lib/investing";
 import { request } from "@/lib/api";
 import { useBoard } from "@/lib/board";
+import { fundTokens, isCrossBorder, matchesFund } from "@/lib/fundDirectory";
 import { chartBatchURL, fundChartKey, readFundChart, type ChartBatch } from "@/lib/fundCharts";
 import { constrainedNetwork } from "@/lib/network";
 import { refresh, useResource, useView } from "@/lib/resource";
@@ -60,14 +61,10 @@ function Board({ code, group }: { code: string; group: string }) {
 
   const terms = normalize(list.search);
   const filtered = useMemo(() => {
-    const words = terms.split(/\s+/);
+    const words = fundTokens(terms);
     const result = (board?.items || []).filter(f => {
       if (list.tab === "watch" && !byCode.has(f.thscode)) return false;
-      if (list.group === "research" ? !f.research : list.group && list.group !== f.group) return false;
-      if (!terms) return true;
-      const profile = board?.profiles?.items[f.thscode];
-      const text = normalize([f.thscode, f.name, f.group, profile?.name, profile?.target].join(" "));
-      return words.every(word => text.includes(word));
+      return matchesFund(f, board?.profiles?.items[f.thscode], words, list.group);
     });
     return result.sort((a, b) => {
       const x = a[list.sort], y = b[list.sort];
@@ -298,11 +295,11 @@ function Board({ code, group }: { code: string; group: string }) {
             canSee={!!allowed} canWrite={!!(allowed && session?.actions.includes("write"))}
             loaded={Boolean(watches.data) && !watches.error} />
           <FundPeers key={board.profiles?.items[selected.thscode]?.target} board={board} current={selected} choose={choose} />
-          {(selected.research || selected.supplement) &&
+          {(selected.research || isCrossBorder(selected)) &&
             <Disclosure key={selected.thscode} fund={selected} info={board.disclosures?.[selected.thscode]} />}
         </div>}
       </div>
-      <p className="footnote">股票 ETF 目录更新于 {board.catalog_date}，按名称匹配分组，另含黄金、国债和跨境宽基 ETF。{board.profiles && "跟踪标的与两项费率核对于 " + board.profiles.as_of + "。"}分组涨跌按有效成交额加权。
+      <p className="footnote">股票 ETF 目录更新于 {board.catalog_date}，按名称匹配分组，另含黄金、国债、标普 500 和纳斯达克 100 ETF。{board.profiles && "跟踪标的与费率核对日期见基金详情。"}分组涨跌按有效成交额加权。
         同期量比使用可比基金的成交额之和，基线为 {board.previous_date || "上一交易日"} {board.slot}。
         盘中每 10 分钟抽样，同花顺扶摇优先，腾讯行情补全。前一交易日优先取同刻快照，缺失时取与日线核对过的东财或腾讯分时累计额，偏差超过 60 秒留空。
         {board.turnover_count > 0 && "已核对 " + board.turnover_count + " 只基金的两日分时成交额。"}成交额不代表资金净流入。</p>
@@ -354,7 +351,7 @@ function FundInfo({ row, board, watch, canSee, canWrite, loaded }: {
     </div>
     <div className="footnote">{row.price == null ? "当前时点无报价，未计入统计" : (row.source + " · " + (row.timestamp ? localTime(row.timestamp,true) : board.date + " " + board.slot))}
       {row.base_source && <span>基线来自{row.base_source} · {localTime(row.base_timestamp || undefined, true)}</span>}</div>
-    {row.supplement && <a className="warning" href="#disclosure">跨境 ETF 有交易时差和溢价风险，查看公告与净值<ChevronRight /></a>}
+    {isCrossBorder(row) && <a className="warning" href="#disclosure">跨境 ETF 有交易时差和溢价风险，查看公告与净值<ChevronRight /></a>}
     <hr />
     {canWrite && loaded ? <form ref={form} key={JSON.stringify(watch)} onSubmit={update}>
       <div className="tools fund-actions">
@@ -409,13 +406,13 @@ function Disclosure({ fund, info }: { fund: Fund; info?: EtfDisclosure }) {
           <div><dt>价差率</dt><dd>{percent(basis.gap_pct)}</dd></div>
         </dl>
         <p className="footnote">{basis.day} · {basis.source || "东方财富"}不复权收盘价，与同花顺扶摇同日单位净值比较。净值公布有时滞，
-          {fund.supplement && "跨境交易还有时差，"}不能当作实时溢价。</p>
+          {isCrossBorder(fund) && "跨境交易还有时差，"}不能当作实时溢价。</p>
       </> : <p className="footnote">暂时没有可按日期配对的收盘价和单位净值。</p>}
       {info?.nav_attempt && info.nav_attempt !== info.nav_checked && <p className="footnote">本次净值未核实，等待更新。</p>}
     </div>
     <div>
       <div className="row-between wrap"><h2>基金风险公告</h2>
-        <Link className="text-btn" href="/alerts"><Bell />订阅公告</Link></div>
+        {(fund.research || fund.supplement) && <Link className="text-btn" href="/alerts"><Bell />订阅公告</Link>}</div>
       {headlines.length > 0 && <ul>{headlines.map(notice)}</ul>}
       {others.length > 0 && <details><summary>另有 {others.length} 份较早公告</summary><ul>{others.map(notice)}</ul></details>}
       {info?.checked && <p className="footnote">{items.length ? "请按原文核实生效日期和交易时段。" : "最近一次核对未匹配到相关公告。"}

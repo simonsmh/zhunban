@@ -24,7 +24,15 @@ SP500 = {
     "513500.SH": "标普500ETF博时",
     "513650.SH": "标普500ETF南方",
 }
+NASDAQ100 = {
+    "513100.SH": "纳指ETF国泰",
+    "159941.SZ": "纳指ETF广发",
+    "513300.SH": "纳斯达克ETF华夏",
+}
+# Reading a public notice is separate from subscribing to research alerts.
+# Do not silently widen existing FUND_RISK subscriptions when adding a group.
 TRACKED = {**UNIVERSE, **SP500}
+OBSERVED = {**TRACKED, **NASDAQ100}
 CATEGORIES = (
     ("停复牌", r"停复牌|停牌公告|复牌公告|停牌及|暂停上市"),
     ("折溢价", r"溢价风险|折价风险|折溢价|交易价格风险"),
@@ -112,7 +120,7 @@ class Disclosures:
         if self._lock.locked() or not closed:
             return False
         interval = 15 if now.weekday() < 5 and time(7) <= now.time() <= time(16) else 180
-        next_data = {s: dict(self.data.get(s, {})) for s in TRACKED}
+        next_data = {s: dict(self.data.get(s, {})) for s in OBSERVED}
         stamp = now.isoformat(timespec="seconds")
 
         def due(entry: dict, key: str, minutes: int) -> bool:

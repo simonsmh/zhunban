@@ -505,6 +505,16 @@
       "size_date": "2026-09-30",
       "target": "中证500指数"
     },
+    "159941.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 350.53,
+      "custody": 0.2,
+      "group": "纳斯达克100",
+      "management": 0.8,
+      "name": "纳指ETF广发",
+      "size_date": "2026-09-30",
+      "target": "纳斯达克100指数"
+    },
     "159948.SZ": {
       "assets_yi": 40.76,
       "custody": 0.05,
@@ -900,6 +910,26 @@
       "name": "中证500ETF华泰柏瑞",
       "size_date": "2026-09-30",
       "target": "中证500指数"
+    },
+    "513100.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 197.66,
+      "custody": 0.2,
+      "group": "纳斯达克100",
+      "management": 0.6,
+      "name": "纳指ETF国泰",
+      "size_date": "2026-09-30",
+      "target": "纳斯达克100指数"
+    },
+    "513300.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 139.14,
+      "custody": 0.2,
+      "group": "纳斯达克100",
+      "management": 0.6,
+      "name": "纳斯达克ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "纳斯达克100指数"
     },
     "513500.SH": {
       "assets_yi": 251.81,
