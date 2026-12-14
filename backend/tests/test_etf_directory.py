@@ -24,15 +24,36 @@ def test_nasdaq_group_and_peer_profiles_are_observation_only(tmp_path):
     assert set(notices.NASDAQ100) == NASDAQ
     assert set(notices.SP500) == SP500
     assert {s for s, row in board.FUNDS.items() if row["group"] == "纳斯达克100"} == NASDAQ
-    assert {s for s, row in board.FUNDS.items() if row["group"] == "跨境宽基"} == SP500
+    assert {s for s, row in board.FUNDS.items() if row["group"] == "标普500"} == SP500
     assert {s for s, row in board.FUNDS.items() if row.get("supplement")} == SP500
     assert {s for s, row in board.FUNDS.items() if row.get("research")} == set(UNIVERSE)
     assert NASDAQ.isdisjoint(UNIVERSE) and NASDAQ.isdisjoint(SYMBOLS)
     assert all(board.FUNDS[s]["cross_border"] and board.FUNDS[s]["sampled"] for s in NASDAQ | SP500)
     profiles = board.PROFILES["items"]
     assert {s for s, profile in profiles.items() if profile["target"] == "纳斯达克100指数"} == NASDAQ
+    assert {s for s, profile in profiles.items() if profile["target"] == "标准普尔500指数"} == SP500
     # The collector rejects partial directories and groups mixing different indices.
-    save(profiles, tmp_path / "review", date(2026, 12, 15))
+    observed = max(p.get("as_of", board.PROFILES["as_of"]) for p in profiles.values())
+    save(profiles, tmp_path / "review", date.fromisoformat(observed))
+
+
+def test_restore_legacy_sp500_quotes_under_their_own_index():
+    day = DAY.isoformat()
+    quote = {"date": day, "slot": "15:00", "price": 1.2, "amount": 150, "base": 100, "source": "test"}
+    saved = board.build_board({"513500.SH": quote}, day, PRIOR.isoformat(), "15:00", "test")
+    for row in saved["items"]:
+        if row["thscode"] in SP500:
+            row["group"] = "跨境宽基"
+    for group in saved["groups"]:
+        if group["name"] == "标普500":
+            group["name"] = "跨境宽基"
+    restored = board._restore_board(saved, {"513500.SH": {"points": [[day, 1.2]]}})
+    rows = {r["thscode"]: r for r in restored["items"] if r["group"] == "标普500"}
+    groups = {g["name"]: g for g in restored["groups"]}
+    assert set(rows) == SP500 and "跨境宽基" not in groups
+    assert groups["标普500"]["ratio"] == 1.5 and groups["标普500"]["covered"] == 1
+    assert rows["513500.SH"]["price"] == 1.2 and rows["513500.SH"]["last_date"] == day
+    assert restored["updated_at"] == saved["updated_at"]
 
 
 def test_restore_old_snapshot_keeps_new_funds_visible_without_fake_quotes():
@@ -69,8 +90,8 @@ async def test_nasdaq_close_flows_to_public_directory_detail_and_chart_pack(monk
         assert groups["纳斯达克100"]["covered"] == 3
         assert groups["纳斯达克100"]["pct"] == 10
         assert groups["纳斯达克100"]["ratio"] == 2
-        assert groups["跨境宽基"]["covered"] == 4
-        assert groups["跨境宽基"]["pct"] == -10
+        assert groups["标普500"]["covered"] == 4
+        assert groups["标普500"]["pct"] == -10
         pack = (await client.get("/api/etfs/charts/batch")).json()
         assert pack["version"] == data["chart_version"]
         for code in NASDAQ:

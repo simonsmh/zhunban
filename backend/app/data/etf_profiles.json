@@ -301,7 +301,7 @@
     "159612.SZ": {
       "assets_yi": 9.78,
       "custody": 0.15,
-      "group": "跨境宽基",
+      "group": "标普500",
       "management": 0.6,
       "name": "标普500ETF国泰",
       "size_date": "2026-09-30",
@@ -328,7 +328,7 @@
     "159655.SZ": {
       "assets_yi": 41.71,
       "custody": 0.15,
-      "group": "跨境宽基",
+      "group": "标普500",
       "management": 0.6,
       "name": "标普500ETF华夏",
       "size_date": "2026-09-30",
@@ -934,7 +934,7 @@
     "513500.SH": {
       "assets_yi": 251.81,
       "custody": 0.2,
-      "group": "跨境宽基",
+      "group": "标普500",
       "management": 0.6,
       "name": "标普500ETF博时",
       "size_date": "2026-09-30",
@@ -943,7 +943,7 @@
     "513650.SH": {
       "assets_yi": 87.11,
       "custody": 0.15,
-      "group": "跨境宽基",
+      "group": "标普500",
       "management": 0.6,
       "name": "标普500ETF南方",
       "size_date": "2026-09-30",

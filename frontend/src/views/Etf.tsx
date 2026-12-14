@@ -10,7 +10,7 @@ import { GroupTable, Heading, Message, PricePanel, Refresh, Segments } from "@/c
 import { amount, direction, localTime, number, percent, type Etfs, type EtfDisclosure, type EtfWatch, type Fund, type FundChart } from "@/lib/investing";
 import { request } from "@/lib/api";
 import { useBoard } from "@/lib/board";
-import { fundTokens, isCrossBorder, matchesFund } from "@/lib/fundDirectory";
+import { fundTokens, isCrossBorder, matchesFund, resolveFundGroup } from "@/lib/fundDirectory";
 import { chartBatchURL, fundChartKey, readFundChart, type ChartBatch } from "@/lib/fundCharts";
 import { constrainedNetwork } from "@/lib/network";
 import { refresh, useResource, useView } from "@/lib/resource";
@@ -49,6 +49,7 @@ function Board({ code, group }: { code: string; group: string }) {
   const [entered, edit] = useState<View | null>(() => group
     ? { ...stored, group, tab: "funds", search: "", code: "" } : null);
   const list = entered || stored;
+  const selectedGroup = resolveFundGroup(list.group, board?.groups);
   const [offlineCode, setOfflineCode] = useState<string | null>(null);
   const active = offlineCode ?? code;
   const [expandedFor, expand] = useState<string | null>(null);
@@ -64,7 +65,7 @@ function Board({ code, group }: { code: string; group: string }) {
     const words = fundTokens(terms);
     const result = (board?.items || []).filter(f => {
       if (list.tab === "watch" && !byCode.has(f.thscode)) return false;
-      return matchesFund(f, board?.profiles?.items[f.thscode], words, list.group);
+      return matchesFund(f, board?.profiles?.items[f.thscode], words, selectedGroup);
     });
     return result.sort((a, b) => {
       const x = a[list.sort], y = b[list.sort];
@@ -72,13 +73,14 @@ function Board({ code, group }: { code: string; group: string }) {
       if (x == null || y == null) return x == null ? 1 : -1;
       return (list.desc ? y - x : x - y) || a.thscode.localeCompare(b.thscode);
     });
-  }, [terms, board, byCode, list.group, list.sort, list.desc, list.tab]);
+  }, [terms, board, byCode, selectedGroup, list.sort, list.desc, list.tab]);
 
   // Explicit links and peer choices can fall outside the previous filter. Show the
   // requested symbol in the list too, keeping the original list available for Back.
   const linked = active ? board?.items.find(f => f.thscode === active || f.thscode.slice(0, 6) === active) : undefined;
   const outside = linked && list.tab !== "groups" && !filtered.includes(linked);
-  const view: View = outside ? { ...list, tab: "funds", group: "", search: linked.thscode } : list;
+  const view: View = outside ? { ...list, tab: "funds", group: "", search: linked.thscode }
+    : { ...list, group: selectedGroup };
   const rows = outside ? [linked] : filtered;
   const selected = active ? linked : view.tab === "groups"
     ? board?.items.find(f => f.thscode === (view.code || board.anchor.thscode))

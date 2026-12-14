@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { fundTokens, isCrossBorder, matchesFund } from "../src/lib/fundDirectory.ts";
+import { fundTokens, isCrossBorder, matchesFund, resolveFundGroup } from "../src/lib/fundDirectory.ts";
 
 const { items } = JSON.parse(readFileSync(new URL("../../backend/app/data/etf_profiles.json", import.meta.url), "utf8"));
 const nasdaq = ["159941.SZ", "513100.SH", "513300.SH"];
@@ -24,10 +24,22 @@ test("Nasdaq aliases find all three exchange abbreviations locally and in the fi
   assert.deepEqual(find("513100.sh"), ["513100.SH"]);
 });
 
+test("S&P has its own label while old links and frozen boards still resolve", () => {
+  for (const query of ["标普500", "标普 500", "标普ETF", "S&P 500", "SP500", "跨境宽基"]) {
+    assert.deepEqual(find(query), sp500, query);
+  }
+  const groups = [{ name: "标普500" }, { name: "纳斯达克100" }];
+  assert.deepEqual(find("", resolveFundGroup("跨境宽基", groups)), sp500);
+  assert.equal(resolveFundGroup("纳斯达克100", groups), "纳斯达克100");
+  assert.equal(resolveFundGroup("标普500", [{ name: "跨境宽基" }]), "跨境宽基");
+  assert.ok(matchesFund({ group: "跨境宽基" }, undefined, fundTokens("SP500")));
+});
+
 test("Nasdaq, S&P and research filters remain independent", () => {
   assert.deepEqual(find("", "纳斯达克100"), nasdaq);
-  assert.deepEqual(find("标普500", "跨境宽基"), sp500);
-  assert.deepEqual(find("纳指", "跨境宽基"), []);
+  assert.deepEqual(find("", "标普500"), sp500);
+  assert.deepEqual(find("纳指", "标普500"), []);
+  assert.deepEqual(find("标普", "纳斯达克100"), []);
   assert.deepEqual(find("NASDAQ", "research"), []);
   assert.ok(matchesFund({ research: true }, undefined, [], "research"));
   assert.ok(isCrossBorder({ supplement: true })); // older S&P snapshot

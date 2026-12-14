@@ -27,8 +27,8 @@ FUNDS = {item["thscode"]: item for item in CATALOG["items"]}
 # Preserve the Hive catalogue, then add research assets in distinct groups.
 for _code, _class in (("518880.SH", "黄金"), ("511010.SH", "国债")):
     FUNDS[_code] = {"thscode": _code, "name": UNIVERSE[_code], "group": _class}
-# Retain the S&P group URL and its research links. Each peer group tracks one index.
-for _group, _members in (("跨境宽基", SP500), ("纳斯达克100", NASDAQ100)):
+# Each cross-border peer group tracks one index. Only S&P funds have replication research.
+for _group, _members in (("标普500", SP500), ("纳斯达克100", NASDAQ100)):
     for _code, _name in _members.items():
         FUNDS[_code] = {"thscode": _code, "name": _name, "group": _group, "sampled": True,
                         "cross_border": True, "supplement": _code in SP500}

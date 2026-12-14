@@ -102,7 +102,7 @@ function Archive() {
         <div className="tools">
           {links.map(([id, title]) => <a key={id} className="text-btn" href={"#/research#" + id}>{title}</a>)}
           {path === "archive" && <a className="text-btn" href="#/etf?code=513500.SH#disclosure">513500 公告与净值</a>}
-          {path === "peer" && <a className="text-btn" href="#/etf?group=跨境宽基">查看四只基金</a>}
+          {path === "peer" && <a className="text-btn" href="#/etf?group=标普500">查看四只标普 500 ETF</a>}
         </div>
       </section>;
     })}
