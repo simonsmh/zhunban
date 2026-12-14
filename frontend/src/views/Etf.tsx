@@ -10,7 +10,7 @@ import { GroupTable, Heading, Message, PricePanel, Refresh, Segments } from "@/c
 import { amount, direction, localTime, number, percent, type Etfs, type EtfDisclosure, type EtfWatch, type Fund, type FundChart } from "@/lib/investing";
 import { request } from "@/lib/api";
 import { useBoard } from "@/lib/board";
-import { fundTokens, goldBenchmarks, isCrossBorder, matchesFund, resolveFundGroup } from "@/lib/fundDirectory";
+import { fundFamilies, fundTokens, goldBenchmarks, isCrossBorder, matchesFund, resolveFundGroup } from "@/lib/fundDirectory";
 import { chartBatchURL, fundChartKey, readFundChart, type ChartBatch } from "@/lib/fundCharts";
 import { constrainedNetwork } from "@/lib/network";
 import { refresh, useResource, useView } from "@/lib/resource";
@@ -251,7 +251,7 @@ function Board({ code, group }: { code: string; group: string }) {
                 <select aria-label="筛选分组" value={view.group} onChange={e => change({group:e.target.value})}>
                   <option value="">全部分组</option>
                   <option value="research">年化研究标的</option>
-                  {board.groups.some(g => goldBenchmarks.has(g.name)) && <option value="黄金">全部黄金 ETF</option>}
+                  {fundFamilies(board).map(name => <option key={name} value={name}>全部{name} ETF</option>)}
                   {board.groups.map(g => <option key={g.name}>{g.name}</option>)}
                 </select>
                 {(view.search.trim() || view.group) && <button className="text-btn" onClick={() => change({group:"",search:""})}><X />清除筛选</button>}
@@ -269,7 +269,7 @@ function Board({ code, group }: { code: string; group: string }) {
                     </th>)}
                     <th>基线成交额</th><th>分组</th>
                   </tr></thead>
-                  <tbody>{rows.map(row => <tr key={row.thscode} data-selected={selected === row}
+                  <tbody>{rows.map(row => <tr key={row.thscode} data-family={row.family} data-selected={selected === row}
                     onClick={e => choose(row, e.currentTarget.querySelector("button") ?? undefined)}>
                     <td><button type="button" className="fund-name" id={"fund-row-" + row.thscode} aria-current={selected === row || undefined}>
                       {byCode.has(row.thscode) && <Star fill="currentColor" aria-label="已自选" />}
@@ -302,7 +302,7 @@ function Board({ code, group }: { code: string; group: string }) {
             <Disclosure key={selected.thscode} fund={selected} info={board.disclosures?.[selected.thscode]} />}
         </div>}
       </div>
-      <p className="footnote">股票 ETF 目录更新于 {board.catalog_date}，按名称匹配分组，另含黄金现货、国债、标普 500 和纳斯达克 100 ETF。{board.profiles && "跟踪标的与费率核对日期见基金详情。"}分组涨跌按有效成交额加权。
+      <p className="footnote">股票 ETF 目录更新于 {board.catalog_date}，按名称匹配分组，另含黄金现货、分期限及基准的国债、标普 500 和纳斯达克 100 ETF。{board.profiles && "跟踪标的与费率核对日期见基金详情。"}分组涨跌按有效成交额加权。
         同期量比使用可比基金的成交额之和，基线为 {board.previous_date || "上一交易日"} {board.slot}。
         盘中每 10 分钟抽样，同花顺扶摇优先，腾讯行情补全。前一交易日优先取同刻快照，缺失时取与日线核对过的东财或腾讯分时累计额，偏差超过 60 秒留空。
         {board.turnover_count > 0 && "已核对 " + board.turnover_count + " 只基金的两日分时成交额。"}成交额不代表资金净流入。</p>
@@ -354,6 +354,7 @@ function FundInfo({ row, board, watch, canSee, canWrite, loaded }: {
     </div>
     <div className="footnote">{row.price == null ? "当前时点无报价，未计入统计" : (row.source + " · " + (row.timestamp ? localTime(row.timestamp,true) : board.date + " " + board.slot))}
       {row.base_source && <span>基线来自{row.base_source} · {localTime(row.base_timestamp || undefined, true)}</span>}</div>
+    {row.family === "国债" && row.group.includes("30年") && <p className="footnote">按跟踪指数划分国债 ETF。两只 30 年国债 ETF 分别跟踪中债和上证指数，单独统计。</p>}
     {goldBenchmarks.has(row.group) && <p className="footnote">跟踪{goldBenchmarks.get(row.group)}。同标的比较仅包括采用这一基准的基金。</p>}
     {isCrossBorder(row) && <a className="warning" href="#disclosure">跨境 ETF 有交易时差和溢价风险，查看公告与净值<ChevronRight /></a>}
     <hr />

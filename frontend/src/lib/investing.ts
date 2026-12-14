@@ -33,6 +33,7 @@ export interface Fund {
   thscode: string;
   name: string;
   group: string;
+  family?: string;
   sampled: boolean;
   research?: boolean;
   supplement?: boolean;

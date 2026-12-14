@@ -1,0 +1,28 @@
+{
+  "as_of": "2026-12-14",
+  "listing": "https://www.sse.com.cn/js/common/ssesuggestfunddata.js",
+  "szse": "https://www.szse.cn/www/market/product/list/etfList/",
+  "groups": {
+    "1-3年国债": {
+      "511160.SH": "国债ETF东财"
+    },
+    "5年国债": {
+      "511010.SH": "国债ETF国泰"
+    },
+    "5-10年国债": {
+      "511020.SH": "国债ETF平安"
+    },
+    "10年国债": {
+      "511260.SH": "十年国债ETF国泰"
+    },
+    "中债30年国债": {
+      "511090.SH": "30年国债ETF鹏扬"
+    },
+    "上证30年国债": {
+      "511130.SH": "30年国债ETF博时"
+    },
+    "基准做市国债": {
+      "511100.SH": "国债ETF华夏"
+    }
+  }
+}

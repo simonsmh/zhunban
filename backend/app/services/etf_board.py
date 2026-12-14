@@ -24,13 +24,15 @@ from app.services import fund_minutes
 logger = logging.getLogger(__name__)
 CATALOG = json.loads((Path(__file__).parents[1] / "data/etfs.json").read_text(encoding="utf-8"))
 FUNDS = {item["thscode"]: item for item in CATALOG["items"]}
-# The SGE publishes two distinct spot benchmarks. Subscribe to neither as a new
-# research universe: added funds use the board's existing batch quote path.
+# A family is a directory filter only, never a blended benchmark or a new
+# research universe. Additional listings use the existing batch quote path.
 GOLD = json.loads((Path(__file__).parents[1] / "data/gold_etfs.json").read_text(encoding="utf-8"))
-for _group, _members in GOLD["groups"].items():
-    for _code, _name in _members.items():
-        FUNDS[_code] = {"thscode": _code, "name": _name, "group": _group, "sampled": False}
-FUNDS["511010.SH"] = {"thscode": "511010.SH", "name": UNIVERSE["511010.SH"], "group": "国债"}
+TREASURIES = json.loads((Path(__file__).parents[1] / "data/treasury_etfs.json").read_text(encoding="utf-8"))
+for _family, _catalogue in (("黄金", GOLD), ("国债", TREASURIES)):
+    for _group, _members in _catalogue["groups"].items():
+        for _code, _name in _members.items():
+            FUNDS[_code] = {"thscode": _code, "name": _name, "group": _group,
+                            "family": _family, "sampled": False}
 # Each cross-border peer group tracks one index. Only S&P funds have replication research.
 for _group, _members in (("标普500", SP500), ("纳斯达克100", NASDAQ100)):
     for _code, _name in _members.items():

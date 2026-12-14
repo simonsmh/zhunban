@@ -936,13 +936,74 @@
       "target": "上证50指数"
     },
     "511010.SH": {
+      "as_of": "2026-12-15",
       "assets_yi": 73.26,
       "custody": 0.05,
-      "group": "国债",
+      "group": "5年国债",
       "management": 0.15,
       "name": "国债ETF国泰",
       "size_date": "2026-09-30",
       "target": "上证5年期国债指数"
+    },
+    "511020.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 45.36,
+      "custody": 0.05,
+      "group": "5-10年国债",
+      "management": 0.15,
+      "name": "国债ETF平安",
+      "size_date": "2026-09-30",
+      "target": "中证5-10年期国债活跃券指数"
+    },
+    "511090.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 392.31,
+      "custody": 0.05,
+      "group": "中债30年国债",
+      "management": 0.15,
+      "name": "30年国债ETF鹏扬",
+      "size_date": "2026-09-30",
+      "target": "中债-30年期国债财富(总值)指数"
+    },
+    "511100.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 96.83,
+      "custody": 0.05,
+      "group": "基准做市国债",
+      "management": 0.15,
+      "name": "国债ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "上证基准做市国债指数"
+    },
+    "511130.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 242.64,
+      "custody": 0.05,
+      "group": "上证30年国债",
+      "management": 0.15,
+      "name": "30年国债ETF博时",
+      "size_date": "2026-09-30",
+      "target": "上证30年期国债指数"
+    },
+    "511160.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 22.63,
+      "custody": 0.05,
+      "group": "1-3年国债",
+      "management": 0.15,
+      "name": "国债ETF东财",
+      "size_date": "2026-09-30",
+      "target": "中证1-3年国债指数"
+    },
+    "511260.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 246.01,
+      "custody": 0.05,
+      "group": "10年国债",
+      "management": 0.15,
+      "name": "十年国债ETF国泰",
+      "size_date": "2026-09-30",
+      "target": "上证10年期国债指数"
     },
     "512100.SH": {
       "assets_yi": 206.28,

@@ -1,16 +1,19 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { fundTokens, isCrossBorder, matchesFund, resolveFundGroup } from "../src/lib/fundDirectory.ts";
+import { fundFamilies, fundTokens, isCrossBorder, matchesFund, resolveFundGroup } from "../src/lib/fundDirectory.ts";
 
 const { items } = JSON.parse(readFileSync(new URL("../../backend/app/data/etf_profiles.json", import.meta.url), "utf8"));
+const treasury = JSON.parse(readFileSync(new URL("../../backend/app/data/treasury_etfs.json", import.meta.url), "utf8"));
+const treasuryCodes = Object.values(treasury.groups).flatMap(Object.keys).sort();
 const nasdaq = ["159941.SZ", "513100.SH", "513300.SH"];
 const sp500 = ["159612.SZ", "159655.SZ", "513500.SH", "513650.SH"];
 function find(query, group = "") {
   const words = fundTokens(query);
   return Object.keys(items).filter(thscode => {
     const profile = items[thscode];
-    return matchesFund({ thscode, name: profile.name, group: profile.group }, profile, words, group);
+    const family = treasuryCodes.includes(thscode) ? "国债" : undefined;
+    return matchesFund({ thscode, name: profile.name, group: profile.group, family }, profile, words, group);
   }).sort();
 }
 
@@ -70,4 +73,32 @@ test("old gold links show both groups while benchmark filters stay separate", ()
   assert.deepEqual(find("SHAU", "黄金9999"), []);
   assert.ok(matchesFund({ group: "黄金", thscode: "518880.SH" }, undefined, [], "黄金"));
   assert.ok(!matchesFund({ group: "上海金" }, undefined, [], "research"));
+});
+
+test("treasury search distinguishes maturity ranges and the two 30-year benchmarks", () => {
+  assert.equal(treasuryCodes.length, 7);
+  assert.deepEqual(find("", "国债"), treasuryCodes);
+  assert.deepEqual(find("国债ETF"), treasuryCodes);
+  for (const query of ["1-3年", "短期国债", "1至3年国债", "1–3年 国债", "SH511160"]) {
+    assert.deepEqual(find(query), ["511160.SH"], query);
+  }
+  assert.deepEqual(find("5年"), ["511010.SH"]);
+  assert.deepEqual(find("5—10年"), ["511020.SH"]);
+  assert.deepEqual(find("10年国债"), ["511260.SH"]);
+  assert.deepEqual(find("30年国债"), ["511090.SH", "511130.SH"]);
+  assert.deepEqual(find("三十年国债", "中债30年国债"), ["511090.SH"]);
+  assert.deepEqual(find("超长期国债 上证"), ["511130.SH"]);
+  assert.deepEqual(find("基准做市", "国债"), ["511100.SH"]);
+  assert.deepEqual(find("黄金", "国债"), []);
+});
+
+test("directory families appear once, support older boards and do not merge benchmarks", () => {
+  const rows = [
+    { group: "黄金9999" }, { group: "上海金" },
+    { family: "国债", group: "5年国债" }, { family: "国债", group: "1-3年国债" },
+  ];
+  assert.deepEqual(fundFamilies({ items: rows, groups: [] }), ["黄金", "国债"]);
+  assert.deepEqual(fundFamilies({ items: rows, groups: [{ name: "黄金" }] }), ["国债"]);
+  assert.ok(matchesFund({ group: "国债", thscode: "511010.SH" }, undefined, [], "国债"));
+  assert.ok(!matchesFund(rows[3], undefined, [], "5年国债"));
 });

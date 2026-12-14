@@ -70,6 +70,7 @@
   .etf .fund-results .funds :is(td, th):first-child { width: 45%; }
   .etf .funds[data-volume="false"] :is(td, th):nth-child(n + 5),
   .etf .funds[data-volume="true"] :is(td, th):is(:nth-child(2), :nth-child(3), :last-child) { display: none; }
+  .etf .funds tr[data-family] .fund-row-group,
   .etf .funds[data-volume="true"] .fund-row-group { display: block; }
 }
 @container directory (max-width: 390px) {
