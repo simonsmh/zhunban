@@ -17,7 +17,7 @@ import httpx
 
 from app.archive_io import write_csv, write_exclusive
 from app.services.adapters import DEFAULT_HEADERS
-from app.services.etf_board import FUNDS, retired_since
+from app.services.etf_board import FUNDS, HK, retired_since
 from app.services.fuyao import SHANGHAI
 
 
@@ -38,13 +38,23 @@ def parse(symbol: str, page: str) -> dict:
         return float(rate[1])
 
     name = field("基金简称", "基金代码")
-    if not field("基金代码", "基金类型").startswith(symbol[:6] + "（") or FUNDS[symbol]["name"] != name:
+    fund = FUNDS[symbol]
+    if (not field("基金代码", "基金类型").startswith(symbol[:6] + "（")
+            or name not in (fund["name"], fund.get("profile_name"))):
         raise ValueError(f"{symbol} 目录名称或代码不一致，请复核")
+    target = field("跟踪标的", "◆")
+    if fund.get("family") == "港股":
+        # Some profiles omit the currency or use a stale suffix. Only accept
+        # reviewed names for this exact exchange benchmark, never fuzzy matches.
+        index = HK["benchmarks"][fund["group"]]
+        if target != index["target"] and target not in index.get("profile_targets", ()):
+            raise ValueError(f"{symbol} 跟踪标的有变，请复核")
+        target = index["target"]
     size = re.fullmatch(r"([\d.,]+)亿元\s*（截止至：(\d{4}年\d{2}月\d{2}日)）", field("净资产规模", "份额规模"))
     if not size:
         raise ValueError(f"{symbol} 无法核对规模")
     return {
-        "name": name, "group": FUNDS[symbol]["group"], "target": field("跟踪标的", "◆"),
+        "name": fund["name"], "group": fund["group"], "target": target,
         "management": fee("管理费率", "托管费率"), "custody": fee("托管费率", "销售服务费率"),
         "assets_yi": float(size[1].replace(",", "")), "size_date": datetime.strptime(size[2], "%Y年%m月%d日").date().isoformat(),
     }

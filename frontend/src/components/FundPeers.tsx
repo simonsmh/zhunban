@@ -28,7 +28,7 @@ export default function FundPeers({ board, current, choose }: {
   if (!profiles || !selected || current.retirement) return null;
   const peers = board.items.flatMap(row => {
     const profile = profiles.items[row.thscode];
-    if (!profile || row.retirement || profile.target !== selected.target) return [];
+    if (!profile || row.retirement || row.group !== current.group || profile.target !== selected.target) return [];
     return [{ row, profile, rate: fee(profile) }];
   }).sort((a, b) =>
     (sort === "size" ? b.profile.assets_yi - a.profile.assets_yi : sort === "fee" ? a.rate - b.rate : 0)
@@ -36,7 +36,8 @@ export default function FundPeers({ board, current, choose }: {
   const rates = peers.map(x => x.rate);
   const low = Math.min(...rates), high = Math.max(...rates);
   const sameDay = peers.every(p => p.profile.size_date === selected.size_date);
-  const cross = isCrossBorder(current);
+  // The HK directory does not poll NAVs. Do not create a permanently empty gap column.
+  const cross = isCrossBorder(current) && current.family !== "港股";
   const dates = new Set(peers.map(({ row }) => board.disclosures?.[row.thscode]?.basis?.day));
   const joint = dates.size === 1 && !dates.has(undefined);
   return <details className="panel fund-peers" id="fund-peers"

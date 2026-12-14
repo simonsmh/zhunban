@@ -26,6 +26,11 @@ export function fundFamilies(board: Pick<Etfs, "items" | "groups">) {
 // Both the ETF board and the workspace finder must match the index even when
 // a fund's exchange abbreviation uses a different form (纳指 vs 纳斯达克).
 const aliases = new Map([
+  ["恒生指数", "恒指 恒生ETF 恒指ETF 恒生指数ETF"],
+  ["恒生科技", "恒科 恒科ETF 恒生科技ETF 恒生科技指数ETF"],
+  ["恒生中国企业", "恒生国企 恒生国企ETF 恒生中国企业ETF 国企指数 H股ETF"],
+  ["恒生互联网科技业", "恒生互联网ETF 恒生互联ETF"],
+  ["恒生生物科技", "恒生香港上市生物科技 HSHKBIO"],
   ["1-3年国债", "短期国债 短久期国债"],
   ["5年国债", "五年国债"],
   ["10年国债", "十年国债"],
@@ -56,15 +61,23 @@ export function matchesFund(row: Fund, profile: FundProfile | undefined, words: 
     if (!row.research) return false;
   } else if (group && group !== row.group && group !== family) return false;
   if (!words.length) return true;
-  const text = [row.thscode, row.name, row.group, family, profile?.name, profile?.target, aliases.get(resolveFundGroup(row.group))]
+  const text = [row.thscode, row.name, row.group, family, row.profile_name, profile?.name, profile?.target,
+    family === "港股" ? "港股ETF 香港ETF HK Hong Kong" : "", aliases.get(resolveFundGroup(row.group))]
     .join(" ").normalize("NFKC").toLowerCase();
   return words.every(word => {
+    // The short labels also occur inside 港股通恒生ETF and 港股通恒生科技ETF.
+    // Keep the unqualified index query exact; full trading names still work.
+    if (family === "港股") {
+      if (word === "恒指" || word === "恒生etf") return row.group === "恒生指数";
+      if (word === "恒生科技" || word === "恒生科技etf") return row.group === "恒生科技";
+    }
     // “10年国债” is not the “5-10年国债” range, even though it is a substring.
     if (family === "国债") {
       const term = word.match(/^\d+(?:-\d+)?年/)?.[0];
       if (term && term !== row.group.match(/\d+(?:-\d+)?年/)?.[0]) return false;
     }
-    return text.includes(word);
+    // Match an index code exactly: HSI must not pick up HSISC or HSIII.
+    return word === row.benchmark_code?.toLowerCase() || text.includes(word);
   });
 }
 

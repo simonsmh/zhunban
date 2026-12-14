@@ -2,7 +2,7 @@
 
 ## 长期研究
 
-研究范围固定为沪深 300、中证 500、上证 50、创业板、黄金和国债六只 ETF。代码依次为 `510300.SH`、`510500.SH`、`510050.SH`、`159915.SZ`、`518880.SH`、`511010.SH`。观察目录包括 Hive 的 169 只 ETF、14 只黄金现货 ETF、7 只纯国债指数 ETF、4 只境内标普 500 ETF 和 3 只境内纳斯达克 100 ETF。共 27 组 197 只，含 1 只保留的停牌清算记录。六只原研究标的和七只跨境 ETF 都纳入扶摇抽样。标普 500 和纳斯达克 100 分别按指数分组，纳斯达克 100 不参与标普 500 同指数复核或组合回测。未使用今天的成交额排名回选历史标的。固定选择一批存续至今的产品仍会有选择及存续偏差。
+研究范围固定为沪深 300、中证 500、上证 50、创业板、黄金和国债六只 ETF。代码依次为 `510300.SH`、`510500.SH`、`510050.SH`、`159915.SZ`、`518880.SH`、`511010.SH`。观察目录包括 Hive 的 169 只 ETF、14 只黄金现货 ETF、7 只纯国债指数 ETF、206 只境内上市港股 ETF、4 只境内标普 500 ETF 和 3 只境内纳斯达克 100 ETF。共 84 组 403 只，含 1 只保留的停牌清算记录。六只原研究标的和七只美股宽基 ETF 都纳入扶摇抽样。标普 500 和纳斯达克 100 分别按指数分组，纳斯达克 100 不参与标普 500 同指数复核或组合回测。未使用今天的成交额排名回选历史标的。固定选择一批存续至今的产品仍会有选择及存续偏差。
 
 国债目录按 2026-12-14 的[上交所基金清单](https://www.sse.com.cn/js/common/ssesuggestfunddata.js)和[深交所 ETF 列表](https://www.szse.cn/www/market/product/list/etfList/)核对，按跟踪指数分为 1–3 年（511160）、5 年（511010）、5–10 年活跃券（511020）、10 年（511260）、中债 30 年（511090）、上证 30 年（511130）、基准做市（511100）。「国债」只合并清单，不合并不同指数的涨跌或量比。目录不含地方债、政策性金融债、信用债或混合指数，例如[招商 511580](https://www.sse.com.cn/disclosure/fund/etflist/detail.shtml?fundid=511580)虽简称“国债ETF招商”，跟踪指数还包括政策性金融债。新增 6 只沿用批量行情和收盘日线，不改变研究、回测或公告订阅。
 
@@ -80,6 +80,14 @@
 [单独的观察方案](paired-observation.md)在六模型目标已留档、尚未进入集合竞价时登记。用同一笔起始本金分别模拟原均衡和跨市场组合，与原均衡逐笔核对。只在首日及后续月初需要调仓时检查 513500 在北京时间 09:31 至 09:45 之前的开盘证据。要求同花顺与腾讯同日、各有正成交、两分钟内更新、开盘价吻合。核实开盘并不代表可按该价格成交。
 
 若没有证据，记录未核实原因的可能范围，仅跳过当次 513500 调仓，保留现金或已有份额，不追单。服务离线也会造成未核实。收盘后另核对日线、历史记录和份额变动。资料有缺口或规则摘要不符时暂停追加，原六模型独立运行。页面可下载包含登记、开盘核验、缺失记录和已核算结果的 JSON。历史复核、登记后模拟与个人真实成交是三个不同的口径。
+
+## 港股 ETF 观察目录
+
+2026-12-14 收盘目录收录沪市 105 只、深市 101 只。按[上交所 ETF 规模表](https://www.sse.com.cn/market/funddata/volumn/etfvolumn/)与[基金基本信息](https://www.sse.com.cn/assortment/fund/list/etfinfo/basic/index.shtml?FUNDID=513180)、[深交所 ETF 列表](https://www.szse.cn/www/market/product/list/etfList/)交叉核对上市状态、代码、简称和对应指数。仅限境内上市、跟踪香港股票指数的 ETF，不包括港交所挂牌产品、场外联接、沪港深混合和同时覆盖美股的中概指数。目录是当日核对结果，不代表实时全市场清单。
+
+「港股」只合并查找，不生成一个港股涨跌或量比。57 个组分别按指数比较，例如恒生指数（HSI）与恒指港股通（HSISC）分开，恒生科技、中证港股通科技和国证港股通科技也分开。对同名不同币种的指数按交易所对应代码拆分，比如[中证港股通高股息投资](https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/930914_Index_Methodology_cn.pdf)的 930914 / 930915、[医药卫生综合](https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/930965_Index_Methodology_cn.pdf)的 930965 / 930975、[消费主题](https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/931454_Index_Methodology_cn.pdf)的 931454 / 931455 及[标普港股通低波红利](https://www.spglobal.com/spdji/en/documents/indexnews/announcements/20250612-1478487/1478487_sp-access-hk-lvhd-consult-update-20250612.pdf)的 SPAHLVHP / SPAHLVCP。159269 的资料列明人民币口径，按[编制方案](https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/931573_Index_Methodology_cn.pdf)单列 931573CNY00。恒生香港上市生物科技指数[改名](https://www.hsi.com.hk/static/uploads/contents/zh_cn/news/indexChgNotice/20240906T163000.pdf)后，513280 与其他恒生生物科技 ETF 同组。
+
+[港股目录](../backend/app/data/hk_etfs.json)记录核对日期、交易所来源、分组、基准代码和资料源别名。费率及定期净资产用项目原有的[天天基金资料页](https://fundf10.eastmoney.com/jbgk_513180.html)逐只核对，保留各自规模日。复核时只接受已确认的名称和跟踪标的写法。新增基金使用原有分批行情、收盘日线与分时核验，不扩大优先快照、研究标的、回测及风险公告订阅；无日线或无有效成交时保留空值。港股基金详情链接各自的公告页，不展示未采集的净值价差。
 
 ## 短线
 

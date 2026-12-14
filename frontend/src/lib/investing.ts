@@ -34,6 +34,8 @@ export interface Fund {
   name: string;
   group: string;
   family?: string;
+  benchmark_code?: string;
+  profile_name?: string;
   sampled: boolean;
   research?: boolean;
   supplement?: boolean;

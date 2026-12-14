@@ -1,6 +1,406 @@
 {
   "as_of": "2026-12-13",
   "items": {
+    "158000.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 2.21,
+      "custody": 0.1,
+      "group": "中证港股通内地金融",
+      "management": 0.5,
+      "name": "港股通金融ETF鹏华",
+      "size_date": "2026-08-19",
+      "target": "中证港股通内地金融港元指数"
+    },
+    "158003.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 2.6,
+      "custody": 0.1,
+      "group": "中证港股通医疗主题",
+      "management": 0.5,
+      "name": "港股通医疗ETF嘉实",
+      "size_date": "2026-08-12",
+      "target": "中证港股通医疗主题指数"
+    },
+    "158039.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 2.47,
+      "custody": 0.1,
+      "group": "标普港股通低波红利·港元",
+      "management": 0.5,
+      "name": "港股通红利低波ETF广发",
+      "size_date": "2026-09-21",
+      "target": "标普港股通低波红利指数（港元）"
+    },
+    "158042.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 2.17,
+      "custody": 0.1,
+      "group": "恒生科技",
+      "management": 0.5,
+      "name": "恒生科技ETF富国",
+      "size_date": "2026-09-17",
+      "target": "恒生科技指数"
+    },
+    "159010.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.74,
+      "custody": 0.1,
+      "group": "恒生港股通科技主题",
+      "management": 0.5,
+      "name": "港股通科技ETF博时",
+      "size_date": "2026-09-30",
+      "target": "恒生港股通科技主题指数"
+    },
+    "159015.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.93,
+      "custody": 0.1,
+      "group": "恒生港股通科技主题",
+      "management": 0.5,
+      "name": "恒生港股通科技ETF国联",
+      "size_date": "2026-09-30",
+      "target": "恒生港股通科技主题指数"
+    },
+    "159028.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.91,
+      "custody": 0.1,
+      "group": "恒生港股通汽车主题",
+      "management": 0.5,
+      "name": "港股汽车ETF天弘",
+      "size_date": "2026-09-30",
+      "target": "恒生港股通汽车主题指数"
+    },
+    "159040.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.3,
+      "custody": 0.1,
+      "group": "中证港股通互联网",
+      "management": 0.5,
+      "name": "港股通互联网ETF鹏华",
+      "size_date": "2026-09-30",
+      "target": "中证港股通互联网指数"
+    },
+    "159047.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 2.02,
+      "custody": 0.1,
+      "group": "中证港股通信息技术",
+      "management": 0.5,
+      "name": "港股信息技术ETF银华",
+      "size_date": "2026-10-14",
+      "target": "中证港股通信息技术综合港元指数"
+    },
+    "159089.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 2.17,
+      "custody": 0.1,
+      "group": "国证港股通互联网",
+      "management": 0.5,
+      "name": "港股通互联网ETF国联",
+      "size_date": "2026-10-14",
+      "target": "国证港股通互联网指数"
+    },
+    "159091.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.26,
+      "custody": 0.05,
+      "group": "中证港股通内地金融",
+      "management": 0.15,
+      "name": "港股通金融ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "中证港股通内地金融港元指数"
+    },
+    "159101.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 20.09,
+      "custody": 0.1,
+      "group": "国证港股通科技",
+      "management": 0.5,
+      "name": "港股通科技ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "国证港股通科技指数"
+    },
+    "159102.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 5.16,
+      "custody": 0.1,
+      "group": "恒生生物科技",
+      "management": 0.5,
+      "name": "港股通生物科技ETF华安",
+      "size_date": "2026-09-30",
+      "target": "恒生生物科技指数"
+    },
+    "159105.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.62,
+      "custody": 0.1,
+      "group": "恒生生物科技",
+      "management": 0.5,
+      "name": "恒生生物科技ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "恒生生物科技指数"
+    },
+    "159109.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 4.43,
+      "custody": 0.1,
+      "group": "恒生港股通50",
+      "management": 0.5,
+      "name": "恒生50ETF景顺",
+      "size_date": "2026-09-30",
+      "target": "恒生港股通50指数"
+    },
+    "159117.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.6,
+      "custody": 0.1,
+      "group": "标普港股通低波红利·港元",
+      "management": 0.3,
+      "name": "港股通红利低波ETF鹏华",
+      "size_date": "2026-09-30",
+      "target": "标普港股通低波红利指数（港元）"
+    },
+    "159118.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.65,
+      "custody": 0.05,
+      "group": "标普港股通低波红利·港元",
+      "management": 0.15,
+      "name": "港股通红利低波ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "标普港股通低波红利指数（港元）"
+    },
+    "159120.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.36,
+      "custody": 0.1,
+      "group": "恒生港股通科技主题",
+      "management": 0.5,
+      "name": "港股通科技ETF国联安",
+      "size_date": "2026-09-30",
+      "target": "恒生港股通科技主题指数"
+    },
+    "159121.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.0,
+      "custody": 0.1,
+      "group": "恒生港股通汽车主题",
+      "management": 0.5,
+      "name": "港股通汽车ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "恒生港股通汽车主题指数"
+    },
+    "159125.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 5.69,
+      "custody": 0.1,
+      "group": "国证港股通科技",
+      "management": 0.5,
+      "name": "港股通科技ETF招商",
+      "size_date": "2026-09-30",
+      "target": "国证港股通科技指数"
+    },
+    "159126.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 2.09,
+      "custody": 0.05,
+      "group": "中证港股通50",
+      "management": 0.15,
+      "name": "港股通50ETF南方",
+      "size_date": "2026-09-30",
+      "target": "中证港股通50港元指数"
+    },
+    "159127.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.45,
+      "custody": 0.05,
+      "group": "中证港股通高股息投资·港元",
+      "management": 0.15,
+      "name": "港股通红利ETF南方",
+      "size_date": "2026-09-30",
+      "target": "中证港股通高股息投资指数（港元）"
+    },
+    "159128.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 12.92,
+      "custody": 0.1,
+      "group": "国证港股通科技",
+      "management": 0.5,
+      "name": "港股科技ETF天弘",
+      "size_date": "2026-09-30",
+      "target": "国证港股通科技指数"
+    },
+    "159130.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.91,
+      "custody": 0.1,
+      "group": "恒生生物科技",
+      "management": 0.5,
+      "name": "恒生生物科技ETF鹏华",
+      "size_date": "2026-09-30",
+      "target": "恒生生物科技指数"
+    },
+    "159131.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 18.03,
+      "custody": 0.1,
+      "group": "中证港股通信息技术",
+      "management": 0.5,
+      "name": "港股通信息技术ETF华宝",
+      "size_date": "2026-09-30",
+      "target": "中证港股通信息技术综合港元指数"
+    },
+    "159132.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.13,
+      "custody": 0.1,
+      "group": "恒生生物科技",
+      "management": 0.5,
+      "name": "恒生生物科技ETF富国",
+      "size_date": "2026-09-30",
+      "target": "恒生生物科技指数"
+    },
+    "159135.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 4.59,
+      "custody": 0.1,
+      "group": "恒生港股通科技主题",
+      "management": 0.5,
+      "name": "港股通科技ETF前海开源",
+      "size_date": "2026-09-30",
+      "target": "恒生港股通科技主题指数"
+    },
+    "159137.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.62,
+      "custody": 0.1,
+      "group": "中证港股通医疗主题",
+      "management": 0.5,
+      "name": "港股通医疗ETF华宝",
+      "size_date": "2026-09-30",
+      "target": "中证港股通医疗主题指数"
+    },
+    "159143.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.42,
+      "custody": 0.1,
+      "group": "恒生港股通中国央企红利",
+      "management": 0.5,
+      "name": "港股通央企红利ETF平安",
+      "size_date": "2026-09-30",
+      "target": "恒生港股通中国央企红利指数"
+    },
+    "159152.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 6.03,
+      "custody": 0.1,
+      "group": "恒生港股通科技主题",
+      "management": 0.5,
+      "name": "港股通科技ETF平安",
+      "size_date": "2026-09-30",
+      "target": "恒生港股通科技主题指数"
+    },
+    "159167.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.39,
+      "custody": 0.1,
+      "group": "中证港股通医疗主题",
+      "management": 0.5,
+      "name": "港股通医疗ETF工银",
+      "size_date": "2026-09-30",
+      "target": "中证港股通医疗主题指数"
+    },
+    "159169.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.22,
+      "custody": 0.1,
+      "group": "恒生生物科技",
+      "management": 0.5,
+      "name": "恒生生物科技ETF广发",
+      "size_date": "2026-09-30",
+      "target": "恒生生物科技指数"
+    },
+    "159170.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 3.05,
+      "custody": 0.1,
+      "group": "国证港股通互联网",
+      "management": 0.4,
+      "name": "港股通互联网ETF永赢",
+      "size_date": "2026-09-30",
+      "target": "国证港股通互联网指数"
+    },
+    "159179.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.8,
+      "custody": 0.05,
+      "group": "中证港股通互联网",
+      "management": 0.15,
+      "name": "港股通互联网ETF工银",
+      "size_date": "2026-09-30",
+      "target": "中证港股通互联网指数"
+    },
+    "159185.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.97,
+      "custody": 0.1,
+      "group": "中证港股通信息技术",
+      "management": 0.5,
+      "name": "港股通信息技术ETF鹏华",
+      "size_date": "2026-09-30",
+      "target": "中证港股通信息技术综合港元指数"
+    },
+    "159186.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.59,
+      "custody": 0.1,
+      "group": "恒生港股通汽车主题",
+      "management": 0.5,
+      "name": "港股通汽车ETF鹏华",
+      "size_date": "2026-09-30",
+      "target": "恒生港股通汽车主题指数"
+    },
+    "159191.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.61,
+      "custody": 0.05,
+      "group": "国证港股通科技",
+      "management": 0.3,
+      "name": "港股通科技ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "国证港股通科技指数"
+    },
+    "159196.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 2.43,
+      "custody": 0.1,
+      "group": "中证港股通信息技术",
+      "management": 0.5,
+      "name": "港股通信息技术ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "中证港股通信息技术综合港元指数"
+    },
+    "159198.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.02,
+      "custody": 0.1,
+      "group": "中证港股通信息技术",
+      "management": 0.5,
+      "name": "港股通信息技术ETF富国",
+      "size_date": "2026-09-30",
+      "target": "中证港股通信息技术综合港元指数"
+    },
+    "159202.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 9.6,
+      "custody": 0.1,
+      "group": "恒生互联网科技业",
+      "management": 0.5,
+      "name": "恒生互联网ETF万家",
+      "size_date": "2026-09-30",
+      "target": "恒生互联网科技业指数"
+    },
     "159205.SZ": {
       "assets_yi": 12.7,
       "custody": 0.05,
@@ -9,6 +409,16 @@
       "name": "创业板ETF东财",
       "size_date": "2026-09-30",
       "target": "创业板指数(价格)"
+    },
+    "159210.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.43,
+      "custody": 0.1,
+      "group": "中证港股通汽车产业",
+      "management": 0.5,
+      "name": "港股通汽车ETF汇添富",
+      "size_date": "2026-09-30",
+      "target": "中证港股通汽车产业主题指数"
     },
     "159211.SZ": {
       "assets_yi": 0.26,
@@ -28,6 +438,16 @@
       "size_date": "2026-09-30",
       "target": "深证100指数(价格)"
     },
+    "159217.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 63.64,
+      "custody": 0.07,
+      "group": "国证港股通创新药",
+      "management": 0.4,
+      "name": "港股通创新药ETF工银",
+      "size_date": "2026-09-30",
+      "target": "国证港股通创新药指数"
+    },
     "159219.SZ": {
       "assets_yi": 0.13,
       "custody": 0.05,
@@ -37,6 +457,46 @@
       "size_date": "2026-09-30",
       "target": "深证100指数(价格)"
     },
+    "159220.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 2.4,
+      "custody": 0.1,
+      "group": "标普港股通低波红利·人民币",
+      "management": 0.5,
+      "name": "港股通红利低波ETF华宝",
+      "size_date": "2026-09-30",
+      "target": "标普港股通低波红利指数（人民币）"
+    },
+    "159237.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.34,
+      "custody": 0.07,
+      "group": "中证港股通汽车产业",
+      "management": 0.45,
+      "name": "港股汽车ETF工银",
+      "size_date": "2026-09-30",
+      "target": "中证港股通汽车产业主题指数"
+    },
+    "159239.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.78,
+      "custody": 0.1,
+      "group": "恒生港股通汽车主题",
+      "management": 0.5,
+      "name": "港股通汽车ETF富国",
+      "size_date": "2026-09-30",
+      "target": "恒生港股通汽车主题指数"
+    },
+    "159245.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.57,
+      "custody": 0.1,
+      "group": "国证港股通消费主题",
+      "management": 0.5,
+      "name": "港股通消费ETF富国",
+      "size_date": "2026-09-30",
+      "target": "国证港股通消费主题指数"
+    },
     "159247.SZ": {
       "assets_yi": 6.23,
       "custody": 0.05,
@@ -45,6 +505,126 @@
       "name": "创业板ETF汇添富",
       "size_date": "2026-09-30",
       "target": "创业板指数(价格)"
+    },
+    "159251.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.77,
+      "custody": 0.1,
+      "group": "国证港股通科技",
+      "management": 0.5,
+      "name": "港股通科技ETF万家",
+      "size_date": "2026-09-30",
+      "target": "国证港股通科技指数"
+    },
+    "159262.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 44.05,
+      "custody": 0.1,
+      "group": "恒生港股通科技主题",
+      "management": 0.5,
+      "name": "港股通科技ETF广发",
+      "size_date": "2026-09-30",
+      "target": "恒生港股通科技主题指数"
+    },
+    "159265.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.43,
+      "custody": 0.1,
+      "group": "国证港股通消费主题",
+      "management": 0.5,
+      "name": "港股消费ETF鹏华",
+      "size_date": "2026-09-30",
+      "target": "国证港股通消费主题指数"
+    },
+    "159266.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 3.29,
+      "custody": 0.1,
+      "group": "中证港股通央企红利",
+      "management": 0.5,
+      "name": "港股央企红利ETF永赢",
+      "size_date": "2026-09-30",
+      "target": "中证港股通央企红利指数"
+    },
+    "159268.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 2.84,
+      "custody": 0.1,
+      "group": "国证港股通消费主题",
+      "management": 0.5,
+      "name": "港股通消费ETF汇添富",
+      "size_date": "2026-09-30",
+      "target": "国证港股通消费主题指数"
+    },
+    "159269.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 11.72,
+      "custody": 0.05,
+      "group": "中证港股通科技·人民币",
+      "management": 0.3,
+      "name": "港股通科技ETF南方",
+      "size_date": "2026-09-30",
+      "target": "中证港股通科技人民币指数"
+    },
+    "159271.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 2.14,
+      "custody": 0.1,
+      "group": "恒生指数",
+      "management": 0.5,
+      "name": "恒生ETF鹏华",
+      "size_date": "2026-09-30",
+      "target": "恒生指数"
+    },
+    "159277.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.32,
+      "custody": 0.1,
+      "group": "中证港股通高股息投资·港元",
+      "management": 0.3,
+      "name": "港股通红利ETF富国",
+      "size_date": "2026-09-30",
+      "target": "中证港股通高股息投资指数（港元）"
+    },
+    "159280.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.7,
+      "custody": 0.1,
+      "group": "国证港股通互联网",
+      "management": 0.4,
+      "name": "港股通互联网ETF汇添富",
+      "size_date": "2026-09-30",
+      "target": "国证港股通互联网指数"
+    },
+    "159281.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 2.33,
+      "custody": 0.1,
+      "group": "中证港股通央企红利",
+      "management": 0.5,
+      "name": "港股央企红利ETF天弘",
+      "size_date": "2026-09-30",
+      "target": "中证港股通央企红利指数"
+    },
+    "159285.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.8,
+      "custody": 0.1,
+      "group": "国证港股通消费主题",
+      "management": 0.5,
+      "name": "港股通消费ETF华安",
+      "size_date": "2026-09-30",
+      "target": "国证港股通消费主题指数"
+    },
+    "159286.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 5.47,
+      "custody": 0.1,
+      "group": "国证港股通创新药",
+      "management": 0.5,
+      "name": "港股通创新药ETF鹏华",
+      "size_date": "2026-09-30",
+      "target": "国证港股通创新药指数"
     },
     "159287.SZ": {
       "assets_yi": 1.16,
@@ -64,6 +644,16 @@
       "size_date": "2026-09-30",
       "target": "创业板综合指数"
     },
+    "159297.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 25.86,
+      "custody": 0.05,
+      "group": "国证港股通创新药",
+      "management": 0.15,
+      "name": "港股通创新药ETF南方",
+      "size_date": "2026-09-30",
+      "target": "国证港股通创新药指数"
+    },
     "159298.SZ": {
       "assets_yi": 1.87,
       "custody": 0.05,
@@ -82,6 +672,66 @@
       "size_date": "2026-09-30",
       "target": "沪深300指数"
     },
+    "159302.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.63,
+      "custody": 0.05,
+      "group": "中证港股通高股息投资·人民币",
+      "management": 0.15,
+      "name": "港股高股息ETF银华",
+      "size_date": "2026-09-30",
+      "target": "中证港股通高股息投资指数（人民币）"
+    },
+    "159303.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.96,
+      "custody": 0.1,
+      "group": "恒生医疗保健",
+      "management": 0.5,
+      "name": "恒生医疗ETF大成",
+      "size_date": "2026-09-30",
+      "target": "恒生医疗保健指数"
+    },
+    "159312.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.36,
+      "custody": 0.1,
+      "group": "恒指港股通",
+      "management": 0.5,
+      "name": "恒指港股通ETF广发",
+      "size_date": "2026-09-30",
+      "target": "恒指港股通指数"
+    },
+    "159316.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 63.3,
+      "custody": 0.05,
+      "group": "恒生港股通创新药",
+      "management": 0.15,
+      "name": "港股通创新药ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "恒生港股通创新药指数"
+    },
+    "159318.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.17,
+      "custody": 0.1,
+      "group": "恒指港股通",
+      "management": 0.5,
+      "name": "恒指港股通ETF银华",
+      "size_date": "2026-09-30",
+      "target": "恒指港股通指数"
+    },
+    "159323.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.15,
+      "custody": 0.1,
+      "group": "中证港股通汽车产业",
+      "management": 0.5,
+      "name": "港股通汽车ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "中证港股通汽车产业主题指数"
+    },
     "159330.SZ": {
       "assets_yi": 6.37,
       "custody": 0.05,
@@ -90,6 +740,26 @@
       "name": "沪深300ETF东财",
       "size_date": "2026-09-30",
       "target": "沪深300指数"
+    },
+    "159331.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 2.02,
+      "custody": 0.1,
+      "group": "中证港股通高股息投资·港元",
+      "management": 0.5,
+      "name": "红利港股ETF国泰",
+      "size_date": "2026-09-30",
+      "target": "中证港股通高股息投资指数（港元）"
+    },
+    "159333.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 2.64,
+      "custody": 0.1,
+      "group": "中证港股通央企红利",
+      "management": 0.5,
+      "name": "港股央企红利ETF万家",
+      "size_date": "2026-09-30",
+      "target": "中证港股通央企红利指数"
     },
     "159337.SZ": {
       "assets_yi": 4.82,
@@ -126,6 +796,26 @@
       "name": "中证A500ETF大成",
       "size_date": "2026-09-30",
       "target": "中证A500指数"
+    },
+    "159365.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.45,
+      "custody": 0.1,
+      "group": "恒指港股通",
+      "management": 0.5,
+      "name": "恒指港股通ETF富国",
+      "size_date": "2026-09-30",
+      "target": "恒指港股通指数"
+    },
+    "159366.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 5.75,
+      "custody": 0.1,
+      "group": "中证港股通医疗主题",
+      "management": 0.5,
+      "name": "港股医疗ETF永赢",
+      "size_date": "2026-09-30",
+      "target": "中证港股通医疗主题指数"
     },
     "159367.SZ": {
       "assets_yi": 3.21,
@@ -217,6 +907,26 @@
       "size_date": "2026-09-30",
       "target": "中证500指数"
     },
+    "159506.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 36.22,
+      "custody": 0.1,
+      "group": "恒生港股通创新药及医疗",
+      "management": 0.5,
+      "name": "港股通创新药医疗ETF富国",
+      "size_date": "2026-09-30",
+      "target": "恒生港股通创新药及医疗保健指数"
+    },
+    "159519.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.96,
+      "custody": 0.15,
+      "group": "中证香港内地国有企业",
+      "management": 0.5,
+      "name": "港股国企ETF国泰",
+      "size_date": "2026-09-30",
+      "target": "中证香港内地国有企业港元指数"
+    },
     "159531.SZ": {
       "assets_yi": 13.98,
       "custody": 0.05,
@@ -271,6 +981,26 @@
       "size_date": "2026-09-30",
       "target": "创业板综合指数"
     },
+    "159545.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 65.62,
+      "custody": 0.05,
+      "group": "恒生港股通红利低波动",
+      "management": 0.15,
+      "name": "港股通红利低波ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "恒生港股通红利低波动指数"
+    },
+    "159557.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.83,
+      "custody": 0.1,
+      "group": "恒生医疗保健",
+      "management": 0.5,
+      "name": "恒生医疗ETF嘉实",
+      "size_date": "2026-09-30",
+      "target": "恒生医疗保健指数"
+    },
     "159563.SZ": {
       "assets_yi": 0.46,
       "custody": 0.1,
@@ -279,6 +1009,46 @@
       "name": "创业板综ETF华夏",
       "size_date": "2026-09-30",
       "target": "创业板综合指数"
+    },
+    "159567.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 74.13,
+      "custody": 0.1,
+      "group": "国证港股通创新药",
+      "management": 0.5,
+      "name": "港股创新药ETF银华",
+      "size_date": "2026-09-30",
+      "target": "国证港股通创新药指数"
+    },
+    "159568.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 3.51,
+      "custody": 0.1,
+      "group": "中证港股通互联网",
+      "management": 0.5,
+      "name": "港股互联网ETF博时",
+      "size_date": "2026-09-30",
+      "target": "中证港股通互联网指数"
+    },
+    "159569.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 6.07,
+      "custody": 0.08,
+      "group": "国证港股通红利低波动率",
+      "management": 0.5,
+      "name": "港股红利低波ETF景顺",
+      "size_date": "2026-09-30",
+      "target": "国证港股通红利低波动率指数"
+    },
+    "159570.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 209.48,
+      "custody": 0.1,
+      "group": "国证港股通创新药",
+      "management": 0.5,
+      "name": "港股通创新药ETF汇添富",
+      "size_date": "2026-09-30",
+      "target": "国证港股通创新药指数"
     },
     "159576.SZ": {
       "assets_yi": 0.53,
@@ -307,6 +1077,16 @@
       "size_date": "2026-09-30",
       "target": "标准普尔500指数"
     },
+    "159615.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 3.86,
+      "custody": 0.15,
+      "group": "恒生生物科技",
+      "management": 0.5,
+      "name": "恒生生物科技ETF南方",
+      "size_date": "2026-09-30",
+      "target": "恒生生物科技指数"
+    },
     "159629.SZ": {
       "assets_yi": 27.17,
       "custody": 0.05,
@@ -324,6 +1104,16 @@
       "name": "中证1000ETF易方达",
       "size_date": "2026-09-30",
       "target": "中证1000指数"
+    },
+    "159636.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 103.45,
+      "custody": 0.07,
+      "group": "国证港股通科技",
+      "management": 0.45,
+      "name": "港股通科技30ETF工银",
+      "size_date": "2026-09-30",
+      "target": "国证港股通科技指数"
     },
     "159655.SZ": {
       "assets_yi": 41.71,
@@ -361,6 +1151,36 @@
       "size_date": "2026-09-30",
       "target": "创业板50指数"
     },
+    "159688.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 10.01,
+      "custody": 0.15,
+      "group": "恒生互联网科技业",
+      "management": 0.5,
+      "name": "恒生互联网ETF华安",
+      "size_date": "2026-09-30",
+      "target": "恒生互联网科技业指数"
+    },
+    "159691.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 43.17,
+      "custody": 0.07,
+      "group": "中证港股通高股息精选",
+      "management": 0.45,
+      "name": "港股红利ETF工银",
+      "size_date": "2026-09-30",
+      "target": "中证港股通高股息精选港元指数"
+    },
+    "159699.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 4.27,
+      "custody": 0.1,
+      "group": "恒生消费",
+      "management": 0.5,
+      "name": "恒生消费ETF广发",
+      "size_date": "2026-09-30",
+      "target": "恒生消费指数"
+    },
     "159706.SZ": {
       "assets_yi": 0.34,
       "custody": 0.05,
@@ -369,6 +1189,26 @@
       "name": "深证100ETF华安",
       "size_date": "2026-09-30",
       "target": "深证100指数(价格)"
+    },
+    "159711.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.39,
+      "custody": 0.1,
+      "group": "中证港股通50",
+      "management": 0.5,
+      "name": "港股通50ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "中证港股通50港元指数"
+    },
+    "159712.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.01,
+      "custody": 0.1,
+      "group": "中证港股通50",
+      "management": 0.5,
+      "name": "港股通50ETF国泰",
+      "size_date": "2026-09-30",
+      "target": "中证港股通50港元指数"
     },
     "159716.SZ": {
       "assets_yi": 0.57,
@@ -379,6 +1219,16 @@
       "size_date": "2026-09-30",
       "target": "深证100指数(价格)"
     },
+    "159718.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.74,
+      "custody": 0.1,
+      "group": "中证港股通医药卫生·人民币",
+      "management": 0.5,
+      "name": "港股医药ETF平安",
+      "size_date": "2026-09-30",
+      "target": "中证港股通医药卫生综合指数（人民币）"
+    },
     "159721.SZ": {
       "assets_yi": 0.65,
       "custody": 0.05,
@@ -387,6 +1237,116 @@
       "name": "深证100ETF永赢",
       "size_date": "2026-09-30",
       "target": "深证100指数(价格)"
+    },
+    "159726.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 3.17,
+      "custody": 0.1,
+      "group": "恒生港股通内地企业红利",
+      "management": 0.5,
+      "name": "港股通红利ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "恒生港股通中国内地企业红利指数"
+    },
+    "159735.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 3.84,
+      "custody": 0.05,
+      "group": "中证港股通消费·人民币",
+      "management": 0.15,
+      "name": "港股消费ETF银华",
+      "size_date": "2026-09-30",
+      "target": "中证港股通消费主题指数（人民币）"
+    },
+    "159740.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 140.6,
+      "custody": 0.1,
+      "group": "恒生科技",
+      "management": 0.5,
+      "name": "恒生科技ETF大成",
+      "size_date": "2026-09-30",
+      "target": "恒生科技指数"
+    },
+    "159741.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 8.12,
+      "custody": 0.05,
+      "group": "恒生科技",
+      "management": 0.15,
+      "name": "恒生科技ETF嘉实",
+      "size_date": "2026-09-30",
+      "target": "恒生科技指数"
+    },
+    "159742.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 34.37,
+      "custody": 0.15,
+      "group": "恒生科技",
+      "management": 0.5,
+      "name": "恒生科技ETF博时",
+      "size_date": "2026-09-30",
+      "target": "恒生科技指数"
+    },
+    "159747.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 3.45,
+      "custody": 0.15,
+      "group": "中证香港科技",
+      "management": 0.5,
+      "name": "香港科技ETF南方",
+      "size_date": "2026-09-30",
+      "target": "中证香港科技指数"
+    },
+    "159750.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 10.36,
+      "custody": 0.15,
+      "group": "中证香港科技",
+      "management": 0.5,
+      "name": "港股科技50ETF招商",
+      "size_date": "2026-09-30",
+      "target": "中证香港科技指数"
+    },
+    "159751.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 7.47,
+      "custody": 0.1,
+      "group": "中证港股通科技",
+      "management": 0.45,
+      "name": "港股通科技ETF鹏华",
+      "size_date": "2026-09-30",
+      "target": "中证港股通科技指数"
+    },
+    "159776.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.02,
+      "custody": 0.1,
+      "group": "中证港股通医药卫生·人民币",
+      "management": 0.5,
+      "name": "港股医药ETF银华",
+      "size_date": "2026-09-30",
+      "target": "中证港股通医药卫生综合指数（人民币）"
+    },
+    "159788.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.84,
+      "custody": 0.05,
+      "group": "中证港股通中国100",
+      "management": 0.15,
+      "name": "港股通100ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "中证港股通中国100港元指数"
+    },
+    "159792.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 331.52,
+      "custody": 0.05,
+      "group": "中证港股通互联网",
+      "management": 0.15,
+      "name": "港股通互联网ETF富国",
+      "size_date": "2026-09-30",
+      "target": "中证港股通互联网指数"
     },
     "159800.SZ": {
       "assets_yi": 0.36,
@@ -473,6 +1433,26 @@
       "size_date": "2026-09-30",
       "target": "中证1000指数"
     },
+    "159850.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 3.24,
+      "custody": 0.15,
+      "group": "恒生中国企业",
+      "management": 0.5,
+      "name": "恒生国企ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "恒生中国企业指数"
+    },
+    "159892.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 43.13,
+      "custody": 0.15,
+      "group": "恒生生物科技",
+      "management": 0.5,
+      "name": "恒生医药ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "恒生生物科技指数"
+    },
     "159901.SZ": {
       "assets_yi": 35.99,
       "custody": 0.05,
@@ -508,6 +1488,16 @@
       "name": "沪深300ETF嘉实",
       "size_date": "2026-09-30",
       "target": "沪深300指数"
+    },
+    "159920.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 82.43,
+      "custody": 0.15,
+      "group": "恒生指数",
+      "management": 0.6,
+      "name": "恒生ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "恒生指数"
     },
     "159922.SZ": {
       "assets_yi": 84.87,
@@ -602,6 +1592,16 @@
       "size_date": "2026-09-30",
       "target": "创业板指数(价格)"
     },
+    "159954.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.69,
+      "custody": 0.1,
+      "group": "恒生中国企业",
+      "management": 0.5,
+      "name": "恒生中国企业ETF南方",
+      "size_date": "2026-09-30",
+      "target": "恒生中国企业指数"
+    },
     "159956.SZ": {
       "assets_yi": 0.98,
       "custody": 0.1,
@@ -628,6 +1628,16 @@
       "name": "创业板ETF工银",
       "size_date": "2026-09-30",
       "target": "创业板指数(价格)"
+    },
+    "159960.SZ": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.43,
+      "custody": 0.1,
+      "group": "恒生中国企业",
+      "management": 0.5,
+      "name": "恒生中国企业ETF平安",
+      "size_date": "2026-09-30",
+      "target": "恒生中国企业指数"
     },
     "159964.SZ": {
       "assets_yi": 3.59,
@@ -926,6 +1936,16 @@
       "size_date": "2026-09-30",
       "target": "上证50指数"
     },
+    "510900.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 32.08,
+      "custody": 0.15,
+      "group": "恒生中国企业",
+      "management": 0.6,
+      "name": "恒生中国企业ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "恒生中国企业指数"
+    },
     "510950.SH": {
       "assets_yi": 1.21,
       "custody": 0.05,
@@ -1032,6 +2052,66 @@
       "size_date": "2026-09-30",
       "target": "中证500指数"
     },
+    "513010.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 249.43,
+      "custody": 0.05,
+      "group": "恒生科技",
+      "management": 0.2,
+      "name": "恒生科技ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "恒生科技指数"
+    },
+    "513020.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 20.84,
+      "custody": 0.1,
+      "group": "中证港股通科技",
+      "management": 0.5,
+      "name": "港股科技ETF国泰",
+      "size_date": "2026-09-30",
+      "target": "中证港股通科技指数"
+    },
+    "513040.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 56.6,
+      "custody": 0.05,
+      "group": "中证港股通互联网",
+      "management": 0.15,
+      "name": "港股通互联网ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "中证港股通互联网指数"
+    },
+    "513060.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 49.65,
+      "custody": 0.15,
+      "group": "恒生医疗保健",
+      "management": 0.5,
+      "name": "恒生医疗ETF博时",
+      "size_date": "2026-09-30",
+      "target": "恒生医疗保健指数"
+    },
+    "513070.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 13.47,
+      "custody": 0.05,
+      "group": "中证港股通消费·港元",
+      "management": 0.15,
+      "name": "港股通消费ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "中证港股通消费主题指数（港元）"
+    },
+    "513090.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 176.94,
+      "custody": 0.05,
+      "group": "中证香港证券投资主题",
+      "management": 0.15,
+      "name": "香港证券ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "中证香港证券投资主题港元指数"
+    },
     "513100.SH": {
       "as_of": "2026-12-15",
       "assets_yi": 197.66,
@@ -1041,6 +2121,146 @@
       "name": "纳指ETF国泰",
       "size_date": "2026-09-30",
       "target": "纳斯达克100指数"
+    },
+    "513120.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 233.19,
+      "custody": 0.1,
+      "group": "中证香港创新药",
+      "management": 0.5,
+      "name": "港股创新药ETF广发",
+      "size_date": "2026-09-30",
+      "target": "中证香港创新药港币指数"
+    },
+    "513130.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 321.51,
+      "custody": 0.05,
+      "group": "恒生科技",
+      "management": 0.2,
+      "name": "恒生科技ETF华泰柏瑞",
+      "size_date": "2026-09-30",
+      "target": "恒生科技指数"
+    },
+    "513140.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.35,
+      "custody": 0.1,
+      "group": "中证港股通金融服务",
+      "management": 0.5,
+      "name": "港股通金融ETF华泰柏瑞",
+      "size_date": "2026-09-30",
+      "target": "中证港股通金融服务指数"
+    },
+    "513150.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.93,
+      "custody": 0.1,
+      "group": "中证港股通科技",
+      "management": 0.5,
+      "name": "港股通科技ETF华泰柏瑞",
+      "size_date": "2026-09-30",
+      "target": "中证港股通科技指数"
+    },
+    "513160.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 27.46,
+      "custody": 0.1,
+      "group": "恒生港股通中国科技",
+      "management": 0.5,
+      "name": "港股科技ETF银华",
+      "size_date": "2026-09-30",
+      "target": "恒生港股通中国科技指数"
+    },
+    "513170.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 2.43,
+      "custody": 0.15,
+      "group": "恒生中国央企",
+      "management": 0.5,
+      "name": "恒生央企ETF鹏华",
+      "size_date": "2026-09-30",
+      "target": "恒生中国央企指数"
+    },
+    "513180.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 382.85,
+      "custody": 0.15,
+      "group": "恒生科技",
+      "management": 0.5,
+      "name": "恒生科技ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "恒生科技指数"
+    },
+    "513190.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 20.46,
+      "custody": 0.1,
+      "group": "中证港股通内地金融",
+      "management": 0.5,
+      "name": "港股通金融ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "中证港股通内地金融港元指数"
+    },
+    "513200.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 9.29,
+      "custody": 0.05,
+      "group": "中证港股通医药卫生·人民币",
+      "management": 0.15,
+      "name": "港股通医药ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "中证港股通医药卫生综合指数（人民币）"
+    },
+    "513210.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.59,
+      "custody": 0.1,
+      "group": "恒生指数",
+      "management": 0.5,
+      "name": "恒生ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "恒生指数"
+    },
+    "513230.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 2.67,
+      "custody": 0.1,
+      "group": "中证港股通消费·港元",
+      "management": 0.5,
+      "name": "港股通消费ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "中证港股通消费主题指数（港元）"
+    },
+    "513240.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.0,
+      "custody": 0.1,
+      "group": "中证港股通信息技术",
+      "management": 0.5,
+      "name": "港股通信息技术ETF华安",
+      "size_date": "2026-09-30",
+      "target": "中证港股通信息技术综合港元指数"
+    },
+    "513260.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 51.43,
+      "custody": 0.05,
+      "group": "恒生科技",
+      "management": 0.15,
+      "name": "恒生科技ETF汇添富",
+      "size_date": "2026-09-30",
+      "target": "恒生科技指数"
+    },
+    "513280.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 4.07,
+      "custody": 0.05,
+      "group": "恒生生物科技",
+      "management": 0.15,
+      "name": "恒生生物科技ETF汇添富",
+      "size_date": "2026-09-30",
+      "target": "恒生生物科技指数"
     },
     "513300.SH": {
       "as_of": "2026-12-15",
@@ -1052,6 +2272,36 @@
       "size_date": "2026-09-30",
       "target": "纳斯达克100指数"
     },
+    "513320.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.93,
+      "custody": 0.1,
+      "group": "恒生港股通新经济",
+      "management": 0.5,
+      "name": "港股通新经济ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "恒生港股通新经济指数"
+    },
+    "513330.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 259.02,
+      "custody": 0.15,
+      "group": "恒生互联网科技业",
+      "management": 0.5,
+      "name": "恒生互联网ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "恒生互联网科技业指数"
+    },
+    "513380.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 88.62,
+      "custody": 0.1,
+      "group": "恒生科技",
+      "management": 0.5,
+      "name": "恒生科技ETF广发",
+      "size_date": "2026-09-30",
+      "target": "恒生科技指数"
+    },
     "513500.SH": {
       "assets_yi": 251.81,
       "custody": 0.2,
@@ -1061,6 +2311,86 @@
       "size_date": "2026-09-30",
       "target": "标准普尔500指数"
     },
+    "513530.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 53.65,
+      "custody": 0.1,
+      "group": "中证港股通高股息投资·人民币",
+      "management": 0.5,
+      "name": "港股通红利ETF华泰柏瑞",
+      "size_date": "2026-09-30",
+      "target": "中证港股通高股息投资指数（人民币）"
+    },
+    "513550.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 17.35,
+      "custody": 0.1,
+      "group": "中证港股通50",
+      "management": 0.5,
+      "name": "港股通50ETF华泰柏瑞",
+      "size_date": "2026-09-30",
+      "target": "中证港股通50港元指数"
+    },
+    "513560.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 5.68,
+      "custody": 0.1,
+      "group": "中证港股通科技",
+      "management": 0.5,
+      "name": "香港科技ETF兴银",
+      "size_date": "2026-09-30",
+      "target": "中证港股通科技指数"
+    },
+    "513580.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 32.35,
+      "custody": 0.1,
+      "group": "恒生科技",
+      "management": 0.5,
+      "name": "恒生科技ETF华安",
+      "size_date": "2026-09-30",
+      "target": "恒生科技指数"
+    },
+    "513590.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.96,
+      "custody": 0.1,
+      "group": "中证港股通消费·港元",
+      "management": 0.5,
+      "name": "港股通消费ETF鹏华",
+      "size_date": "2026-09-30",
+      "target": "中证港股通消费主题指数（港元）"
+    },
+    "513600.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 15.58,
+      "custody": 0.1,
+      "group": "恒生指数",
+      "management": 0.5,
+      "name": "恒生指数ETF南方",
+      "size_date": "2026-09-30",
+      "target": "恒生指数"
+    },
+    "513620.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.6,
+      "custody": 0.1,
+      "group": "中证港股通医疗主题",
+      "management": 0.5,
+      "name": "港股医疗ETF银华",
+      "size_date": "2026-09-30",
+      "target": "中证港股通医疗主题指数"
+    },
+    "513630.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 108.42,
+      "custody": 0.1,
+      "group": "标普港股通低波红利·人民币",
+      "management": 0.5,
+      "name": "港股低波红利ETF摩根",
+      "size_date": "2026-09-30",
+      "target": "标普港股通低波红利指数（人民币）"
+    },
     "513650.SH": {
       "assets_yi": 87.11,
       "custody": 0.15,
@@ -1069,6 +2399,206 @@
       "name": "标普500ETF南方",
       "size_date": "2026-09-30",
       "target": "标准普尔500指数"
+    },
+    "513660.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 25.84,
+      "custody": 0.1,
+      "group": "恒生指数",
+      "management": 0.5,
+      "name": "恒生ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "恒生指数"
+    },
+    "513690.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 34.38,
+      "custody": 0.1,
+      "group": "恒生港股通红利",
+      "management": 0.5,
+      "name": "港股红利ETF博时",
+      "size_date": "2026-09-30",
+      "target": "恒生港股通红利指数"
+    },
+    "513700.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 5.14,
+      "custody": 0.1,
+      "group": "中证港股通医药卫生·港元",
+      "management": 0.5,
+      "name": "港股通医药ETF鹏华",
+      "size_date": "2026-09-30",
+      "target": "中证港股通医药卫生综合指数（港元）"
+    },
+    "513720.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.54,
+      "custody": 0.1,
+      "group": "中证港股通互联网",
+      "management": 0.5,
+      "name": "港股互联网ETF国泰",
+      "size_date": "2026-09-30",
+      "target": "中证港股通互联网指数"
+    },
+    "513750.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 111.08,
+      "custody": 0.1,
+      "group": "中证港股通非银金融",
+      "management": 0.5,
+      "name": "港股通非银ETF广发",
+      "size_date": "2026-09-30",
+      "target": "中证港股通非银行金融主题人民币指数"
+    },
+    "513770.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 48.47,
+      "custody": 0.1,
+      "group": "中证港股通互联网",
+      "management": 0.5,
+      "name": "港股互联网ETF华宝",
+      "size_date": "2026-09-30",
+      "target": "中证港股通互联网指数"
+    },
+    "513780.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 30.51,
+      "custody": 0.1,
+      "group": "中证港股通创新药",
+      "management": 0.5,
+      "name": "港股创新药ETF景顺",
+      "size_date": "2026-09-30",
+      "target": "中证港股通创新药指数"
+    },
+    "513810.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.77,
+      "custody": 0.15,
+      "group": "中证香港内地国有企业",
+      "management": 0.5,
+      "name": "港股国企ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "中证香港内地国有企业港元指数"
+    },
+    "513820.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 20.88,
+      "custody": 0.1,
+      "group": "中证港股通高股息投资·港元",
+      "management": 0.5,
+      "name": "港股通红利ETF汇添富",
+      "size_date": "2026-09-30",
+      "target": "中证港股通高股息投资指数（港元）"
+    },
+    "513830.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.62,
+      "custody": 0.1,
+      "group": "中证港股通高股息投资·港元",
+      "management": 0.5,
+      "name": "港股通高股息ETF嘉实",
+      "size_date": "2026-09-30",
+      "target": "中证港股通高股息投资指数（港元）"
+    },
+    "513860.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 14.82,
+      "custody": 0.1,
+      "group": "中证港股通科技",
+      "management": 0.5,
+      "name": "港股通科技ETF海富通",
+      "size_date": "2026-09-30",
+      "target": "中证港股通科技指数"
+    },
+    "513890.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 7.32,
+      "custody": 0.15,
+      "group": "恒生科技",
+      "management": 0.5,
+      "name": "恒生科技ETF摩根",
+      "size_date": "2026-09-30",
+      "target": "恒生科技指数"
+    },
+    "513900.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.88,
+      "custody": 0.1,
+      "group": "中华港股通精选100",
+      "management": 0.6,
+      "name": "港股通100ETF华安",
+      "size_date": "2026-09-30",
+      "target": "中华港股通精选100港元指数"
+    },
+    "513910.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 29.94,
+      "custody": 0.1,
+      "group": "中证港股通央企红利",
+      "management": 0.5,
+      "name": "港股通央企红利ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "中证港股通央企红利指数"
+    },
+    "513920.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 35.1,
+      "custody": 0.1,
+      "group": "恒生港股通中国央企红利",
+      "management": 0.5,
+      "name": "港股通央企红利ETF华安",
+      "size_date": "2026-09-30",
+      "target": "恒生港股通中国央企红利指数"
+    },
+    "513930.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.9,
+      "custody": 0.1,
+      "group": "恒生生物科技",
+      "management": 0.5,
+      "name": "恒生生物科技ETF华泰柏瑞",
+      "size_date": "2026-09-30",
+      "target": "恒生生物科技指数"
+    },
+    "513950.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 29.28,
+      "custody": 0.1,
+      "group": "恒生港股通红利低波动",
+      "management": 0.5,
+      "name": "恒生红利ETF富国",
+      "size_date": "2026-09-30",
+      "target": "恒生港股通红利低波动指数"
+    },
+    "513970.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 10.92,
+      "custody": 0.15,
+      "group": "恒生消费",
+      "management": 0.5,
+      "name": "恒生消费ETF景顺",
+      "size_date": "2026-09-30",
+      "target": "恒生消费指数"
+    },
+    "513980.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 93.91,
+      "custody": 0.1,
+      "group": "中证港股通科技",
+      "management": 0.5,
+      "name": "港股科技ETF景顺",
+      "size_date": "2026-09-30",
+      "target": "中证港股通科技指数"
+    },
+    "513990.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.47,
+      "custody": 0.05,
+      "group": "上证港股通",
+      "management": 0.2,
+      "name": "港股通ETF招商",
+      "size_date": "2026-09-30",
+      "target": "上证港股通指数"
     },
     "515130.SH": {
       "assets_yi": 1.47,
@@ -1275,6 +2805,536 @@
       "name": "上海金ETF中银",
       "size_date": "2026-09-30",
       "target": "上海金"
+    },
+    "520500.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 26.41,
+      "custody": 0.1,
+      "group": "恒生创新药",
+      "management": 0.5,
+      "name": "恒生创新药ETF华泰柏瑞",
+      "size_date": "2026-09-30",
+      "target": "恒生创新药指数"
+    },
+    "520510.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 2.89,
+      "custody": 0.1,
+      "group": "中证港股通医疗主题",
+      "management": 0.5,
+      "name": "港股通医疗ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "中证港股通医疗主题指数"
+    },
+    "520520.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.46,
+      "custody": 0.1,
+      "group": "恒生消费",
+      "management": 0.5,
+      "name": "恒生消费ETF华泰柏瑞",
+      "size_date": "2026-09-30",
+      "target": "恒生消费指数"
+    },
+    "520530.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.95,
+      "custody": 0.1,
+      "group": "中证港股通科技",
+      "management": 0.5,
+      "name": "港股通科技ETF东财",
+      "size_date": "2026-09-30",
+      "target": "中证港股通科技指数"
+    },
+    "520550.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 13.24,
+      "custody": 0.05,
+      "group": "恒生港股通红利低波动",
+      "management": 0.15,
+      "name": "港股红利低波ETF招商",
+      "size_date": "2026-09-30",
+      "target": "恒生港股通红利低波动指数"
+    },
+    "520560.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 4.8,
+      "custody": 0.1,
+      "group": "恒生中国（香港上市）30",
+      "management": 0.5,
+      "name": "香港大盘30ETF华宝",
+      "size_date": "2026-09-30",
+      "target": "恒生中国(香港上市)30指数"
+    },
+    "520570.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 24.73,
+      "custody": 0.05,
+      "group": "恒生科技",
+      "management": 0.15,
+      "name": "恒生科技ETF南方",
+      "size_date": "2026-09-30",
+      "target": "恒生科技指数"
+    },
+    "520590.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.61,
+      "custody": 0.1,
+      "group": "恒生科技",
+      "management": 0.5,
+      "name": "恒生科技ETF鹏华",
+      "size_date": "2026-09-30",
+      "target": "恒生科技指数"
+    },
+    "520600.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 2.63,
+      "custody": 0.1,
+      "group": "中证港股通汽车产业",
+      "management": 0.5,
+      "name": "港股通汽车ETF广发",
+      "size_date": "2026-09-30",
+      "target": "中证港股通汽车产业主题指数"
+    },
+    "520610.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 3.71,
+      "custody": 0.1,
+      "group": "标普港股通低波红利·人民币",
+      "management": 0.5,
+      "name": "港股红利低波ETF银华",
+      "size_date": "2026-09-30",
+      "target": "标普港股通低波红利指数（人民币）"
+    },
+    "520620.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 2.17,
+      "custody": 0.1,
+      "group": "恒生消费",
+      "management": 0.5,
+      "name": "恒生消费ETF嘉实",
+      "size_date": "2026-09-30",
+      "target": "恒生消费指数"
+    },
+    "520630.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 3.69,
+      "custody": 0.05,
+      "group": "中证港股通互联网",
+      "management": 0.15,
+      "name": "港股通互联网ETF广发",
+      "size_date": "2026-09-30",
+      "target": "中证港股通互联网指数"
+    },
+    "520650.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 13.11,
+      "custody": 0.05,
+      "group": "中证港股通互联网",
+      "management": 0.15,
+      "name": "港股通互联网ETF南方",
+      "size_date": "2026-09-30",
+      "target": "中证港股通互联网指数"
+    },
+    "520660.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 18.8,
+      "custody": 0.1,
+      "group": "中证国新港股通央企红利",
+      "management": 0.5,
+      "name": "港股通央企红利ETF南方",
+      "size_date": "2026-09-30",
+      "target": "中证国新港股通央企红利指数"
+    },
+    "520670.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.59,
+      "custody": 0.1,
+      "group": "恒生港股通科技主题",
+      "management": 0.3,
+      "name": "港股通科技ETF嘉实",
+      "size_date": "2026-09-30",
+      "target": "恒生港股通科技主题指数"
+    },
+    "520680.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.58,
+      "custody": 0.1,
+      "group": "中证港股通汽车产业",
+      "management": 0.4,
+      "name": "港股通汽车ETF南方",
+      "size_date": "2026-09-30",
+      "target": "中证港股通汽车产业主题指数"
+    },
+    "520690.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 4.9,
+      "custody": 0.1,
+      "group": "恒生港股通创新药精选",
+      "management": 0.5,
+      "name": "港股创新药ETF博时",
+      "size_date": "2026-09-30",
+      "target": "恒生港股通创新药精选指数"
+    },
+    "520700.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 7.93,
+      "custody": 0.1,
+      "group": "中证港股通创新药",
+      "management": 0.5,
+      "name": "港股通创新药ETF万家",
+      "size_date": "2026-09-30",
+      "target": "中证港股通创新药指数"
+    },
+    "520710.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.77,
+      "custody": 0.1,
+      "group": "中证港股通信息技术",
+      "management": 0.5,
+      "name": "港股通信息技术ETF广发",
+      "size_date": "2026-09-30",
+      "target": "中证港股通信息技术综合港元指数"
+    },
+    "520720.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.9,
+      "custody": 0.1,
+      "group": "中证港股通汽车产业",
+      "management": 0.5,
+      "name": "港股汽车ETF国泰",
+      "size_date": "2026-09-30",
+      "target": "中证港股通汽车产业主题指数"
+    },
+    "520730.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.82,
+      "custody": 0.1,
+      "group": "恒生港股通汽车主题",
+      "management": 0.5,
+      "name": "港股通汽车ETF万家",
+      "size_date": "2026-09-30",
+      "target": "恒生港股通汽车主题指数"
+    },
+    "520740.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.33,
+      "custody": 0.1,
+      "group": "中证港股通互联网",
+      "management": 0.5,
+      "name": "港股通互联网ETF华安",
+      "size_date": "2026-09-30",
+      "target": "中证港股通互联网指数"
+    },
+    "520750.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.09,
+      "custody": 0.1,
+      "group": "中证港股通信息技术",
+      "management": 0.5,
+      "name": "港股通信息ETF华富",
+      "size_date": "2026-09-30",
+      "target": "中证港股通信息技术综合港元指数"
+    },
+    "520760.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.23,
+      "custody": 0.1,
+      "group": "恒生生物科技",
+      "management": 0.5,
+      "name": "恒生生物科技ETF摩根",
+      "size_date": "2026-09-30",
+      "target": "恒生生物科技指数"
+    },
+    "520770.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.95,
+      "custody": 0.05,
+      "group": "恒指港股通",
+      "management": 0.15,
+      "name": "恒指港股通ETF建信",
+      "size_date": "2026-09-30",
+      "target": "恒指港股通指数"
+    },
+    "520780.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.34,
+      "custody": 0.1,
+      "group": "中证港股通汽车产业",
+      "management": 0.5,
+      "name": "港股通汽车ETF华宝",
+      "size_date": "2026-09-30",
+      "target": "中证港股通汽车产业主题指数"
+    },
+    "520790.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 5.3,
+      "custody": 0.1,
+      "group": "中证港股通互联网",
+      "management": 0.45,
+      "name": "港股通互联网ETF兴业",
+      "size_date": "2026-09-30",
+      "target": "中证港股通互联网指数"
+    },
+    "520810.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 3.23,
+      "custody": 0.05,
+      "group": "中证港股通高股息投资·港元",
+      "management": 0.15,
+      "name": "港股通红利ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "中证港股通高股息投资指数（港元）"
+    },
+    "520820.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.53,
+      "custody": 0.1,
+      "group": "恒指港股通",
+      "management": 0.5,
+      "name": "恒指港股通ETF汇添富",
+      "size_date": "2026-09-30",
+      "target": "恒指港股通指数"
+    },
+    "520840.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 8.29,
+      "custody": 0.1,
+      "group": "恒生港股通科技主题",
+      "management": 0.5,
+      "name": "港股通恒生科技ETF华安",
+      "size_date": "2026-09-30",
+      "target": "恒生港股通科技主题指数"
+    },
+    "520850.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.52,
+      "custody": 0.1,
+      "group": "中证港股通医疗主题",
+      "management": 0.5,
+      "name": "港股通医疗ETF易方达",
+      "size_date": "2026-09-30",
+      "target": "中证港股通医疗主题指数"
+    },
+    "520860.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 2.57,
+      "custody": 0.1,
+      "group": "中证港股通科技",
+      "management": 0.5,
+      "name": "港股通科技ETF富国",
+      "size_date": "2026-09-30",
+      "target": "中证港股通科技指数"
+    },
+    "520880.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 20.47,
+      "custody": 0.1,
+      "group": "恒生港股通创新药精选",
+      "management": 0.5,
+      "name": "港股通创新药ETF华宝",
+      "size_date": "2026-09-30",
+      "target": "恒生港股通创新药精选指数"
+    },
+    "520890.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.05,
+      "custody": 0.1,
+      "group": "恒生港股通红利低波动",
+      "management": 0.5,
+      "name": "港股通红利低波ETF华泰柏瑞",
+      "size_date": "2026-09-30",
+      "target": "恒生港股通红利低波动指数"
+    },
+    "520900.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 14.73,
+      "custody": 0.05,
+      "group": "中证国新港股通央企红利",
+      "management": 0.15,
+      "name": "港股通红利ETF广发",
+      "size_date": "2026-09-30",
+      "target": "中证国新港股通央企红利指数"
+    },
+    "520910.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 4.52,
+      "custody": 0.05,
+      "group": "中证港股通互联网",
+      "management": 0.15,
+      "name": "港股通互联网ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "中证港股通互联网指数"
+    },
+    "520920.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 121.3,
+      "custody": 0.1,
+      "group": "恒生科技",
+      "management": 0.5,
+      "name": "恒生科技ETF天弘",
+      "size_date": "2026-09-30",
+      "target": "恒生科技指数"
+    },
+    "520930.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.44,
+      "custody": 0.1,
+      "group": "恒生生物科技",
+      "management": 0.5,
+      "name": "恒生生物科技ETF国泰",
+      "size_date": "2026-09-30",
+      "target": "恒生生物科技指数"
+    },
+    "520940.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.22,
+      "custody": 0.1,
+      "group": "恒指港股通",
+      "management": 0.5,
+      "name": "港股通恒生ETF华安",
+      "size_date": "2026-09-30",
+      "target": "恒指港股通指数"
+    },
+    "520950.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 3.54,
+      "custody": 0.1,
+      "group": "恒生港股通50",
+      "management": 0.5,
+      "name": "港股通50ETF摩根",
+      "size_date": "2026-09-30",
+      "target": "恒生港股通50指数"
+    },
+    "520960.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.48,
+      "custody": 0.1,
+      "group": "恒指港股通",
+      "management": 0.5,
+      "name": "恒指港股通ETF嘉实",
+      "size_date": "2026-09-30",
+      "target": "恒指港股通指数"
+    },
+    "520970.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 10.69,
+      "custody": 0.1,
+      "group": "中证港股通创新药",
+      "management": 0.5,
+      "name": "港股通创新药ETF嘉实",
+      "size_date": "2026-09-30",
+      "target": "中证港股通创新药指数"
+    },
+    "520980.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 25.49,
+      "custody": 0.1,
+      "group": "恒生港股通中国科技",
+      "management": 0.5,
+      "name": "港股通科技ETF汇添富",
+      "size_date": "2026-09-30",
+      "target": "恒生港股通中国科技指数"
+    },
+    "520990.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 31.9,
+      "custody": 0.1,
+      "group": "中证国新港股通央企红利",
+      "management": 0.5,
+      "name": "港股央企红利ETF景顺",
+      "size_date": "2026-09-30",
+      "target": "中证国新港股通央企红利指数"
+    },
+    "526000.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.97,
+      "custody": 0.1,
+      "group": "中证港股通信息技术",
+      "management": 0.5,
+      "name": "港股通信息技术ETF华夏",
+      "size_date": "2026-09-30",
+      "target": "中证港股通信息技术综合港元指数"
+    },
+    "526010.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.39,
+      "custody": 0.1,
+      "group": "中证港股通医疗主题",
+      "management": 0.5,
+      "name": "港股通医疗ETF汇添富",
+      "size_date": "2026-09-30",
+      "target": "中证港股通医疗主题指数"
+    },
+    "526020.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 2.01,
+      "custody": 0.1,
+      "group": "恒生港股通汽车主题",
+      "management": 0.5,
+      "name": "港股通汽车ETF华泰柏瑞",
+      "size_date": "2026-12-07",
+      "target": "恒生港股通汽车主题指数"
+    },
+    "526030.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 1.27,
+      "custody": 0.1,
+      "group": "中证港股通信息技术",
+      "management": 0.5,
+      "name": "港股通信息技术ETF汇添富",
+      "size_date": "2026-09-30",
+      "target": "中证港股通信息技术综合港元指数"
+    },
+    "526050.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.44,
+      "custody": 0.1,
+      "group": "中证港股通信息技术",
+      "management": 0.5,
+      "name": "港股通信息技术ETF招商",
+      "size_date": "2026-09-30",
+      "target": "中证港股通信息技术综合港元指数"
+    },
+    "526060.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 2.06,
+      "custody": 0.1,
+      "group": "中证港股通信息技术",
+      "management": 0.5,
+      "name": "港股通信息技术ETF华泰柏瑞",
+      "size_date": "2026-08-28",
+      "target": "中证港股通信息技术综合港元指数"
+    },
+    "526070.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 0.48,
+      "custody": 0.1,
+      "group": "恒指港股通",
+      "management": 0.5,
+      "name": "恒指港股通ETF博时",
+      "size_date": "2026-09-30",
+      "target": "恒指港股通指数"
+    },
+    "526080.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 2.22,
+      "custody": 0.05,
+      "group": "恒生生物科技",
+      "management": 0.5,
+      "name": "恒生生物科技ETF东财",
+      "size_date": "2026-11-17",
+      "target": "恒生生物科技指数"
+    },
+    "526090.SH": {
+      "as_of": "2026-12-15",
+      "assets_yi": 2.7,
+      "custody": 0.05,
+      "group": "中证港股通内地金融",
+      "management": 0.15,
+      "name": "港股通金融ETF富国",
+      "size_date": "2026-10-09",
+      "target": "中证港股通内地金融港元指数"
     },
     "530000.SH": {
       "assets_yi": 12.57,

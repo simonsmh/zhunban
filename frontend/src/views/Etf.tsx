@@ -154,6 +154,7 @@ function Board({ code, group }: { code: string; group: string }) {
     else navigate("");
   }
   const available = !!board;
+  const families = board ? fundFamilies(board) : [];
   useLayoutEffect(() => {
     if (!available) return;
     if (active) {
@@ -239,7 +240,13 @@ function Board({ code, group }: { code: string; group: string }) {
               <span className="text-btn">查看行情<ChevronRight /></span>
             </button>}
             {view.tab === "groups" ? <>
-              <div className="fund-count muted">{board.refreshing && "同步中 · "}{board.covered} / {board.items.length} 只有效 · {board.groups.length} 组{board.retired > 0 && " · " + board.retired + " 只清算"}</div>
+              <div className="fund-count muted">
+                <span>{board.refreshing && "同步中 · "}{board.covered} / {board.items.length} 只有效 · {board.groups.length} 组{board.retired > 0 && " · " + board.retired + " 只清算"}</span>
+                {!!families.length && <div className="fund-families" role="group" aria-label="按类别浏览">
+                  {families.map(name => <button key={name} className="text-btn" type="button"
+                    onClick={() => change({ group: name, search: "", tab: "funds" })}>{name} ETF<ChevronRight /></button>)}
+                </div>}
+              </div>
               <GroupTable board={board} choose={g => {
                 change({ group: g.name, tab: "funds" });
                 requestAnimationFrame(() => results.current?.querySelector<HTMLButtonElement>(".fund-name")?.focus({ preventScroll: true }));
@@ -251,7 +258,7 @@ function Board({ code, group }: { code: string; group: string }) {
                 <select aria-label="筛选分组" value={view.group} onChange={e => change({group:e.target.value})}>
                   <option value="">全部分组</option>
                   <option value="research">年化研究标的</option>
-                  {fundFamilies(board).map(name => <option key={name} value={name}>全部{name} ETF</option>)}
+                  {families.map(name => <option key={name} value={name}>全部{name} ETF</option>)}
                   {board.groups.map(g => <option key={g.name}>{g.name}</option>)}
                 </select>
                 {(view.search.trim() || view.group) && <button className="text-btn" onClick={() => change({group:"",search:""})}><X />清除筛选</button>}
@@ -298,7 +305,7 @@ function Board({ code, group }: { code: string; group: string }) {
             canSee={!!allowed} canWrite={!!(allowed && session?.actions.includes("write"))}
             loaded={Boolean(watches.data) && !watches.error} />
           <FundPeers key={board.profiles?.items[selected.thscode]?.target} board={board} current={selected} choose={choose} />
-          {(selected.research || isCrossBorder(selected)) &&
+          {(selected.research || (isCrossBorder(selected) && selected.family !== "港股")) &&
             <Disclosure key={selected.thscode} fund={selected} info={board.disclosures?.[selected.thscode]} />}
         </div>}
       </div>
@@ -356,7 +363,10 @@ function FundInfo({ row, board, watch, canSee, canWrite, loaded }: {
       {row.base_source && <span>基线来自{row.base_source} · {localTime(row.base_timestamp || undefined, true)}</span>}</div>
     {row.family === "国债" && row.group.includes("30年") && <p className="footnote">按跟踪指数划分国债 ETF。两只 30 年国债 ETF 分别跟踪中债和上证指数，单独统计。</p>}
     {goldBenchmarks.has(row.group) && <p className="footnote">跟踪{goldBenchmarks.get(row.group)}。同标的比较仅包括采用这一基准的基金。</p>}
-    {isCrossBorder(row) && <a className="warning" href="#disclosure">跨境 ETF 有交易时差和溢价风险，查看公告与净值<ChevronRight /></a>}
+    {row.family === "港股" ?
+      <a className="warning" href={"https://fundf10.eastmoney.com/jjgg_" + row.thscode.slice(0, 6) + ".html"}
+        target="_blank" rel="noopener noreferrer">内地与香港休市日可能不同，留意汇率和折溢价。查看基金公告 ↗</a>
+      : isCrossBorder(row) && <a className="warning" href="#disclosure">跨境 ETF 有交易时差和溢价风险，查看公告与净值<ChevronRight /></a>}
     <hr />
     {canWrite && loaded ? <form ref={form} key={JSON.stringify(watch)} onSubmit={update}>
       <div className="tools fund-actions">

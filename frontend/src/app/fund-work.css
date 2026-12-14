@@ -35,6 +35,9 @@
 .etf .fund-filters .text-btn { min-height: var(--control-height); }
 .etf .fund-filters .fund-columns, .etf .funds :is(.fund-row-group, .fund-row-base) { display: none; }
 .etf .fund-count, .etf .fund-filters .muted { font-size: var(--text-note); }
+.etf .fund-count { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 12px; }
+.etf .fund-families { display: flex; flex-wrap: wrap; gap: 0 12px; }
+.etf .fund-families .text-btn { min-height: 32px; gap: 1px; font-size: var(--text-ui); color: var(--active-ink); }
 .etf .fund-results .more { align-self: center; }
 .etf .fund-results .empty { flex-wrap: wrap; text-align: center; }
 .etf .fund-results:focus, .etf .fund-detail:focus { outline: none; }
@@ -47,7 +50,7 @@
 .etf .fund-results .group-table { table-layout: auto; }
 .etf .fund-results .group-table th:first-child { width: auto; }
 .etf .fund-results .group-table td { padding-block: 2px; }
-.etf .group-table .table-link { width: 100%; gap: 3px; }
+.etf .group-table .table-link { width: 100%; max-width: 10em; white-space: normal; text-align: left; gap: 3px; }
 .etf .group-table .table-link svg { display: inline-block; opacity: .65; color: var(--muted); }
 .etf .fund-results .funds th button { width: 100%; text-align: right; }
 .etf .fund-results .funds tbody tr { cursor:pointer; }
@@ -56,7 +59,7 @@
 .etf .funds th button svg { vertical-align: text-bottom; }
 .etf .fund-name { min-height: var(--control-height); width: 100%; white-space: normal; }
 .etf .fund-name small, .etf .fund-peers small { font-size: var(--text-note); }
-.etf .fund-name small { overflow-wrap: anywhere; }
+.etf .fund-name small, .etf .fund-row-group { overflow-wrap: anywhere; white-space: normal; }
 .etf :is(.funds, .fund-peers table) :is(td, th):first-child { position: sticky; left: 0; }
 .etf :is(.funds, .fund-peers table) th:first-child { z-index: 3; }
 .etf :is(.funds, .fund-peers table) td:first-child { background-color: white; }

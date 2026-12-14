@@ -6,14 +6,18 @@ import { fundFamilies, fundTokens, isCrossBorder, matchesFund, resolveFundGroup 
 const { items } = JSON.parse(readFileSync(new URL("../../backend/app/data/etf_profiles.json", import.meta.url), "utf8"));
 const treasury = JSON.parse(readFileSync(new URL("../../backend/app/data/treasury_etfs.json", import.meta.url), "utf8"));
 const treasuryCodes = Object.values(treasury.groups).flatMap(Object.keys).sort();
+const hk = JSON.parse(readFileSync(new URL("../../backend/app/data/hk_etfs.json", import.meta.url), "utf8"));
+const hkCodes = Object.values(hk.groups).flatMap(Object.keys).sort();
 const nasdaq = ["159941.SZ", "513100.SH", "513300.SH"];
 const sp500 = ["159612.SZ", "159655.SZ", "513500.SH", "513650.SH"];
 function find(query, group = "") {
   const words = fundTokens(query);
   return Object.keys(items).filter(thscode => {
     const profile = items[thscode];
-    const family = treasuryCodes.includes(thscode) ? "国债" : undefined;
-    return matchesFund({ thscode, name: profile.name, group: profile.group, family }, profile, words, group);
+    const family = treasuryCodes.includes(thscode) ? "国债" : hkCodes.includes(thscode) ? "港股" : undefined;
+    const row = { thscode, name: profile.name, group: profile.group, family,
+      profile_name: hk.profile_names[thscode], benchmark_code: hk.benchmarks[profile.group]?.code };
+    return matchesFund(row, profile, words, group);
   }).sort();
 }
 
@@ -101,4 +105,32 @@ test("directory families appear once, support older boards and do not merge benc
   assert.deepEqual(fundFamilies({ items: rows, groups: [{ name: "黄金" }] }), ["国债"]);
   assert.ok(matchesFund({ group: "国债", thscode: "511010.SH" }, undefined, [], "国债"));
   assert.ok(!matchesFund(rows[3], undefined, [], "5年国债"));
+});
+
+test("Hong Kong searches and family links cover both exchanges without pooling benchmarks", () => {
+  assert.equal(hkCodes.length, 206);
+  assert.deepEqual(find("", "港股"), hkCodes);
+  for (const term of ["港股", "香港", "港股ETF", "香港 ETF", "HK", "Hong Kong"]) {
+    assert.deepEqual(find(term), hkCodes, term);
+  }
+  for (const [group, terms] of [
+    ["恒生指数", ["HSI", "恒指", "恒生指数", "恒生ETF"]],
+    ["恒生科技", ["恒科", "恒生科技", "恒生科技ETF", "hstech"]],
+    ["恒生中国企业", ["HSCEI", "恒生国企", "H股ETF"]],
+    ["恒指港股通", ["HSISC"]],
+    ["中证港股通高股息投资·港元", ["930914"]],
+  ]) {
+    const members = Object.keys(hk.groups[group]).sort();
+    assert.deepEqual(find("", group), members);
+    for (const term of terms) assert.deepEqual(find(term), members, term);
+  }
+  assert.deepEqual(find("港股通恒生科技ETF"), ["520840.SH"]);
+  assert.deepEqual(find("港股通恒生ETF"), ["520940.SH"]);
+  assert.deepEqual(find("港股 恒科 华夏"), ["513180.SH"]);
+  assert.deepEqual(find("天弘恒生科技ETF"), ["520920.SH"]);
+  assert.deepEqual(find("ＳＨ５１０９００", "港股"), ["510900.SH"]);
+  assert.deepEqual(find("恒科", "恒生指数"), []);
+  assert.deepEqual(find("港股", "research"), []);
+  assert.deepEqual(find("沪港深", "港股"), []);
+  assert.deepEqual(fundFamilies({ items: [{ family: "港股" }, { family: "港股" }], groups: [] }), ["港股"]);
 });

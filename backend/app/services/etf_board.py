@@ -38,6 +38,14 @@ for _group, _members in (("标普500", SP500), ("纳斯达克100", NASDAQ100)):
     for _code, _name in _members.items():
         FUNDS[_code] = {"thscode": _code, "name": _name, "group": _group, "sampled": True,
                         "cross_border": True, "supplement": _code in SP500}
+# Mainland-listed Hong Kong equity funds share a filter, never a blended return.
+HK = json.loads((Path(__file__).parents[1] / "data/hk_etfs.json").read_text(encoding="utf-8"))
+for _group, _members in HK["groups"].items():
+    for _code, _name in _members.items():
+        FUNDS[_code] = {"thscode": _code, "name": _name, "group": _group, "family": "港股",
+                        "sampled": False, "cross_border": True, "benchmark_code": HK["benchmarks"][_group]["code"]}
+        if _code in HK["profile_names"]:
+            FUNDS[_code]["profile_name"] = HK["profile_names"][_code]
 for _code in UNIVERSE:
     FUNDS[_code] = {**FUNDS[_code], "sampled": True, "research": True}
 GROUPS = Counter(item["group"] for item in FUNDS.values())
