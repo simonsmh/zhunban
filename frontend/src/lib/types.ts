@@ -178,6 +178,8 @@ export interface WatchlistItem {
   float_cap_yi: number;
   auction_pct: number | null;
   auction_vol_ratio: number | null;
+  auction_quote_state?: "manual" | "before" | "loading" | "not_ready" | "missing" | "failed" | "ready" | "needs_book" | "checked";
+  auction_quote_source?: string | null;
   auction_status: string;
   auction_note: string | null;
   trigger_mode: "MODE_A_SWEEP" | "MODE_B_SEAL";
@@ -220,6 +222,7 @@ export interface WatchlistItem {
 export interface WatchlistResponse {
   trade_date: string | null;
   auction_ready: boolean;
+  auction_auto?: boolean;
   risk: MarketRisk;
   effective_single_cap: number;
   cooling_off_active: boolean;

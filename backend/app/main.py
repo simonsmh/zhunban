@@ -97,6 +97,22 @@ async def _scheduled_market_tick(*, force: bool = False) -> None:
         await save_dataset(MARKET_KEY, asdict(snap))
 
 
+async def _scheduled_auction_tick() -> None:
+    # Collect codes only, not entire unreviewed plans in the 2s signal loop.
+    now = datetime.now(MARKET_TIMEZONE)
+    if not time(9, 25) <= now.time() < time(15) or etf_board.plan_day() != now.date():
+        return
+    pending = set()
+    for access in (await short_accounts(now.date())).values():
+        async with scoped_session(access) as db:
+            pending.update(await db.scalars(select(WatchlistPlan.stock_code).where(
+                WatchlistPlan.trade_date == now.date(), WatchlistPlan.is_active.is_(True),
+                WatchlistPlan.auction_status == "PENDING",
+            )))
+    if pending:
+        market_service.auctions.request(sorted(pending), now)
+
+
 async def _scheduled_orderbook_tick() -> None:
     now = datetime.now(MARKET_TIMEZONE)
     if poll_mode_for(now) != "fast" or not time(9, 25) <= now.time() < time(15):
@@ -291,6 +307,9 @@ async def lifespan(_app: FastAPI):
     if settings.enable_live_upstream:
         scheduler.add_job(_scheduled_market_tick, "interval", seconds=max(5, settings.market_poll_seconds),
                           id="market", next_run_time=first)
+        scheduler.add_job(_scheduled_auction_tick, "cron", day_of_week="mon-fri", hour=9,
+                          minute="25-29", second="0,20,40", id="auction")
+        scheduler.add_job(_scheduled_auction_tick, "interval", seconds=180, id="auction_retry", next_run_time=first)
         scheduler.add_job(_scheduled_orderbook_tick, "interval", seconds=max(2, settings.watchlist_poll_seconds),
                           id="orderbook")
         scheduler.add_job(_scheduled_news_sync, "interval", seconds=max(30, settings.news_poll_seconds),

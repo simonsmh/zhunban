@@ -9,7 +9,7 @@ import pytest
 from app.api import routes
 from app.config import Settings
 from app.engine.rules import RuleEngine
-from app.services import fuyao, market_data
+from app.services import auction, fuyao, market_data
 
 
 @pytest.mark.asyncio
@@ -290,6 +290,9 @@ async def test_auction_sync_keeps_limit_opening_pending_without_auction_orderboo
             return cls(2026, 12, 1, 9, 26, tzinfo=tz)
 
     monkeypatch.setattr(routes, "datetime", MarketClock)
+    monkeypatch.setattr(auction, "datetime", MarketClock)
+    monkeypatch.setattr(routes.etf_board, "plan_day", lambda: MarketClock.now().date())
+    monkeypatch.setattr(routes, "market_service", market_data.MarketDataService(RuleEngine()))
     plan = SimpleNamespace(stock_code="600519", auction_status="PENDING", is_active=True)
     db = SimpleNamespace(
         execute=AsyncMock(return_value=SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [plan]))),
@@ -310,6 +313,8 @@ async def test_auction_sync_keeps_limit_opening_pending_without_auction_orderboo
     assert result == {"total": 1, "checked": 0, "volume_ratio_count": 0, "status": "unavailable", "results": []}
     refresh_orderbooks.assert_awaited_once_with(["600519"], auction_date=MarketClock.now().date())
     assert vars(plan) == {"stock_code": "600519", "auction_status": "PENDING", "is_active": True}
+    preview = routes.market_service.auctions.get(MarketClock.now().date(), "600519")
+    assert preview.state == "needs_book" and preview.quote.pct_change == 10
 
 
 @pytest.mark.asyncio

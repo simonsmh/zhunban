@@ -20,6 +20,7 @@ import {
   Zap,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { auctionLabel } from "@/lib/auction";
 import { useResource, refresh, invalidate } from "@/lib/resource";
 import { fmtAlertTime } from "@/lib/format";
 import { useMarket, useSession } from "@/components/MarketProvider";
@@ -57,6 +58,18 @@ function PlanAnchor({ items }: { items: WatchlistItem[] }) {
   return <p role="status" className="muted">当前交易日的预案中没有 {code}。</p>;
 }
 
+function AuctionLine({ item, ready }: { item: WatchlistItem; ready: boolean }) {
+  const label = auctionLabel(item, ready);
+  return <span className="inline-flex flex-wrap items-baseline gap-x-1">
+    09:25 竞价
+    {item.auction_pct != null && <strong className={`font-num ${pctColorClass(item.auction_pct)}`}>
+      {fmtSignedPct(item.auction_pct)}
+    </strong>}
+    {item.auction_quote_source && <span className="muted">{item.auction_quote_source}</span>}
+    {label && <span>{label}</span>}
+  </span>;
+}
+
 function PlanStatus({ data, writable, canRecord, ready, marketBlocked }: {
   data: WatchlistResponse;
   writable: boolean;
@@ -83,10 +96,11 @@ function PlanStatus({ data, writable, canRecord, ready, marketBlocked }: {
     {!count ? <p>{writable ? "还没有预案。可从下方候选加入，或点“添加预案标的”搜索股票。" : "该账户暂无预案。"}</p> :
       <div className="row-between wrap">
         <p>{data.auction_ready ? "当前单票仓位上限 " + data.effective_single_cap + "%" :
-          "请在目标交易日 09:25 后核对竞价。"}{data.cooling_off_active && " 冷静期内单票上限减半。"}</p>
+          data.auction_auto ? "目标交易日 09:25 后自动获取竞价。" : "请在目标交易日 09:25 后核对竞价。"}{data.cooling_off_active && " 冷静期内单票上限减半。"}</p>
         <a href="#selected-plans" className="text-btn">查看预案明细<ArrowDown aria-hidden /></a>
       </div>}
     <p className="footnote">
+      {pending > 0 && data.auction_ready && data.auction_auto && writable && "竞价涨幅自动获取，点“09:25 竞价核对”才会筛选预案。"}
       {!writable && data.trade_date && "当前账户不可修改预案。"}
       {!canRecord ? "当前账户不可记录持仓。" : <>
         {!count && !data.auction_ready && "目标交易日 09:25 后核对竞价。"}
@@ -301,7 +315,8 @@ export default function WatchlistPage() {
       } else if (res.status === "not_ready") {
         setFeedback({ text: "预案竞价尚未结束，请在交易日北京时间 09:25 后核对。", warning: true });
       } else if (res.checked === 0) {
-        setFeedback({ text: "未能取得足够的当日竞价或盘口数据，预案未更新。", warning: true });
+        setFeedback({ text: "暂无足够的竞价或竞价时段盘口证据，预案未更新。请查看下方各标的状态。", warning: true });
+        await load();
       } else {
         const skipped = res.total - res.checked;
         setFeedback({
@@ -613,7 +628,8 @@ export default function WatchlistPage() {
                 {writable && <button type="button" className="text-btn" disabled={!writable} onClick={() => handleDelete(item.id)}>移出预案</button>}
               </div>
               {feedback?.planId === item.id && <PlanFeedback message={feedback} />}
-              {item.auction_status !== "VALID" && item.auction_note && <p className="muted">{item.auction_note}</p>}
+              <AuctionLine item={item} ready={data.auction_ready} />
+              {item.auction_status !== "VALID" && item.auction_status !== "PENDING" && item.auction_note && <p className="muted">{item.auction_note}</p>}
               <p className="footnote">暂无有效盘口，暂停信号。最近收盘 {fmtNumber(item.prev_close)} · 预案涨停价 {fmtNumber(item.limit_up_price)}</p>
               {item.risk_announcements.map(a => <a key={a.id} href={a.origin_url} target="_blank" rel="noreferrer" className="warning">{a.title}<ExternalLink /></a>)}
             </article>;
@@ -684,12 +700,7 @@ export default function WatchlistPage() {
                           (+{item.exact_limit_up_pct.toFixed(2)}%)
                         </span>
                       </span>
-                      <span>
-                        09:25 竞价{" "}
-                        <strong className={`font-num ${pctColorClass(item.auction_pct)}`}>
-                          {fmtSignedPct(item.auction_pct)}
-                        </strong>
-                      </span>
+                      <AuctionLine item={item} ready={data.auction_ready} />
                     </div>
 
                     {item.reason_tag && (
@@ -762,7 +773,7 @@ export default function WatchlistPage() {
 
                 {feedback?.planId === item.id && <div className="mt-3"><PlanFeedback message={feedback} /></div>}
                 {/* Warnings: Auction Note / Reverse Veto / Announcement Risks */}
-                {(item.auction_note || item.live.reverse_veto_reason || item.risk_announcements.length > 0) && (
+                {((!isAuctionPending && item.auction_note) || item.live.reverse_veto_reason || item.risk_announcements.length > 0) && (
                   <div className="mt-3 space-y-1.5">
                     {item.live.reverse_veto_reason && (
                       <div className="flex items-center gap-2 text-xs text-red-800 bg-red-50/90 border border-red-200/80 rounded-xl px-3 py-2 font-medium">
@@ -770,7 +781,7 @@ export default function WatchlistPage() {
                         <span>反向一票否决：{item.live.reverse_veto_reason}</span>
                       </div>
                     )}
-                    {item.auction_status !== "VALID" && item.auction_note && (
+                    {!isAuctionPending && item.auction_status !== "VALID" && item.auction_note && (
                       <div className="flex items-center gap-2 text-xs text-amber-900 bg-amber-50/90 border border-amber-200/80 rounded-xl px-3 py-2">
                         <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600" />
                         <span>09:25 竞价核对：{item.auction_note}</span>

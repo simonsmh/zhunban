@@ -17,7 +17,7 @@ import httpx
 from app.config import get_settings
 from app.services.adapters import (
     PRIOR_SAMPLE_LIMIT, PriorWinners, _enrich_kline_indicators, summarize_limit_pools,
-    tencent_prior_winners, usable_winner_quote, winner_codes,
+    tencent_prior_winners, trading_date_iso, usable_winner_quote, winner_codes,
 )
 
 logger = logging.getLogger(__name__)
@@ -41,6 +41,7 @@ class AuctionQuote:
     pct_change: float
     volume_ratio: float | None
     float_cap_yi: float | None
+    source: str = "扶摇竞价"
 
 
 def _number(value: Any) -> float | None:
@@ -59,6 +60,17 @@ def _shanghai_datetime(value: Any) -> datetime | None:
         return datetime.fromtimestamp(timestamp / 1000, tz=SHANGHAI)
     except (ValueError, OSError, OverflowError):
         return None
+
+
+def _same_session(data: dict[str, Any], day: date) -> bool:
+    # Some provider variants include a date in addition to the response stamp.
+    for field in ("trade_date", "date"):
+        if field in data and trading_date_iso(data[field]) != day.isoformat():
+            return False
+    if "date_ms" in data:
+        stamp = _shanghai_datetime(data["date_ms"])
+        return stamp is not None and stamp.date() == day
+    return True
 
 
 def _items(data: dict[str, Any]) -> list[dict[str, Any]]:
@@ -425,18 +437,15 @@ class FuyaoMarketData:
         return summarize_limit_pools(day, zt, zb, dt, changes, source="fuyao_pools")
 
     async def auction_quotes(
-        self, client: httpx.AsyncClient, codes: list[str]
+        self, client: httpx.AsyncClient, codes: list[str], *, issues: dict[str, str] | None = None,
     ) -> dict[str, AuctionQuote]:
-        if not self.enabled or not codes:
-            return {}
         now = datetime.now(SHANGHAI)
-        if now.time() < time(9, 25):
+        if not self.enabled or not codes or now.time() < AUCTION_END:
             return {}
-        symbols = {}
-        for code in dict.fromkeys(codes):
-            resolved = await self._resolve_symbol(client, code)
-            if resolved is not None:
-                symbols[resolved[0]] = code
+        # Watchlist entries are validated mainland main-board tickers. No serial
+        # /meta lookup per name in the short window before continuous trading.
+        symbols = {code + (".SH" if code.startswith("60") else ".SZ"): code
+                   for code in codes if re.fullmatch(r"(?:00[0-3]|60[0135])[0-9]{3}", code)}
         quotes = {}
         requested = list(symbols)
         for offset in range(0, len(requested), 100):
@@ -444,21 +453,33 @@ class FuyaoMarketData:
             data = await self._get(
                 client, "/api/a-share/auction/snapshot", {"thscodes": ",".join(batch), "stage": "final"},
             )
+            # timestamp is the assembly time, not a trade. Require the final
+            # auction fields themselves, never substitute last_price/open_price.
             received = _shanghai_datetime(data.get("timestamp"))
+            if not data:
+                continue
+            if issues is not None:
+                state = "not_ready" if data.get("data_status") == "not_ready" else "missing"
+                issues.update({symbols[symbol]: state for symbol in batch})
             if (
-                received is None or received.date() != now.date()
+                received is None or received.date() != now.date() or received.time() < AUCTION_END
+                or received > datetime.now(SHANGHAI) + timedelta(seconds=5)
+                or not _same_session(data, now.date())
                 or data.get("auction_phase") not in ("final", "closed")
                 or data.get("data_status") not in ("ready", "final")
             ):
                 continue
             for row in _items(data):
                 symbol = row.get("thscode")
-                if symbol not in batch:
+                if symbol not in batch or not _same_session(row, now.date()):
                     continue
                 previous = _number(row.get("pre_close_price"))
                 opening = _number(row.get("auction_price"))
                 pct = _number(row.get("auction_pct"))
-                if previous is None or previous <= 0 or opening is None or opening <= 0 or pct is None:
+                volume = _number(row.get("auction_volume"))
+                if (previous is None or previous <= 0 or opening is None or opening <= 0 or pct is None
+                        or ("auction_volume" in row and (volume is None or volume <= 0))
+                        or abs((opening / previous - 1) * 100 - pct) > 0.011):
                     continue
                 float_cap = _number(row.get("float_market_cap"))
                 quotes[symbols[symbol]] = AuctionQuote(

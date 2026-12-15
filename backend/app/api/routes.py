@@ -303,6 +303,10 @@ async def list_watchlist(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     )
     plans = list(res.scalars().all())
     now = datetime.now(MARKET_TIMEZONE)
+    auction_ready = today == now.date() and time(9, 25) <= now.time() < time(15)
+    auction_auto = get_settings().enable_live_upstream
+    if auction_ready and auction_auto:
+        market_service.auctions.request([p.stock_code for p in plans if p.auction_status == "PENDING"], now)
     market_service.request_orderbooks([p.stock_code for p in plans
         if not is_recent_book(market_service.live_orderbooks.get(p.stock_code), now)])
 
@@ -338,6 +342,21 @@ async def list_watchlist(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     items: list[dict[str, Any]] = []
     for idx, p in enumerate(plans):
         auction_pending = p.auction_status == "PENDING"
+        # Market observation is independent of the account's manual review.
+        observed = market_service.auctions.get(today, p.stock_code) if auction_pending and auction_ready else None
+        state = "checked"
+        if auction_pending:
+            state = observed.state if observed else "before"
+            if observed and not auction_auto and not observed.quote:
+                state = "manual"
+        quote = observed.quote if observed else None
+        auction = {
+            "auction_pct": quote.pct_change if quote else p.auction_pct,
+            "auction_vol_ratio": quote.volume_ratio if quote else p.auction_vol_ratio,
+            "auction_quote_state": state,
+            "auction_quote_source": quote.source if quote else None,
+            "auction_status": p.auction_status, "auction_note": p.auction_note,
+        }
         live_tick = market_service.build_watchlist_live_tick(
             stock_code=p.stock_code,
             stock_name=p.stock_name,
@@ -354,8 +373,7 @@ async def list_watchlist(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
                 "stock_name": p.stock_name, "sector": p.sector, "board_position": p.board_position,
                 "prev_close": float(p.prev_close), "limit_up_price": float(p.limit_up_price),
                 "exact_limit_up_pct": calc_exact_limit_up_pct(p.prev_close), "float_cap_yi": p.float_cap_yi,
-                "auction_pct": p.auction_pct, "auction_vol_ratio": p.auction_vol_ratio,
-                "auction_status": p.auction_status, "auction_note": p.auction_note,
+                **auction,
                 "trigger_mode": p.trigger_mode, "reason_tag": p.reason_tag, "reason_source": p.reason_source,
                 "is_active": p.is_active, "risk_announcements": risk_by_code.get(p.stock_code, []), "live": None,
             })
@@ -387,10 +405,7 @@ async def list_watchlist(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
                 "limit_up_price": float(tick.limit_up_price),
                 "exact_limit_up_pct": calc_exact_limit_up_pct(tick.prev_close),
                 "float_cap_yi": tick.float_cap_yi,
-                "auction_pct": p.auction_pct,
-                "auction_vol_ratio": p.auction_vol_ratio,
-                "auction_status": p.auction_status,
-                "auction_note": p.auction_note,
+                **auction,
                 "trigger_mode": p.trigger_mode,
                 "reason_tag": p.reason_tag,
                 "reason_source": p.reason_source,
@@ -424,7 +439,8 @@ async def list_watchlist(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
 
     return {
         "trade_date": today.isoformat() if today else None,
-        "auction_ready": today == now.date() and now.time() >= time(9, 25),
+        "auction_ready": auction_ready,
+        "auction_auto": auction_auto,
         "risk": asdict(risk),
         "effective_single_cap": effective_single_cap,
         "cooling_off_active": analytics["cooling_off_active"],
@@ -800,51 +816,33 @@ async def sync_auction_from_live_quotes(db: AsyncSession = Depends(get_db)) -> d
     plans = list(res.scalars().all())
     if not plans:
         return {"total": 0, "checked": 0, "volume_ratio_count": 0, "status": "empty", "results": []}
-    if now.time() < time(9, 25) or today != etf_board.plan_day():
+    if not time(9, 25) <= now.time() < time(15) or today != etf_board.plan_day():
         return {"total": len(plans), "checked": 0, "volume_ratio_count": 0, "status": "not_ready", "results": []}
 
-    codes = list(dict.fromkeys(normalize_stock_code(plan.stock_code) for plan in plans))
-    auction_quotes = await market_service.fetch_final_auction_quotes(codes)
-    needs_orderbook = [
-        code for code in codes if code not in auction_quotes
-        or auction_quotes[code].open_price >= calc_limit_up_price(auction_quotes[code].prev_close)
-    ]
-    orderbooks = await market_service.refresh_live_orderbooks(needs_orderbook, auction_date=today)
+    codes = [plan.stock_code for plan in plans]
+    # Reuse the scheduler/GET single flight. A slow backup may finish for the
+    # next poll, but cannot hold this POST beyond the frontend request budget.
+    jobs = market_service.auctions.request(codes, now)
+    if jobs:
+        await asyncio.wait(jobs, timeout=12)
+    if today != etf_board.plan_day():
+        return {"total": len(plans), "checked": 0, "volume_ratio_count": 0, "status": "not_ready", "results": []}
     results = []
     volume_ratio_count = 0
     for plan in plans:
-        code = normalize_stock_code(plan.stock_code)
-        quote = auction_quotes.get(code)
-        ob = orderbooks.get(code)
-        auction_book = ob if ob and ob.quote_at and ob.quote_at.time() < time(9, 30) else None
-        if quote is not None:
-            prev_close = quote.prev_close
-            lu = calc_limit_up_price(prev_close)
-            opened_at_limit = quote.open_price >= lu
-            if opened_at_limit and auction_book is None:
-                # A later order book cannot establish whether the auction was sealed.
-                continue
-            is_one_word = opened_at_limit and auction_book is not None and auction_book.ask1_amount_wan == 0.0
-            auction_pct = quote.pct_change
-            vol_ratio = quote.volume_ratio
-            float_cap_yi = quote.float_cap_yi
-            source = "扶摇竞价"
-        else:
-            if ob is None or ob.prev_close <= 0 or ob.reported_open_price is None:
-                continue
-            prev_close = ob.prev_close
-            lu = calc_limit_up_price(prev_close)
-            opened_at_limit = ob.reported_open_price >= lu
-            if opened_at_limit and auction_book is None:
-                continue
-            auction_pct = round(float(((ob.reported_open_price - prev_close) / prev_close) * Decimal("100")), 2)
-            is_one_word = opened_at_limit and auction_book is not None and auction_book.ask1_amount_wan == 0.0
-            vol_ratio = auction_book.vol_ratio if auction_book is not None else None
-            float_cap_yi = ob.reported_float_cap_yi
-            source = ob.source
-        plan.prev_close = prev_close
+        observed = market_service.auctions.get(today, plan.stock_code)
+        quote = observed.quote
+        if observed.state != "ready" or quote is None:
+            continue
+        lu = calc_limit_up_price(quote.prev_close)
+        if quote.open_price >= lu and observed.sealed is None:
+            continue
+        auction_pct, vol_ratio = quote.pct_change, quote.volume_ratio
+        is_one_word = observed.sealed is True
+        source = quote.source
+        plan.prev_close = quote.prev_close
         plan.limit_up_price = lu
-        plan.float_cap_yi = float_cap_yi or plan.float_cap_yi
+        plan.float_cap_yi = quote.float_cap_yi or plan.float_cap_yi
         status, note = evaluate_auction_snapshot(
             auction_pct=auction_pct,
             is_one_word_limit_up=is_one_word,
@@ -854,7 +852,7 @@ async def sync_auction_from_live_quotes(db: AsyncSession = Depends(get_db)) -> d
         plan.auction_vol_ratio = vol_ratio
         plan.auction_status = status
         plan.auction_note = f"实盘同步（{source}）：{note}"
-        plan.is_active = status in ("VALID", "WARN_HIGH_OPEN")
+        plan.is_active = plan.is_active and status in ("VALID", "WARN_HIGH_OPEN")
         if vol_ratio is not None:
             volume_ratio_count += 1
         results.append(

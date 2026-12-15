@@ -42,6 +42,7 @@ from app.services.adapters import (
     trading_date_iso,
     usable_winner_quote,
 )
+from app.services.auction import AuctionFeed
 from app.services.chart_cache import SharedChartCache
 from app.services.fuyao import AUCTION_END, MARKET_INDICES, AuctionQuote, FuyaoMarketData
 from app.services.fund_minutes import MINUTES as SESSION_MINUTES
@@ -274,6 +275,7 @@ class MarketDataService:
         self.em_breaker = UpstreamCircuitBreaker(fail_threshold=3, open_seconds=60.0)
         self.orderbook_tracker = OrderbookStateTracker()
         self._fuyao = FuyaoMarketData()
+        self.auctions = AuctionFeed(self)
         self.shared_chart_cache: SharedChartCache | None = None
         self._book_requests: TTLCache[str, bool] = TTLCache(maxsize=512, ttl=30)
         self._book_queue: set[str] = set()
@@ -675,7 +677,7 @@ class MarketDataService:
             return (
                 book.quote_at is not None
                 and book.quote_at.date() == auction_date
-                and book.quote_at.time() >= time(9, 25)
+                and time(9, 25) <= book.quote_at.time() < time(9, 30)
                 and book.reported_open_price is not None
                 and book.reported_open_price.is_finite()
                 and book.reported_open_price > 0
@@ -717,9 +719,11 @@ class MarketDataService:
 
             return fetched
 
-    async def fetch_final_auction_quotes(self, codes: list[str]) -> dict[str, AuctionQuote]:
+    async def fetch_final_auction_quotes(
+        self, codes: list[str], *, issues: dict[str, str] | None = None,
+    ) -> dict[str, AuctionQuote]:
         async with httpx.AsyncClient(verify=provider_tls()) as client:
-            return await self._fuyao.auction_quotes(client, codes)
+            return await self._fuyao.auction_quotes(client, codes, issues=issues)
 
     async def lookup_stock_quote(self, code: str) -> Optional[dict[str, Any]]:
         """On-demand real quote lookup (for Watchlist Add form auto-fill)."""
@@ -767,6 +771,7 @@ class MarketDataService:
                 logger.exception("Order book refresh failed")
 
     async def stop(self) -> None:
+        await self.auctions.stop()
         if self._book_worker and not self._book_worker.done():
             self._book_worker.cancel()
             await asyncio.gather(self._book_worker, return_exceptions=True)

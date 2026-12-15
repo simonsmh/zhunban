@@ -1,0 +1,291 @@
+"""Opening auction: isolated ASGI + in-memory SQL, no external calls or app database."""
+import asyncio
+from datetime import datetime, timedelta
+from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app import main
+from app.access import Access, WORKSPACE, browser_grant, current_access
+from app.api import routes
+from app.config import Settings
+from app.db.models import Base, WatchlistPlan
+from app.db.session import ScopedSession, get_db
+from app.engine.rules import RuleEngine
+from app.services import auction, fuyao, market_data
+from app.services.fuyao import AuctionQuote, SHANGHAI
+
+
+class Clock(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return cls.at.astimezone(tz) if tz else cls.at.replace(tzinfo=None)
+
+
+@pytest.fixture
+def market(monkeypatch):
+    Clock.at = datetime(2026, 12, 15, 9, 26, tzinfo=SHANGHAI)
+    for module in (auction, routes, main, fuyao, market_data):
+        monkeypatch.setattr(module, "datetime", Clock)
+    monkeypatch.setattr(routes.etf_board, "plan_day", lambda: Clock.at.date())
+    svc = market_data.MarketDataService(RuleEngine())
+    monkeypatch.setattr(routes, "market_service", svc)
+    monkeypatch.setattr(main, "market_service", svc)
+    monkeypatch.setattr(svc, "request_orderbooks", lambda codes: None)
+    monkeypatch.setattr(svc, "refresh_live_orderbooks", AsyncMock(return_value={}))
+    monkeypatch.setattr(svc, "fetch_final_auction_quotes", AsyncMock(return_value={}))
+    # No real clients or proxy credentials for the fallback tests.
+    for var in ("ALL_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(var, raising=False)
+        monkeypatch.delenv(var.lower(), raising=False)
+    return svc
+
+
+def quote(pct):
+    return AuctionQuote(Decimal(100), Decimal(100 + pct), pct, 1.5, 20)
+
+
+def book(stamp, opening=110, *, ask=0):
+    return SimpleNamespace(
+        stock_code="600519", quote_at=stamp, reported_prev_close=Decimal(100),
+        reported_open_price=Decimal(opening), current_price=Decimal(83), amount_wan=10,
+        source="tencent_l5", vol_ratio=2, reported_float_cap_yi=20,
+        asks=[SimpleNamespace(hands=ask)], bids=[SimpleNamespace(price=opening, hands=4)],
+    )
+
+
+@pytest.mark.asyncio
+async def test_background_scheduler_then_get_then_manual_review(market, monkeypatch):
+    # No page is open at 09:25. The scheduler must fetch for authorized, pending rows,
+    # not grant a signal, create a position or modify the user's plan.
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, sync_session_class=ScopedSession, expire_on_commit=False)
+    access = Access(browser_grant("A" * 43))
+
+    async def db_override():
+        async with factory(info={"access": current_access.get()}) as db:
+            yield db
+
+    monkeypatch.setattr(main, "short_accounts", AsyncMock(return_value={access.account: access}))
+    monkeypatch.setattr(main, "scoped_session", lambda a: factory(info={"access": a}))
+    monkeypatch.setattr(main.push_service, "enqueue", AsyncMock())
+    market.fetch_final_auction_quotes.return_value = {"600519": quote(0)}
+    app = main.create_app()
+    app.dependency_overrides[get_db] = db_override
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
+                                     cookies={WORKSPACE: "A" * 43}) as client:
+            Clock.at = Clock.at.replace(minute=24)
+            r = await client.post("/api/watchlist", json={
+                "stock_code": "1.600519", "stock_name": "测试", "prev_close": 100, "float_cap_yi": 20,
+            })
+            assert r.status_code == 200, r.text
+            before = (await client.get("/api/watchlist")).json()
+            assert not before["auction_ready"] and before["items"][0]["auction_quote_state"] == "before"
+            await main._scheduled_auction_tick()
+            market.fetch_final_auction_quotes.assert_not_awaited()
+            Clock.at = Clock.at.replace(minute=25)
+            await main._scheduled_auction_tick()
+            assert market.auctions._tasks
+            await asyncio.gather(*set(market.auctions._tasks.values()))
+            await main._scheduled_auction_tick()
+            market.fetch_final_auction_quotes.assert_awaited_once()
+            main.push_service.enqueue.assert_not_awaited()
+            async with factory(info={"access": access}) as db:
+                stored = (await db.scalars(select(WatchlistPlan))).one()
+                assert stored.auction_status == "PENDING" and stored.auction_pct is None
+            item = (await client.get("/api/watchlist")).json()["items"][0]
+            assert item["auction_pct"] == 0 and item["auction_quote_state"] == "ready"
+            assert item["auction_status"] == "PENDING" and item["live"] is None
+            # No record or personal scope can spill into a second workspace.
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as other:
+                assert (await other.get("/api/watchlist")).json()["items"] == []
+            result = (await client.post("/api/watchlist/sync-auction")).json()
+            assert result["status"] == "complete" and result["checked"] == 1
+            item = (await client.get("/api/watchlist")).json()["items"][0]
+            assert item["auction_status"] == "VALID" and item["auction_quote_state"] == "checked"
+            market.fetch_final_auction_quotes.assert_awaited_once()
+            # A new intraday entry is also requested by GET, without a scheduler tick.
+            r = await client.post("/api/watchlist", json={
+                "stock_code": "000001.SZ", "stock_name": "测试二", "prev_close": 100, "float_cap_yi": 20,
+            })
+            assert r.status_code == 200
+            market.fetch_final_auction_quotes.return_value = {"000001": quote(-4)}
+            await client.get("/api/watchlist")
+            await asyncio.gather(*set(market.auctions._tasks.values()))
+            added = (await client.get("/api/watchlist")).json()["items"][1]
+            assert added["auction_pct"] == -4 and added["auction_status"] == "PENDING"
+            assert market.fetch_final_auction_quotes.await_count == 2
+            reviewed = (await client.post("/api/watchlist/sync-auction")).json()
+            assert reviewed["results"][1]["status"] == "EXCLUDED_LOW_OPEN"
+    finally:
+        await market.stop()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_deduplicate_and_backoff_then_retry_and_daily_rollover(market, monkeypatch):
+    timer = [0]
+    monkeypatch.setattr(auction, "monotonic", lambda: timer[0])
+    feed = market.auctions
+    jobs = feed.request(["1.600519", "600519.SH", "SH600519", "600519", "000001"], Clock.at)
+    assert jobs == feed.request(["600519"], Clock.at)
+    assert feed.get(Clock.at.date(), "600519").state == "loading"
+    await asyncio.gather(*jobs)
+    assert market.fetch_final_auction_quotes.await_args.args[0] == ["600519", "000001"]
+    assert feed.get(Clock.at.date(), "600519").state == "failed"
+    assert not feed.request(["600519"], Clock.at)
+    timer[0] = 21
+    market.fetch_final_auction_quotes.return_value = {"600519": quote(1)}
+    await asyncio.gather(*feed.request(["600519"], Clock.at))
+    assert feed.get(Clock.at.date(), "600519").quote.pct_change == 1
+    timer[0] = 3600
+    assert not feed.request(["600519"], Clock.at)
+    Clock.at += timedelta(days=1)
+    assert not feed.get(Clock.at.date(), "600519").quote
+    assert feed.request(["600519"], Clock.at)
+    await market.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hhmm", [(9, 24), (15, 0), (20, 0)])
+async def test_scheduler_skips_outside_target_session(market, monkeypatch, hhmm):
+    monkeypatch.setattr(main, "short_accounts", AsyncMock(return_value={}))
+    Clock.at = Clock.at.replace(hour=hhmm[0], minute=hhmm[1])
+    await main._scheduled_auction_tick()
+    Clock.at = Clock.at.replace(hour=9, minute=25)
+    monkeypatch.setattr(routes.etf_board, "plan_day", lambda: Clock.at.date() + timedelta(days=1))
+    await main._scheduled_auction_tick()
+    main.short_accounts.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("offset", [-1440, -2, 1, 4, 200])
+async def test_reject_wrong_day_pre_final_future_and_continuous_books(market, offset):
+    market.refresh_live_orderbooks.return_value = {"600519": book(Clock.at + timedelta(minutes=offset), 101)}
+    await asyncio.gather(*market.auctions.request(["600519"], Clock.at))
+    assert market.auctions.get(Clock.at.date(), "600519").quote is None
+
+
+@pytest.mark.asyncio
+async def test_real_window_book_uses_reported_open_not_current_price(market):
+    market.refresh_live_orderbooks.return_value = {"600519": book(Clock.at, 101)}
+    await asyncio.gather(*market.auctions.request(["600519"], Clock.at))
+    result = market.auctions.get(Clock.at.date(), "600519")
+    assert result.state == "ready" and result.quote.pct_change == 1 and result.quote.volume_ratio == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ask", [0, 4])
+async def test_capture_limit_book_before_continuous_trading(market, ask):
+    market.fetch_final_auction_quotes.return_value = {"600519": quote(10)}
+    market.refresh_live_orderbooks.return_value = {"600519": book(Clock.at, ask=ask)}
+    await asyncio.gather(*market.auctions.request(["600519"], Clock.at))
+    Clock.at = Clock.at.replace(hour=13)
+    assert not market.auctions.request(["600519"], Clock.at)
+    held = market.auctions.get(Clock.at.date(), "600519")
+    assert held.state == "ready" and held.sealed is (ask == 0)
+
+
+@pytest.mark.asyncio
+async def test_book_timeout_cannot_discard_final_price(market):
+    market.fetch_final_auction_quotes.return_value = {"600519": quote(10)}
+    market.refresh_live_orderbooks.side_effect = httpx.ReadTimeout("timeout")
+    await asyncio.gather(*market.auctions.request(["600519"], Clock.at))
+    result = market.auctions.get(Clock.at.date(), "600519")
+    assert result.state == "needs_book" and result.quote.pct_change == 10
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("rows", "state"), [
+    (["2026-12-15 09:25,101,101,0,100", "2026-12-15 09:26,101,101,50,101"], "ready"),
+    (["2026-12-15 09:25,101,101,50,101"], "ready"),
+    (["2026-12-14 09:25,101,101,50,101"], "missing"),
+    (["2026-12-15 09:25,101,101,0,100", "2026-12-15 09:30,101,101,50,101"], "missing"),
+    (["2026-12-15 09:25,101,101,1,101", "2026-12-15 09:26,100,100,2,100"], "missing"),
+    (None, "failed"),
+])
+async def test_late_backup_requires_a_dated_executed_print(market, rows, state):
+    def respond(request):
+        assert request.url.params["iscca"] == "1" and request.url.params["secid"] == "1.600519"
+        if not rows:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"data": {"code": "600519", "market": 1, "preClose": 100, "trends": rows}})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        result = await auction.dated_print(client, "600519", Clock.at.date())
+    assert result.state == state
+    if state == "ready":
+        assert result.quote.pct_change == 1 and result.quote.volume_ratio is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "state"), [(200, "not_ready"), (429, "failed"), (401, "failed")])
+async def test_provider_unavailable_vs_not_ready_and_batching(market, monkeypatch, status, state):
+    monkeypatch.setattr(fuyao, "get_settings", lambda: Settings(hithink_finance_api_key="fixture"))
+    batches = []
+    def respond(request):
+        assert request.url.path == "/api/a-share/auction/snapshot"
+        assert request.url.params["stage"] == "final"
+        batches.append(request.url.params["thscodes"].split(","))
+        return httpx.Response(status, json={"code": 0, "data": {"data_status": "not_ready"}})
+    issues = {}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        codes = ["600519", "000001", "600519"] + [f"601{i:03d}" for i in range(100)]
+        rows = await fuyao.FuyaoMarketData().auction_quotes(client, codes, issues=issues)
+    assert not rows and issues.get("600519", "failed") == state
+    assert batches[0][:2] == ["600519.SH", "000001.SZ"]
+    assert [len(b) for b in batches] == ([100] if status == 429 else [100, 2])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("offset", "patch"), [
+    (-1440, {}), (-2, {}), (1440, {}), (0, {"trade_date": "20261214"}),
+    (0, {"thscode": "600519.SZ"}), (0, {"auction_volume": 0}),
+    (0, {"auction_price": None, "open_price": 101, "last_price": 101}),
+    (0, {"auction_pct": 8}), (0, {"pre_close_price": 0}),
+])
+async def test_final_requires_same_session_matching_symbol_and_consistent_values(market, monkeypatch, offset, patch):
+    monkeypatch.setattr(fuyao, "get_settings", lambda: Settings(hithink_finance_api_key="fixture"))
+    stamp = int((Clock.at + timedelta(minutes=offset)).timestamp() * 1000)
+    def respond(request):
+        row = {"thscode": "600519.SH", "auction_price": 101, "pre_close_price": 100, "auction_pct": 1, **patch}
+        return httpx.Response(200, json={"code": 0, "data": {
+            "timestamp": stamp, "auction_phase": "closed", "data_status": "final", "item": [row],
+        }})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        assert not await fuyao.FuyaoMarketData().auction_quotes(client, ["600519"])
+
+
+@pytest.mark.asyncio
+async def test_late_fetch_ignores_regular_book_and_respects_backup_throttle(market, monkeypatch):
+    Clock.at = Clock.at.replace(hour=13, minute=55)
+    market.live_orderbooks["600519"] = book(Clock.at, 101)
+    backup = AsyncMock(return_value=auction.Evidence("throttled"))
+    monkeypatch.setattr(auction, "dated_print", backup)
+    await asyncio.gather(*market.auctions.request(["600519", "600518", "600517", "600516"], Clock.at))
+    assert backup.await_count == 3
+    assert market.auctions.get(Clock.at.date(), "600519").state == "failed"
+    assert not market.auctions.get(Clock.at.date(), "600516").quote
+    market.refresh_live_orderbooks.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_late_limit_print_is_visible_without_auto_confirmation(market, monkeypatch):
+    Clock.at = Clock.at.replace(hour=13, minute=55)
+    market.live_orderbooks["600519"] = book(Clock.at, 110)
+    monkeypatch.setattr(auction, "dated_print", AsyncMock(return_value=auction.Evidence("ready", quote(10))))
+    await asyncio.gather(*market.auctions.request(["600519"], Clock.at))
+    evidence = market.auctions.get(Clock.at.date(), "600519")
+    assert evidence.state == "needs_book" and evidence.quote.pct_change == 10 and evidence.sealed is None
+    plan = SimpleNamespace(stock_code="600519", auction_status="PENDING", is_active=True)
+    db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(
+        scalars=lambda: SimpleNamespace(all=lambda: [plan]))), commit=AsyncMock())
+    assert (await routes.sync_auction_from_live_quotes(db))["checked"] == 0
+    assert plan.auction_status == "PENDING"
