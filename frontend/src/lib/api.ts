@@ -98,6 +98,20 @@ function getMarketKline(code: string, period: "day" | "intraday", isIndex = fals
   return response;
 }
 
+// Coalesce repeat clicks, but never retry a write after a lost response.
+const removingPlans = new Map<number, Promise<void>>();
+function deleteWatchlist(id: number) {
+  const pending = removingPlans.get(id);
+  if (pending) return pending;
+  const task = request<{ deleted: number }>(`/api/watchlist/${id}`, { method: "DELETE" })
+    .then(reply => {
+      if (reply?.deleted !== id) throw new Error("移出回执与预案不匹配");
+    })
+    .finally(() => removingPlans.delete(id));
+  removingPlans.set(id, task);
+  return task;
+}
+
 export const api = {
   getExitTracking: () => request<ExitTrackingProfile>("/api/portfolio/exit-tracking"),
   saveExitTracking: (parameters: ExitTrackingParameters) =>
@@ -158,10 +172,7 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(payload),
     }),
-  deleteWatchlist: (id: number) =>
-    request(`/api/watchlist/${id}`, {
-      method: "DELETE",
-    }),
+  deleteWatchlist,
 
   getPositions: () =>
     request<{ total_market_value: number | null; total_float_pnl: number | null; items: OpenPosition[] }>(

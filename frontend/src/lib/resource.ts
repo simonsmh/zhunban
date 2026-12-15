@@ -5,6 +5,7 @@ import { request } from "./api";
 import { chartBatchURL } from "./fundCharts";
 import { constrainedNetwork } from "./network";
 import type { News, Session } from "./investing";
+import type { WatchlistItem, WatchlistResponse } from "./types";
 import { readResearch, researchURL, type IncomingResearch } from "./research";
 
 type Snapshot = { data?: unknown; tag?: string; error?: string; stamp: number; busy?: boolean };
@@ -140,6 +141,25 @@ export function markResourcesOffline() {
   for (const [key, r] of resources) {
     if (key && r.listeners.size) publish(r, { error: "网络已断开，当前内容可能已过期" });
   }
+}
+
+// Only a matching receipt can remove a plan immediately. A forced refresh also
+// supersedes any GET started before the write. For a lost receipt or 404, let
+// the new list decide whether the original row still needs a warning.
+export async function reconcileWatchlistRemoval(plan: WatchlistItem, confirmed: boolean) {
+  const key = "/api/watchlist";
+  const r = get(key);
+  const current = () => r.current.data as WatchlistResponse | undefined;
+  const same = (row: WatchlistItem) =>
+    row.id === plan.id && row.stock_code === plan.stock_code && row.trade_date === plan.trade_date;
+  if (!confirmed) {
+    await refresh(key, true);
+    return current()?.items.some(same) ?? false;
+  }
+  const data = current();
+  if (data?.items.some(same)) publish(r, { data: { ...data, items: data.items.filter(row => !same(row)) } });
+  void refresh(key, true);
+  return false;
 }
 
 // New public headlines arrive after commit. Keep account-specific announcements and the same

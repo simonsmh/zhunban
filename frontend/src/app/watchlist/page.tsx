@@ -21,7 +21,7 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { auctionLabel } from "@/lib/auction";
-import { useResource, refresh, invalidate } from "@/lib/resource";
+import { reconcileWatchlistRemoval, useResource, refresh, invalidate } from "@/lib/resource";
 import { fmtAlertTime } from "@/lib/format";
 import { useMarket, useSession } from "@/components/MarketProvider";
 import { Heading, Segments } from "@/components/Investing";
@@ -35,6 +35,16 @@ const CANDIDATE_BATCH_STORAGE_KEY = "zhunban.watchlist.candidate-batch";
 const triggerModes = [["MODE_A_SWEEP", "A扫板"], ["MODE_B_SEAL", "B回封"]] as const;
 
 type PlanMessage = { text: string; warning?: boolean; recorded?: boolean; planId?: number };
+
+function removalProblem(error: unknown) {
+  const { status, detail, name } = (error ?? {}) as { status?: number; detail?: unknown; name?: string };
+  if (status === 404 && detail === "预案标的不存在") return "当前工作区找不到这条预案（404），请核对最新列表。";
+  if (status === 403 && detail === "请求来源未授权") return "当前访问来源未获授权（403），请从原站点打开。";
+  if (status === 401 || status === 403) return `请核对当前账号的预案写入权限（${status}）。`;
+  if (status === 405) return "服务未接受移出请求（405），请检查接口配置。";
+  if (name === "TimeoutError") return "移出请求超时，请核对最新列表后再试。";
+  return `未确认移出结果${status ? "（HTTP " + status + "）" : ""}，请核对最新列表后再试。`;
+}
 
 function PlanFeedback({ message }: { message: PlanMessage }) {
   return <div role="status" className={`flex flex-wrap items-center gap-2 px-4 py-2.5 rounded-xl border text-xs font-semibold animate-enter ${message.warning ? "bg-amber-50 border-amber-200 text-amber-800" : "bg-emerald-50 border-emerald-200 text-emerald-800"}`}>
@@ -155,6 +165,7 @@ export default function WatchlistPage() {
   const [lookingUp, setLookingUp] = useState(false);
   const [expandedL5, setExpandedL5] = useState<Record<number, boolean>>({});
   const [feedback, setFeedback] = useState<PlanMessage | null>(null);
+  const [removals, setRemovals] = useState<Record<number, true | string | undefined>>({});
   const [symbolMatches, setSymbolMatches] = useState<Array<{ stock_code: string; stock_name: string }>>([]);
   const [candidates, setCandidates] = useState<WatchlistCandidatesResponse | null>(null);
   const [candidatesLoading, setCandidatesLoading] = useState(true);
@@ -297,12 +308,31 @@ export default function WatchlistPage() {
     } catch { setFeedback({ text: "模式未更新，请重试。", warning: true, planId: item.id }); }
   };
 
-  const handleDelete = async (id: number) => {
+  const handleDelete = async (item: WatchlistItem) => {
+    const { id, stock_code } = item;
+    if (!writable || removals[id] === true) return;
+    setRemovals(prev => ({ ...prev, [id]: true }));
     if (feedback?.planId === id && feedback.warning) setFeedback(null);
+    let problem: string | undefined;
     try {
       await api.deleteWatchlist(id);
-      await Promise.all([load(), loadCandidates(), refreshOverview()]);
-    } catch { setFeedback({ text: "删除失败，请核对预案。", warning: true, planId: id }); }
+    } catch (error) {
+      problem = removalProblem(error);
+      const status = (error as { status?: number } | null)?.status;
+      if (status === 401 || status === 403 || status === 404) invalidate("/api/session");
+    }
+    if (!problem) {
+      setCandidates(prev => prev && { ...prev, items: prev.items.map(row =>
+        row.stock_code === stock_code ? { ...row, in_watchlist: false } : row) });
+    }
+    void Promise.allSettled([loadCandidates(), refreshOverview()]);
+    const stillListed = await reconcileWatchlistRemoval(item, !problem);
+    setRemovals(prev => {
+      const next = { ...prev };
+      if (stillListed && problem) next[id] = problem;
+      else delete next[id];
+      return next;
+    });
   };
 
   const handleSyncAuction = async () => {
@@ -622,11 +652,16 @@ export default function WatchlistPage() {
             <a className="text-btn" href="#candidate-heading">返回候选列表</a>
           </div>
           {data.items.map((item) => {
+            const removal = removals[item.id];
+            const removing = removal === true;
+            const warning = typeof removal === "string" && <PlanFeedback message={{ text: removal, warning: true }} />;
             if (!item.live) return <article key={item.id} id={"plan-" + item.id} tabIndex={-1} className="panel plan-item">
               <div className="row-between">
                 <strong>{item.stock_name} · {item.stock_code}</strong>
-                {writable && <button type="button" className="text-btn" disabled={!writable} onClick={() => handleDelete(item.id)}>移出预案</button>}
+                {writable && <button type="button" className="text-btn" disabled={removing} aria-busy={removing}
+                  onClick={() => handleDelete(item)}>{removing ? "移出中…" : "移出预案"}</button>}
               </div>
+              {warning}
               {feedback?.planId === item.id && <PlanFeedback message={feedback} />}
               <AuctionLine item={item} ready={data.auction_ready} />
               {item.auction_status !== "VALID" && item.auction_status !== "PENDING" && item.auction_note && <p className="muted">{item.auction_note}</p>}
@@ -639,7 +674,7 @@ export default function WatchlistPage() {
             const isExcluded =
               item.auction_status === "EXCLUDED_ONE_WORD" || item.auction_status === "EXCLUDED_LOW_OPEN";
             const isAuctionPending = item.auction_status === "PENDING";
-            const canTrigger = eligible(item);
+            const canTrigger = !removing && eligible(item);
             const progressToLimit = Math.min(
               100,
               Math.max(0, ((item.live.pct_change + 10) / (item.exact_limit_up_pct + 10)) * 100)
@@ -754,23 +789,24 @@ export default function WatchlistPage() {
                       </button>
 
                       <div className="flex items-center gap-1.5">
-                        <fieldset disabled={!writable}>
+                        <fieldset disabled={!writable || removing}>
                           <Segments label={item.stock_name + "触发模式"} value={item.trigger_mode} items={triggerModes}
                             set={mode => void handleToggleMode(item, mode)} />
                         </fieldset>
                         <button
                           type="button"
-                          disabled={!writable} onClick={() => handleDelete(item.id)}
-                          className="icon-btn"
-                          title="移出预案池"
+                          disabled={!writable || removing} onClick={() => handleDelete(item)}
+                          className="icon-btn" aria-busy={removing}
+                          title={removing ? "移出中…" : "移出预案池"}
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          {removing ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
                         </button>
                       </div>
                     </div>
                   </div>
                 </div>
 
+                {warning}
                 {feedback?.planId === item.id && <div className="mt-3"><PlanFeedback message={feedback} /></div>}
                 {/* Warnings: Auction Note / Reverse Veto / Announcement Risks */}
                 {((!isAuctionPending && item.auction_note) || item.live.reverse_veto_reason || item.risk_announcements.length > 0) && (
