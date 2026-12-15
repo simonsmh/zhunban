@@ -608,3 +608,16 @@ body:has(.lab-sheet[open]) { overflow:hidden; }
   .diff-valuation .row-between { gap:6px; }
   .diff-valuation strong span { display:none; }
 }
+
+.lab-balance-entry {
+  display:flex; align-items:center; gap:8px 14px; min-height:43px; padding:9px 14px;
+  color:#23439b; background:#eaf0ff; border-radius:9px; font-size:var(--text-ui);
+}
+.lab-balance-entry:hover { background:#e1eaff; }
+.lab-balance-entry strong { white-space:nowrap; }
+.lab-balance-entry span { color:#425477; }
+.lab-balance-entry svg { margin-left:auto; width:17px; height:17px; flex:none; }
+@media (max-width:565px) {
+  .lab-balance-entry { padding:8px 10px; gap:8px; font-size:var(--text-note); }
+  .lab-balance-entry span { font-size:var(--text-micro); }
+}

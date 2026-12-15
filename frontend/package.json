@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "test:balance": "node --experimental-strip-types --test tests/balanceStudy.test.mjs",
     "test:etf": "node --experimental-strip-types --test tests/fundDirectory.test.mjs"
   },
   "dependencies": {
