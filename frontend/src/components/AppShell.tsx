@@ -6,7 +6,7 @@ import Link from "@/components/WorkspaceLink";
 import { usePathname, useRouter } from "next/navigation";
 import {
   Scale, Bell, Bookmark, ChartNoAxesColumnIncreasing, ChartNoAxesColumn, ChevronRight, Flame, Layers, Layers3, List, LoaderCircle, ChartSpline,
-  LogOut, Menu, ShieldCheck, ShieldAlert, TrendingUp, X, type LucideIcon,
+  LogOut, Menu, ScrollText, ShieldCheck, ShieldAlert, TrendingUp, X, type LucideIcon,
 } from "lucide-react";
 import { SearchControl, WorkspaceFinder } from "./WorkspaceFinder";
 import { SmallScreenNav } from "./SmallScreenNav";
@@ -31,12 +31,14 @@ const navigation: (Route & { children?: Route[] })[] = [
   { href: "/backtest", name: "涨停回测", icon: ChartNoAxesColumn },
   { href: "/news", name: "消息中心", icon: Bell, mobile: "消息" },
   { href: "/alerts", name: "提醒订阅", icon: Bookmark },
+  { href: "/logs", name: "日志", icon: ScrollText },
 ];
 const routes = navigation.flatMap(route => [route, ...(route.children ?? [])]);
 const restricted = ["/portfolio", "/watchlist", "/backtest"];
 const scroll = new Map<number | string, number>();
 
 function accessRequired(path: string, session: Session | undefined) {
+  if (path === "/logs") return false;
   if (!session) return true;
   if (!session.account && !session.public_market) return true;
   if (restricted.includes(path)) return !session.strategies.includes("short");
@@ -183,7 +185,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   return (
     <div className="workspace" onClick={section}>
       <a href="#workspace-main" className="skip-nav">跳到主要内容</a>
-      <WorkspaceFinder routes={routes.filter(r=> !accessRequired(r.href, session))} go={find}
+      <WorkspaceFinder routes={routes.filter(r=> (!session && pathname === "/logs") || !accessRequired(r.href, session))} go={find}
         funds={!accessRequired("/etf", session)}/>
       <SmallScreenNav open={showMenu} setOpen={setMenu} trigger={menuToggle}>
       <aside className={`rail ${showMenu ? "expanded" : ""}`}>
@@ -197,7 +199,8 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>}
         </div>)}</nav>
         <footer>
-          <div><i className={wsConnected ? "connected" : ""} />{wsConnected ? "消息通道已连接" : session && !session.account && !session.public_market ? "待账户授权" : "消息通道连接中"}</div>
+          {!session && pathname === "/logs" ? <div><ShieldCheck aria-hidden />只读日志</div> :
+          <div><i className={wsConnected ? "connected" : ""} />{wsConnected ? "消息通道已连接" : session && !session.account && !session.public_market ? "待账户授权" : "消息通道连接中"}</div>}
           {session?.browser_workspace ? <span className="browser-note">记录仅限本浏览器</span> :
             session && <button onClick={askAccess}><ShieldCheck />{session.account || "只读访问"}</button>}
         </footer>

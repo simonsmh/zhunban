@@ -14,6 +14,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  ScrollText,
   ShieldBan,
   Trash2,
   X,
@@ -118,6 +119,7 @@ function PlanStatus({ data, writable, canRecord, ready, marketBlocked }: {
           "正在等待账户和市场风控核验。"}
         竞价、盘口和风控通过后才能记录持仓，不会下单。
       </>}
+      {" "}<Link className="text-btn" href="/logs" prefetch={false}><ScrollText aria-hidden />查看竞价日志</Link>
     </p>
     <Suspense fallback={null}><PlanAnchor items={data.items} /></Suspense>
   </section>;

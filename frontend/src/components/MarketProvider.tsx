@@ -31,7 +31,11 @@ interface MarketContextValue {
 
 const MarketContext = createContext<MarketContextValue | null>(null);
 export function useSession() {
-  return useResource<Session>("/api/session", 60000);
+  // A direct diagnostics visit must not open a workspace or a market socket.
+  // Keep an existing workspace connected when navigating from another screen.
+  const path = usePathname();
+  const [logEntry] = useState(path === "/logs");
+  return useResource<Session>(logEntry && path === "/logs" ? "" : "/api/session", 60000);
 }
 
 function newer(next: MarketOverview, prev: MarketOverview | null) {
@@ -40,8 +44,9 @@ function newer(next: MarketOverview, prev: MarketOverview | null) {
 
 export function MarketProvider({ children }: { children: React.ReactNode }) {
   // Fetch identity and, on the overview route, only the permitted first-paint fields.
-  const [entry] = useState(sessionEntry(usePathname()));
-  preload(API_BASE + entry, { as: "fetch", crossOrigin: "use-credentials" });
+  const path = usePathname();
+  const [entry] = useState(path === "/logs" ? "" : sessionEntry(path));
+  if (entry) preload(API_BASE + entry, { as: "fetch", crossOrigin: "use-credentials" });
   const [overview, setOverview] = useState<MarketOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [apiError, setApiError] = useState<string | null>(null);
