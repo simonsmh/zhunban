@@ -36,6 +36,7 @@ from app.config import get_settings
 from app.access import Access, auth_router, current_access, identify, public_workspace, remember_browser
 from app.db.models import AlertHistory, NewsEvent, Position, PushSubscription, TradeLog, WatchlistCandidateBatch, WatchlistPlan
 from app.db.position_tracking import get_exit_tracking_parameters, save_exit_tracking_parameters
+from app.db.scheduled import remember_auction
 from app.db.session import scoped_session, get_db
 from app.engine.calculator import (
     calc_effective_single_pos_cap,
@@ -296,7 +297,7 @@ async def get_market_kline(
 
 
 @router.get("/api/watchlist")
-async def list_watchlist(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+async def list_watchlist(tasks: BackgroundTasks, db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     today = etf_board.plan_day()
     res = await db.execute(
         select(WatchlistPlan).where(WatchlistPlan.trade_date == today).order_by(WatchlistPlan.id.asc())
@@ -305,8 +306,11 @@ async def list_watchlist(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     now = datetime.now(MARKET_TIMEZONE)
     auction_ready = today == now.date() and time(9, 25) <= now.time() < time(15)
     auction_auto = get_settings().enable_live_upstream
+    if today and auction_auto and any(p.is_active and p.auction_status == "PENDING" for p in plans):
+        tasks.add_task(remember_auction, current_access.get(), today, now)
     if auction_ready and auction_auto:
-        market_service.auctions.request([p.stock_code for p in plans if p.auction_status == "PENDING"], now)
+        market_service.auctions.request([p.stock_code for p in plans if p.auction_status == "PENDING"],
+                                        now, source="page")
     market_service.request_orderbooks([p.stock_code for p in plans
         if not is_recent_book(market_service.live_orderbooks.get(p.stock_code), now)])
 
@@ -497,7 +501,10 @@ async def _save_watchlist_plan(db: AsyncSession, new_plan: WatchlistPlan) -> tup
         if new_plan.trade_date != _plan_day():
             raise HTTPException(status_code=409, detail="北京时间日期已切换，请刷新后重试")
         stored = await _stage_watchlist_plans(db, new_plan.trade_date, [new_plan])
-    return stored[0]
+    plan, duplicate = stored[0]
+    if plan.is_active and plan.auction_status == "PENDING":
+        await remember_auction(current_access.get(), plan.trade_date, datetime.now(MARKET_TIMEZONE))
+    return plan, duplicate
 
 
 def _watchlist_candidates(today: date) -> tuple[date | None, dict[str, dict[str, Any]], str]:
@@ -681,6 +688,7 @@ async def _run_candidate_batch(batch_id: str, access: Access) -> None:
                 logger.exception("Unable to prepare watchlist batch %s", batch_id)
                 await db.rollback()
 
+        stored = []
         async with db.begin():
             await _lock_watchlist_writes(db)
             batch = await db.get(WatchlistCandidateBatch, batch_id, with_for_update=True)
@@ -698,6 +706,8 @@ async def _run_candidate_batch(batch_id: str, access: Access) -> None:
                 results.get(code, {"stock_code": code, "error": error}) for code in codes
             ], ensure_ascii=False)
         if plans:
+            if any(p.is_active and p.auction_status == "PENDING" for p, _ in stored):
+                await remember_auction(access, day, datetime.now(MARKET_TIMEZONE))
             await ws_manager.account_changed(access, "watchlist")
 
 
@@ -794,6 +804,8 @@ async def update_watchlist_plan(
     if body.reason_tag is not None:
         plan.reason_tag = body.reason_tag
     await db.commit()
+    if plan.is_active and plan.auction_status == "PENDING" and plan.trade_date == etf_board.plan_day():
+        await remember_auction(current_access.get(), plan.trade_date, datetime.now(MARKET_TIMEZONE))
     return {"id": plan.id, "trigger_mode": plan.trigger_mode, "is_active": plan.is_active}
 
 
@@ -822,7 +834,7 @@ async def sync_auction_from_live_quotes(db: AsyncSession = Depends(get_db)) -> d
     codes = [plan.stock_code for plan in plans]
     # Reuse the scheduler/GET single flight. A slow backup may finish for the
     # next poll, but cannot hold this POST beyond the frontend request budget.
-    jobs = market_service.auctions.request(codes, now)
+    jobs = market_service.auctions.request(codes, now, source="manual")
     if jobs:
         await asyncio.wait(jobs, timeout=12)
     if today != etf_board.plan_day():

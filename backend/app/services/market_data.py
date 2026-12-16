@@ -42,7 +42,7 @@ from app.services.adapters import (
     trading_date_iso,
     usable_winner_quote,
 )
-from app.services.auction import AuctionFeed
+from app.services.auction import AuctionFeed, opening_book
 from app.services.chart_cache import SharedChartCache
 from app.services.fuyao import AUCTION_END, MARKET_INDICES, AuctionQuote, FuyaoMarketData
 from app.services.fund_minutes import MINUTES as SESSION_MINUTES
@@ -674,14 +674,10 @@ class MarketDataService:
                 return False
             if auction_date is None:
                 return True
-            return (
-                book.quote_at is not None
-                and book.quote_at.date() == auction_date
-                and time(9, 25) <= book.quote_at.time() < time(9, 30)
-                and book.reported_open_price is not None
-                and book.reported_open_price.is_finite()
-                and book.reported_open_price > 0
-            )
+            # Apply the same evidence requirements before advancing the
+            # vendor chain, or an empty first response can mask a good fallback.
+            at = datetime.now(MARKET_TIMEZONE)
+            return at.date() == auction_date and opening_book(book, book.stock_code, at)
 
         async with self._get_lock('ob'):
             fetched: dict[str, LiveOrderbookSnapshot] = {}
@@ -710,7 +706,10 @@ class MarketDataService:
             for code, ob in list(fetched.items()):
                 prior = self.live_orderbooks.get(code)
                 if prior and prior.quote_at and (not ob.quote_at or ob.quote_at < prior.quote_at):
-                    fetched.pop(code)
+                    # Return genuine earlier auction evidence to its caller
+                    # but never rewind the live book or its intraday tracker.
+                    if auction_date is None:
+                        fetched.pop(code)
                     continue
                 self.live_orderbooks[code] = ob
                 self.live_orderbook_meta[code] = (self.orderbook_tracker.update(

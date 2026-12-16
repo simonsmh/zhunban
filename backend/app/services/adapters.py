@@ -400,7 +400,7 @@ async def fetch_eastmoney_orderbook_single(
             reported_float_cap_yi=float_cap_yi,
         )
     except Exception as exc:
-        logger.debug("EastMoney L5 fetch failed for %s: %s", code, exc)
+        logger.debug("EastMoney L5 fetch failed: %s", type(exc).__name__)
         return None
 
 
@@ -505,7 +505,7 @@ async def fetch_tencent_orderbooks_batch(
             )
         return results
     except Exception as exc:
-        logger.debug("Tencent batch L5 fetch failed: %s", exc)
+        logger.debug("Tencent batch L5 fetch failed: %s", type(exc).__name__)
         return {}
 
 
@@ -598,7 +598,7 @@ async def fetch_sina_orderbooks_batch(
             )
         return results
     except Exception as exc:
-        logger.debug("Sina batch L5 fetch failed: %s", exc)
+        logger.debug("Sina batch L5 fetch failed: %s", type(exc).__name__)
         return {}
 
 

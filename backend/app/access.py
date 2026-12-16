@@ -58,7 +58,9 @@ def public_workspace() -> bool:
 
 # Only run scheduled work for recently active browsers. The opaque cookie restores the same
 # records across restarts. There is no shared guest account or client-supplied account ID.
-_browsers: TTLCache[str, Grant] = TTLCache(maxsize=256, ttl=24 * 3600)
+BROWSER_LIMIT = 256
+BROWSER_TTL = 24 * 3600
+_browsers: TTLCache[str, Grant] = TTLCache(maxsize=BROWSER_LIMIT, ttl=BROWSER_TTL)
 
 
 def grants() -> tuple[Grant, ...]:

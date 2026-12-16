@@ -24,7 +24,7 @@ from app.db.datasets import read_dataset, save_dataset
 from app.db.market_archive import archived_pools
 from app.db.models import Position, WatchlistPlan
 from app.db.position_tracking import get_exit_tracking_parameters
-from app.db.scheduled import recipients
+from app.db.scheduled import auction_targets, expire_auction_leases, recipients
 from app.db.session import AsyncSessionLocal, init_db, scoped_session
 from app.engine.calculator import calc_effective_single_pos_cap
 from app.engine.position_tracking import exit_tracking_blocker, is_exit_tracking_time
@@ -97,20 +97,33 @@ async def _scheduled_market_tick(*, force: bool = False) -> None:
         await save_dataset(MARKET_KEY, asdict(snap))
 
 
-async def _scheduled_auction_tick() -> None:
-    # Collect codes only, not entire unreviewed plans in the 2s signal loop.
+async def _scheduled_auction_tick(*, retry: bool = False) -> None:
     now = datetime.now(MARKET_TIMEZONE)
-    if not time(9, 25) <= now.time() < time(15) or etf_board.plan_day() != now.date():
+    source = "retry" if retry else "scheduled"
+    if not time(9, 25) <= now.time() < time(15) or now.weekday() >= 5:
         return
-    pending = set()
-    for access in (await short_accounts(now.date())).values():
-        async with scoped_session(access) as db:
-            pending.update(await db.scalars(select(WatchlistPlan.stock_code).where(
-                WatchlistPlan.trade_date == now.date(), WatchlistPlan.is_active.is_(True),
-                WatchlistPlan.auction_status == "PENDING",
-            )))
-    if pending:
-        market_service.auctions.request(sorted(pending), now)
+    try:
+        if not retry and now.time() >= time(9, 30):
+            outcome = "outside_window"
+        elif etf_board.plan_day() != now.date():
+            outcome = "calendar_skip"
+        else:
+            codes = await auction_targets(now)
+            if codes:
+                market_service.auctions.request(codes, now, source=source)
+                return
+            outcome = "no_scope" if codes is None else "no_pending"
+    except Exception:
+        # No SQL parameters, exceptions or account identifiers in collection logs.
+        logger.warning("auction_dispatch source=%s at=%s outcome=scan_error queued=0",
+                       source, now.isoformat(timespec="seconds"))
+        return
+    logger.info("auction_dispatch source=%s at=%s outcome=%s queued=0",
+                source, now.isoformat(timespec="seconds"), outcome)
+
+
+async def _expire_auction_hints() -> None:
+    await expire_auction_leases(datetime.now(MARKET_TIMEZONE))
 
 
 async def _scheduled_orderbook_tick() -> None:
@@ -309,7 +322,9 @@ async def lifespan(_app: FastAPI):
                           id="market", next_run_time=first)
         scheduler.add_job(_scheduled_auction_tick, "cron", day_of_week="mon-fri", hour=9,
                           minute="25-29", second="0,20,40", id="auction")
-        scheduler.add_job(_scheduled_auction_tick, "interval", seconds=180, id="auction_retry", next_run_time=first)
+        scheduler.add_job(_scheduled_auction_tick, "interval", seconds=180, id="auction_retry",
+                          kwargs={"retry": True}, next_run_time=first)
+        scheduler.add_job(_expire_auction_hints, "cron", hour=15, minute=5, id="auction_cleanup")
         scheduler.add_job(_scheduled_orderbook_tick, "interval", seconds=max(2, settings.watchlist_poll_seconds),
                           id="orderbook")
         scheduler.add_job(_scheduled_news_sync, "interval", seconds=max(30, settings.news_poll_seconds),

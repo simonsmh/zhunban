@@ -1,5 +1,6 @@
 """Opening auction: isolated ASGI + in-memory SQL, no external calls or app database."""
 import asyncio
+import logging
 from datetime import datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
@@ -7,14 +8,15 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app import main
+from app import access as auth, main
 from app.access import Access, WORKSPACE, browser_grant, current_access
 from app.api import routes
 from app.config import Settings
-from app.db.models import Base, WatchlistPlan
+from app.db import scheduled
+from app.db.models import AuctionLease, Base, WatchlistPlan
 from app.db.session import ScopedSession, get_db
 from app.engine.rules import RuleEngine
 from app.services import auction, fuyao, market_data
@@ -60,7 +62,9 @@ def book(stamp, opening=110, *, ask=0):
 
 
 @pytest.mark.asyncio
-async def test_background_scheduler_then_get_then_manual_review(market, monkeypatch):
+@pytest.mark.parametrize("preexisting", [False, True])
+async def test_background_scheduler_then_get_then_manual_review(market, monkeypatch, caplog, preexisting):
+    caplog.set_level(logging.INFO, logger="app.services.auction")
     # No page is open at 09:25. The scheduler must fetch for authorized, pending rows,
     # not grant a signal, create a position or modify the user's plan.
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
@@ -73,8 +77,9 @@ async def test_background_scheduler_then_get_then_manual_review(market, monkeypa
         async with factory(info={"access": current_access.get()}) as db:
             yield db
 
-    monkeypatch.setattr(main, "short_accounts", AsyncMock(return_value={access.account: access}))
-    monkeypatch.setattr(main, "scoped_session", lambda a: factory(info={"access": a}))
+    monkeypatch.setattr(scheduled, "engine", engine)
+    monkeypatch.setattr(scheduled, "_renewed", auth.TTLCache(maxsize=256, ttl=600))
+    monkeypatch.setattr(auth, "_browsers", auth.TTLCache(maxsize=256, ttl=86400))
     monkeypatch.setattr(main.push_service, "enqueue", AsyncMock())
     market.fetch_final_auction_quotes.return_value = {"600519": quote(0)}
     app = main.create_app()
@@ -87,12 +92,26 @@ async def test_background_scheduler_then_get_then_manual_review(market, monkeypa
                 "stock_code": "1.600519", "stock_name": "测试", "prev_close": 100, "float_cap_yi": 20,
             })
             assert r.status_code == 200, r.text
+            # Creation itself is sufficient, even before the first visit.
+            async with engine.begin() as conn:
+                assert await conn.scalar(select(AuctionLease.account_id)) == access.account
+                if preexisting:
+                    # A plan predating the migration has no scheduling hint.
+                    await conn.execute(delete(AuctionLease))
+                    scheduled._renewed.clear()
+                    auth._browsers.clear()
+            if preexisting:
+                assert await scheduled.auction_targets(Clock.at) is None
             before = (await client.get("/api/watchlist")).json()
             assert not before["auction_ready"] and before["items"][0]["auction_quote_state"] == "before"
             await main._scheduled_auction_tick()
             market.fetch_final_auction_quotes.assert_not_awaited()
+            # Simulate a worker restart with no open tab. The scheduler must
+            # not need a GET, and must not recreate a browser session or grant.
+            auth._browsers.clear()
             Clock.at = Clock.at.replace(minute=25)
             await main._scheduled_auction_tick()
+            assert not auth.grants()
             assert market.auctions._tasks
             await asyncio.gather(*set(market.auctions._tasks.values()))
             await main._scheduled_auction_tick()
@@ -125,6 +144,10 @@ async def test_background_scheduler_then_get_then_manual_review(market, monkeypa
             assert market.fetch_final_auction_quotes.await_count == 2
             reviewed = (await client.post("/api/watchlist/sync-auction")).json()
             assert reviewed["results"][1]["status"] == "EXCLUDED_LOW_OPEN"
+            assert any("source=scheduled" in m and "new_quotes=1" in m for m in caplog.messages)
+            assert any("source=page" in m and "new_quotes=1" in m for m in caplog.messages)
+            assert any("source=manual" in m and "cached=2" in m for m in caplog.messages)
+            assert all(marker not in caplog.text for marker in ("600519", "000001", access.account, "A" * 43))
     finally:
         await market.stop()
         await engine.dispose()
@@ -157,13 +180,13 @@ async def test_deduplicate_and_backoff_then_retry_and_daily_rollover(market, mon
 @pytest.mark.asyncio
 @pytest.mark.parametrize("hhmm", [(9, 24), (15, 0), (20, 0)])
 async def test_scheduler_skips_outside_target_session(market, monkeypatch, hhmm):
-    monkeypatch.setattr(main, "short_accounts", AsyncMock(return_value={}))
+    monkeypatch.setattr(main, "auction_targets", AsyncMock(return_value=[]))
     Clock.at = Clock.at.replace(hour=hhmm[0], minute=hhmm[1])
     await main._scheduled_auction_tick()
     Clock.at = Clock.at.replace(hour=9, minute=25)
     monkeypatch.setattr(routes.etf_board, "plan_day", lambda: Clock.at.date() + timedelta(days=1))
     await main._scheduled_auction_tick()
-    main.short_accounts.assert_not_awaited()
+    main.auction_targets.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -289,3 +312,193 @@ async def test_late_limit_print_is_visible_without_auto_confirmation(market, mon
         scalars=lambda: SimpleNamespace(all=lambda: [plan]))), commit=AsyncMock())
     assert (await routes.sync_auction_from_live_quotes(db))["checked"] == 0
     assert plan.auction_status == "PENDING"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("warm", [True, False])
+async def test_empty_first_book_does_not_mask_executed_backup(market, monkeypatch, warm):
+    # A newer empty book already in the ordinary price cache should not
+    # block a different vendor's genuine 09:25 auction observation.
+    empty = book(Clock.at, 101)
+    empty.amount_wan = 0
+    if warm:
+        market.live_orderbooks["600519"] = empty
+    final = book(Clock.at - timedelta(seconds=1), 102)
+    market.refresh_live_orderbooks = market_data.MarketDataService.refresh_live_orderbooks.__get__(market)
+    monkeypatch.setattr(market_data, "fetch_eastmoney_orderbook_single", AsyncMock(return_value=empty))
+    monkeypatch.setattr(market_data, "fetch_tencent_orderbooks_batch", AsyncMock(return_value={"600519": final}))
+    monkeypatch.setattr(market_data, "fetch_sina_orderbooks_batch", AsyncMock(return_value={}))
+    monkeypatch.setattr(market.orderbook_tracker, "update", lambda *a, **kw: {})
+    await asyncio.gather(*market.auctions.request(["600519"], Clock.at))
+    observed = market.auctions.get(Clock.at.date(), "600519")
+    assert observed.state == "ready" and observed.quote.pct_change == 2
+    market_data.fetch_tencent_orderbooks_batch.assert_awaited_once()
+    market_data.fetch_sina_orderbooks_batch.assert_not_awaited()
+    if warm:
+        assert market.live_orderbooks["600519"] is empty
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["page", "scheduled", "manual", "retry"])
+async def test_only_the_initiator_can_claim_new_quotes(market, monkeypatch, caplog, first):
+    caplog.set_level(logging.INFO, logger="app.services.auction")
+    monkeypatch.setattr(main, "auction_targets", AsyncMock(return_value=["600519"]))
+    market.fetch_final_auction_quotes.return_value = {"600519": quote(1)}
+    if first in ("scheduled", "retry"):
+        await main._scheduled_auction_tick(retry=first == "retry")
+    else:
+        market.auctions.request(["600519"], Clock.at, source=first)
+    # The mocked eligibility scan never yields, so these all join one task.
+    await main._scheduled_auction_tick()
+    market.auctions.request(["600519"], Clock.at, source="page")
+    market.auctions.request(["600519"], Clock.at, source="manual")
+    await asyncio.gather(*set(market.auctions._tasks.values()))
+    await main._scheduled_auction_tick()
+    market.fetch_final_auction_quotes.assert_awaited_once()
+    messages = [m for m in caplog.messages if m.startswith("auction_result")]
+    assert len(messages) == 1 and "source=" + first + " " in messages[0]
+    assert "attempted=1 new_quotes=1 reused_book=0 ready=1" in messages[0]
+    assert any("source=scheduled" in m and "queued=0 cached=0 joined=1" in m for m in caplog.messages)
+    assert any("source=scheduled" in m and "queued=0 cached=1 joined=0" in m for m in caplog.messages)
+    assert "600519" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_schedule_records_empty_scope_no_pending_skips_and_failure(market, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="app.main")
+    monkeypatch.setattr(main, "auction_targets", AsyncMock(side_effect=[None, [], RuntimeError("private-600519")]))
+    for _ in range(3):
+        await main._scheduled_auction_tick()
+    Clock.at = Clock.at.replace(minute=30)
+    await main._scheduled_auction_tick()
+    monkeypatch.setattr(routes.etf_board, "plan_day", lambda: None)
+    await main._scheduled_auction_tick(retry=True)
+    for state in ("no_scope", "no_pending", "calendar_skip", "outside_window", "scan_error"):
+        assert f"outcome={state} queued=0" in caplog.text
+    assert "source=retry" in caplog.text and "600519" not in caplog.text
+    market.fetch_final_auction_quotes.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_partial_quotes_empty_failed_and_cached_book_are_not_overcounted(market, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="app.services.auction")
+    market.live_orderbooks["600519"] = book(Clock.at, 103)
+
+    async def primary(codes, *, issues):
+        issues.update({"600520": "not_ready", "600521": "missing"})
+        return {"600522": quote(10)}
+
+    market.fetch_final_auction_quotes.side_effect = primary
+    codes = ["600519", "600520", "600521", "600522", "600523"]
+    timer = [0]
+    monkeypatch.setattr(auction, "monotonic", lambda: timer[0])
+    await asyncio.gather(*market.auctions.request(codes, Clock.at, source="scheduled"))
+    assert "attempted=5 new_quotes=2 reused_book=1 ready=1 needs_book=1 empty=2 failed=1" in caplog.text
+    assert not market.auctions.request(codes, Clock.at, source="scheduled")
+    assert "queued=0 cached=1 joined=0 backoff=4" in caplog.text
+    timer[0] += 20
+    await asyncio.gather(*market.auctions.request(["600522"], Clock.at, source="scheduled"))
+    assert "attempted=1 new_quotes=0 reused_book=0 ready=0 needs_book=1" in caplog.text
+    assert not any(c in caplog.text for c in codes)
+
+
+@pytest.mark.asyncio
+async def test_adapter_error_does_not_log_payload_or_prevent_fallback(market, caplog):
+    caplog.set_level(logging.INFO, logger="app.services.auction")
+    market.fetch_final_auction_quotes.side_effect = RuntimeError("token 600519 private")
+    market.refresh_live_orderbooks.return_value = {"600519": book(Clock.at, 101)}
+    await asyncio.gather(*market.auctions.request(["600519"], Clock.at, source="scheduled"))
+    assert "new_quotes=1 reused_book=0 ready=1" in caplog.text
+    assert not any(term in caplog.text for term in ("token", "600519", "private"))
+
+
+@pytest.mark.asyncio
+async def test_queued_cron_does_not_count_late_or_throttle_actual_recovery(market, caplog):
+    caplog.set_level(logging.INFO, logger="app.services.auction")
+    jobs = market.auctions.request(["600519"], Clock.at, source="scheduled")
+    Clock.at = Clock.at.replace(minute=30)
+    await asyncio.gather(*jobs)
+    market.fetch_final_auction_quotes.assert_not_awaited()
+    assert "outcome=skipped attempted=0 new_quotes=0" in caplog.text
+    market.fetch_final_auction_quotes.return_value = {"600519": quote(1)}
+    await asyncio.gather(*market.auctions.request(["600519"], Clock.at, source="retry"))
+    assert any("source=retry" in m and "new_quotes=1" in m for m in caplog.messages)
+
+
+@pytest.mark.asyncio
+async def test_cold_start_is_time_bounded_scoped_and_never_manufactures_grants(market, monkeypatch):
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    monkeypatch.setattr(scheduled, "engine", engine)
+    monkeypatch.setattr(scheduled, "_renewed", auth.TTLCache(maxsize=256, ttl=600))
+    monkeypatch.setattr(auth, "_browsers", auth.TTLCache(maxsize=256, ttl=86400))
+    a, b, expired, untracked = [Access(browser_grant(k * 43)) for k in "ABCD"]
+    day = Clock.at.date()
+
+    def row(account, code, **overrides):
+        return {"account_id": account, "stock_code": code, "stock_name": "test", "prev_close": 100,
+                "float_cap_yi": 10, "limit_up_price": 110, "trade_date": day, "is_active": True,
+                "auction_status": "PENDING", **overrides}
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+            await conn.execute(WatchlistPlan.__table__.insert(), [
+                row(a.account, "600519"), row(a.account, "600520", is_active=False),
+                row(a.account, "600521", auction_status="VALID"), row(a.account, "600522", trade_date=day + timedelta(days=1)),
+                row(b.account, "600519"), row(b.account, "600523"), row(expired.account, "600524"),
+                row(untracked.account, "600525"), row(None, "600526"),
+            ])
+        await scheduled.remember_auction(expired, day, Clock.at - timedelta(hours=24))
+        assert await scheduled.auction_targets(Clock.at) is None
+        await scheduled.remember_auction(a, day, Clock.at - timedelta(hours=1))
+        await scheduled.remember_auction(b, day, Clock.at)
+        assert await scheduled.auction_targets(Clock.at) == ["600519", "600523"]
+        assert not auth.grants() and not await scheduled.recipients("stocks", day)
+        # An active browser takes priority over restored accounts at the cap.
+        monkeypatch.setattr(scheduled, "BROWSER_LIMIT", 1)
+        auth.remember_browser(a)
+        assert await scheduled.auction_targets(Clock.at) == ["600519"]
+        auth._browsers.clear()
+        assert await scheduled.auction_targets(Clock.at) == ["600519", "600523"]
+        await scheduled.expire_auction_leases(Clock.at.replace(hour=15, minute=5))
+        assert await scheduled.auction_targets(Clock.at) is None
+        # Repeated browser polling is rate-limited. A new day is a different key.
+        await scheduled.remember_auction(a, day, Clock.at)
+        assert await scheduled.auction_targets(Clock.at) is None
+        await scheduled.remember_auction(a, day + timedelta(days=1), Clock.at.replace(hour=16))
+        assert await scheduled.auction_targets(Clock.at) is None
+        assert await scheduled.auction_targets(Clock.at + timedelta(days=1)) == ["600522"]
+        # A token-only deployment never consults browser eligibility.
+        monkeypatch.setattr(scheduled, "public_workspace", lambda: False)
+        assert await scheduled.auction_targets(Clock.at + timedelta(days=1)) is None
+        monkeypatch.setattr(scheduled, "grants", lambda: (untracked.grant, b.grant.model_copy(
+            update={"strategies": frozenset({"long"})}),))
+        assert await scheduled.auction_targets(Clock.at) == ["600525"]
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_actual_cron_and_retry_triggers_are_independent(market, monkeypatch):
+    # Register the real AsyncIOScheduler without starting any background jobs.
+    scheduler = main.AsyncIOScheduler(timezone=SHANGHAI)
+    monkeypatch.setattr(scheduler, "start", lambda: None)
+    monkeypatch.setattr(scheduler, "shutdown", lambda **kwargs: None)
+    monkeypatch.setattr(main, "AsyncIOScheduler", lambda **kwargs: scheduler)
+    monkeypatch.setattr(main, "init_db", AsyncMock())
+    monkeypatch.setattr(main, "_restore", AsyncMock())
+    monkeypatch.setattr(main, "get_settings", lambda: Settings(hithink_finance_api_key=""))
+    monkeypatch.setattr(main.research, "restore", AsyncMock())
+    monkeypatch.setattr(main.lab, "run", AsyncMock())
+    monkeypatch.setattr(market, "restore_index_closes", AsyncMock())
+    async with main.lifespan(main.app):
+        cron = scheduler.get_job("auction")
+        retry = scheduler.get_job("auction_retry")
+        assert cron.func is retry.func is main._scheduled_auction_tick
+        assert cron.kwargs == {} and retry.kwargs == {"retry": True}
+        assert retry.trigger.interval == timedelta(seconds=180)
+        initial = Clock.at.replace(minute=25, second=0)
+        tick = cron.trigger.get_next_fire_time(None, initial)
+        for n in range(15):
+            assert tick == initial + timedelta(seconds=20 * n)
+            tick = cron.trigger.get_next_fire_time(tick, tick + timedelta(microseconds=1))
+        assert tick == initial + timedelta(days=1)

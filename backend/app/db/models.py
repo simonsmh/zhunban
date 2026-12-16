@@ -55,6 +55,15 @@ class WatchlistCandidateBatch(AccountRow, Base):
     results_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
 
+class AuctionLease(Base):
+    """Scheduler-only, expiring browser hint. Not a login, permission or watchlist copy."""
+    __tablename__ = "auction_leases"
+
+    account_id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    trade_date: Mapped[date] = mapped_column(Date, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
 class WatchlistPlan(AccountRow, Base):
     """每日盘前精选预案池与 09:25 竞价核对记录"""
 
