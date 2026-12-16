@@ -180,7 +180,7 @@ function Annual({run,other}:{run:LabRun;other:LabRun}) {
   </details>;
 }
 
-function Workspace({data,months,notice,response,regional,switching,experiment}:{experiment?:ReactNode;data:LabData;months:string[];notice?:string|null;response:LabResponse;regional:boolean;switching:boolean}) {
+function Workspace({data,months,notice,response,regional,switching}:{data:LabData;months:string[];notice?:string|null;response:LabResponse;regional:boolean;switching:boolean}) {
   const initial=regional?regionalDefaults(data):defaults(data);
   const [requested,apply]=useView<Scenario>(regional?"region-params":"lab-params",initial);
   const p=validParams(requested,months)?requested:initial;
@@ -255,7 +255,6 @@ function Workspace({data,months,notice,response,regional,switching,experiment}:{
         <Exports data={data} run={run} books={books}/>
       </div>
     </Heading>
-    {experiment}
     {notice&&<div role="status" className="warning">{notice}</div>}
     {receipt?.params===p&&receipt.through===data.through&&
       <div className="row-between wrap lab-return lab-reviewed" role="status">
@@ -347,7 +346,7 @@ function Workspace({data,months,notice,response,regional,switching,experiment}:{
   </div>;
 }
 
-export default function Lab({experiment}: {experiment?: ReactNode}) {
+export default function Lab() {
   const regional=useRegionalView();
   const switching=useDeferredValue(regional)!==regional;
   const {data,error,refresh,busy}=useResource<LabResponse>("/api/research/lab",300000);
@@ -373,10 +372,9 @@ export default function Lab({experiment}: {experiment?: ReactNode}) {
     let timer = window.setTimeout(check, delay);
     return ()=>{ cancelled = true; window.clearTimeout(timer); };
   },[checking,error,refresh]);
-  if(data&&study&&months) return <Workspace experiment={experiment} key={regional?"region":"main"} regional={regional} switching={switching} response={data} data={study} months={months} notice={error??data?.error}/>;
+  if(data&&study&&months) return <Workspace key={regional?"region":"main"} regional={regional} switching={switching} response={data} data={study} months={months} notice={error??data?.error}/>;
   return <div className="stack lab">
     <Heading title={regional?"两地分配":"组合回测"}><Refresh run={refresh} busy={busy}/></Heading>
-    {experiment}
     <section className="panel"><Message text={error||data?.error||(study?"回测数据未通过完整性核验":"正在核对日线、分红与逐月模型…")} action={refresh}/></section>
   </div>;
 }

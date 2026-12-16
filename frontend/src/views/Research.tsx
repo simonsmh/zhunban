@@ -1,7 +1,7 @@
 "use client";
 
 import { useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import Link from "@/components/WorkspaceLink";
 import ResearchIndex from "@/components/ResearchIndex";
 import { LossHelp, YieldHelp } from "@/components/MetricHelp";
@@ -378,11 +378,13 @@ function Results({ report, fund }: { report: Report; fund: string }) {
   </>;
 }
 
-export default function ResearchPage() {
-  return <Suspense fallback={<Message text="读取年化研究…" />}><ResearchScreen /></Suspense>;
+type ResearchProps = { balance?: { entry: ReactNode; open: () => void } };
+
+export default function ResearchPage(props: ResearchProps) {
+  return <Suspense fallback={<Message text="读取年化研究…" />}><ResearchScreen {...props} /></Suspense>;
 }
 
-function ResearchScreen() {
+function ResearchScreen({ balance }: ResearchProps) {
   const query = (useSearchParams().get("fund") || "").normalize("NFKC").trim().toUpperCase();
   const requested = query && !/^\d{6}(?:\.(SH|SZ))?$/.test(query) ? "unknown" : query;
   const { data, error, refresh, busy } = useResource<Research>(researchURL, 600000);
@@ -405,7 +407,8 @@ function ResearchScreen() {
         <Refresh run={refresh} busy={busy} />
       </div>
     </Heading>
-    {report && <ResearchIndex key={fund} report={report}/>}
+    {balance?.entry}
+    {report && <ResearchIndex key={fund} report={report} openBalance={balance?.open}/>}
     {(error || data?.error || behind) && <div className="warning" role="status">
       {error || data?.error || "等待最新交易日核验"}{report && "，保留上次结果"}
     </div>}

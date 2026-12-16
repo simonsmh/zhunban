@@ -2,7 +2,7 @@
 
 import { useMemo, useRef } from "react";
 import { useSearchParams } from "next/navigation";
-import { ArrowLeft, ArrowLeftRight, ChevronUp } from "lucide-react";
+import { ArrowLeftRight, ChevronRight, ChevronUp } from "lucide-react";
 import Link from "@/components/WorkspaceLink";
 import { Heading, Segments, SeriesChart } from "@/components/Investing";
 import { number, type Point } from "@/lib/investing";
@@ -122,9 +122,10 @@ export default function BalanceStudy() {
   }
   const options = plans.map(id => <option key={id} value={id}>{name(id)}</option>);
   return <div className="stack balance-study">
-    <Heading title="股债金试验" subtitle="历史快照 · 非登记策略">
-      <Link href="/lab" className="button"><ArrowLeft aria-hidden />组合回测</Link>
-    </Heading>
+    <div className="balance-heading">
+      <Link href="/research" aria-label="返回年化研究">年化研究<ChevronRight aria-hidden /></Link>
+      <Heading title="股债金试验" subtitle="历史快照 · 非登记策略" />
+    </div>
     <section className="panel balance-summary" ref={top} tabIndex={-1} aria-label="方案对照">
       <div className="balance-controls">
         <label>当前方案<select aria-label="当前方案" value={plan}

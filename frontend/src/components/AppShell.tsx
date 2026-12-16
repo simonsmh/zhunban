@@ -11,18 +11,20 @@ import {
 import { SearchControl, WorkspaceFinder } from "./WorkspaceFinder";
 import { SmallScreenNav } from "./SmallScreenNav";
 import { request } from "@/lib/api";
+import { balancePath } from "@/lib/balanceStudy";
 import { isMarketPath, pushMarketURL } from "@/lib/marketPaths";
 import { prepareRoute, readAlerts, useResource } from "@/lib/resource";
 import type { Session } from "@/lib/investing";
 import { useMarket, useSession } from "./MarketProvider";
 
 type Route = { href: string; name: string; icon: LucideIcon; mobile?: string; group?: string };
-const routes: Route[] = [
+const navigation: (Route & { children?: Route[] })[] = [
   { href: "/", name: "策略总览", icon: ChartNoAxesColumnIncreasing, mobile: "总览" },
   { href: "/etf", name: "ETF 观察", icon: Layers3, mobile: "ETF", group: "长期投资" },
   { href: "/lab", name: "组合回测", icon: ChartSpline, mobile: "回测" },
-  { href: "/lab/balance", name: "股债金试验", icon: Scale },
-  { href: "/research", name: "年化研究", icon: TrendingUp },
+  { href: "/research", name: "年化研究", icon: TrendingUp, children: [
+    { href: balancePath, name: "股债金试验", icon: Scale },
+  ] },
   { href: "/market", name: "市场情绪", icon: Flame, group: "短线交易" },
   { href: "/watchlist", name: "预案与指令", icon: List },
   { href: "/portfolio", name: "持仓与归因", icon: Layers },
@@ -30,6 +32,7 @@ const routes: Route[] = [
   { href: "/news", name: "消息中心", icon: Bell, mobile: "消息" },
   { href: "/alerts", name: "提醒订阅", icon: Bookmark },
 ];
+const routes = navigation.flatMap(route => [route, ...(route.children ?? [])]);
 const restricted = ["/portfolio", "/watchlist", "/backtest"];
 const scroll = new Map<number | string, number>();
 
@@ -37,7 +40,7 @@ function accessRequired(path: string, session: Session | undefined) {
   if (!session) return true;
   if (!session.account && !session.public_market) return true;
   if (restricted.includes(path)) return !session.strategies.includes("short");
-  if (!session.public_market && (path === "/etf" || path === "/research" || path === "/lab" || path === "/lab/balance")) return !session.strategies.includes("long");
+  if (!session.public_market && (path === "/etf" || path === "/research" || path === "/lab" || path === balancePath)) return !session.strategies.includes("long");
   return path === "/alerts" && !session.actions.includes("subscribe");
 }
 
@@ -186,9 +189,12 @@ export function AppShell({ children }: { children: ReactNode }) {
       <aside className={`rail ${showMenu ? "expanded" : ""}`}>
         <Link href="/" prefetch={false} className="brand" onClick={navigate("/")}><span>板</span>准板</Link>
         <SearchControl/>
-        <nav aria-label="策略导航">{routes.map(route => <div key={route.href}>
+        <nav aria-label="策略导航">{navigation.map(route => <div key={route.href}>
           {route.group && <div className="nav-section">{route.group}</div>}
           {route.href === "/news" && <hr />}{link(route)}
+          {route.children && <div className="nav-children" role="group" aria-label={route.name}>
+            {route.children.map(child => link(child))}
+          </div>}
         </div>)}</nav>
         <footer>
           <div><i className={wsConnected ? "connected" : ""} />{wsConnected ? "消息通道已连接" : session && !session.account && !session.public_market ? "待账户授权" : "消息通道连接中"}</div>

@@ -31,6 +31,13 @@ button:disabled { cursor: not-allowed; opacity: .62; }
 .nav-link svg, .rail footer svg { height: 1.18em; width: 1.18em; flex: none; }
 .nav-link:hover, .rail footer button:hover { color: var(--red); background: #faf5f5; }
 .nav-link[aria-current] { color: #ce1616; background: #ffebeb; font-weight: 700; }
+.nav-children { position: relative; margin-left: 32px; }
+.nav-children::before {
+  content: ""; position: absolute; left: -12px; top: 0; bottom: 50%; width: 11px;
+  border: solid var(--border-strong); border-width: 0 0 1px 1px; border-radius: 0 0 0 6px;
+}
+.nav-children .nav-link { padding-inline: 9px; gap: 8px; font-size: var(--text-ui); }
+.rail .nav-link:has(+ .nav-children [aria-current]) { font-weight: 700; color: var(--active-ink); }
 .nav-section { color: var(--muted); font-size: var(--text-note); padding: 20px 12px 6px; }
 .rail hr { margin: 15px 9px; border-color: var(--line); }
 .rail footer { margin-top: auto; padding: 20px 9px 0; display: grid; gap: 4px; font-size: var(--text-note); }

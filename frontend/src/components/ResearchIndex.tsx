@@ -8,9 +8,10 @@ import { Command, CommandGroup, CommandInput, CommandItem, CommandList } from "@
 import type { Report } from "@/lib/investing";
 import { pushSection } from "@/lib/marketPaths";
 
-type Chapter = { id: string; name: string; description: string; available?: boolean };
+type Chapter = { id: string; name: string; description: string; available?: boolean; open?: () => void };
+type IndexProps = { report: Report; openBalance?: () => void };
 
-function chapters(report: Report) {
+function chapters(report: Report, openBalance?: () => void) {
   const cross = report.diversification;
   const groups: { name: string; items: Chapter[] }[] = [
     { name: "收益与风险", items: [
@@ -21,6 +22,8 @@ function chapters(report: Report) {
       { id: "years", name: "逐年收益", description: "逐年对比沪深 300，检查动量参数" },
     ] },
     { name: "配置与比较", items: [
+      { id: "balance-study", name: "股债金试验", description: "七组固定配比，比较纳指、恒生和减金增债",
+        available: !!openBalance, open: openBalance },
       { id: "diversification", name: "跨市场分散", description: "加入标普 500 后的收益和回撤", available: !!cross },
       { id: "cross-sources", name: "跨市场收益差", description: "基金、隔夜和日内各贡献多少", available: !!cross },
       { id: "capital", name: "本金与调仓频率", description: "不同资金量按月或按季调仓的差别", available: !!cross?.capital },
@@ -48,15 +51,15 @@ function reveal(id: string) {
   else target.scrollIntoView({ block: "start", behavior: "instant" });
 }
 
-const normalize = (text: string) => text.normalize("NFKC").toLowerCase().replace(/\s/g, "");
-function Directory({ report }: { report: Report }) {
+const normalize = (text: string) => text.normalize("NFKC").toLowerCase().replace(/\s/g, "").replaceAll("实验", "试验");
+function Directory({ report, openBalance }: IndexProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
-  const pending = useRef<string | null>(null);
+  const pending = useRef<Chapter | null>(null);
   const terms = query.trim().split(/\s+/).map(normalize);
-  const matches = chapters(report).map(group => ({
+  const matches = chapters(report, openBalance).map(group => ({
     ...group,
     items: group.items.filter(item => {
       const text = normalize(item.name + item.description + group.name);
@@ -68,8 +71,9 @@ function Directory({ report }: { report: Report }) {
     setOpen(next);
   }} onOpenChangeComplete={visible => {
     if (visible || !pending.current) return;
-    const id = pending.current;
+    const { id, open } = pending.current;
     pending.current = null;
+    if (open) return open();
     pushSection("/research", id);
     reveal(id);
   }}>
@@ -88,11 +92,11 @@ function Directory({ report }: { report: Report }) {
         </div>
         <CommandList aria-label="跳至研究章节">
           {matches.map(group => <CommandGroup key={group.name} heading={group.name}>
-            {group.items.map(({ id, name, description }) => <CommandItem key={id} value={id} onSelect={() => {
-              pending.current = id;
+            {group.items.map(item => <CommandItem key={item.id} value={item.id} onSelect={() => {
+              pending.current = item;
               setOpen(false);
             }}>
-              <span>{name}<small>{description}</small></span><ChevronRight aria-hidden/>
+              <span>{item.name}<small>{item.description}</small></span><ChevronRight aria-hidden/>
             </CommandItem>)}
           </CommandGroup>)}
         </CommandList>
@@ -102,7 +106,7 @@ function Directory({ report }: { report: Report }) {
   </Dialog>;
 }
 
-export default function ResearchIndex({ report }: { report: Report }) {
+export default function ResearchIndex({ report, openBalance }: IndexProps) {
   const available = chapters(report).flatMap(group => group.items.map(item => item.id)).join(",");
   useEffect(() => {
     let frame = 0;
@@ -117,7 +121,7 @@ export default function ResearchIndex({ report }: { report: Report }) {
     return () => { cancelAnimationFrame(frame); window.removeEventListener("hashchange", follow); };
   }, [available]);
   return <nav className="study-nav" aria-label="研究章节">
-    <Directory report={report}/>
+    <Directory report={report} openBalance={openBalance}/>
     <a href="#comparison" aria-label="策略对照"><span>策略对照</span><span>对照</span></a>
     <a href="#attribution" aria-label="收益归因"><span>收益归因</span><span>归因</span></a>
     {report.diversification && <a href="#diversification">跨市场</a>}

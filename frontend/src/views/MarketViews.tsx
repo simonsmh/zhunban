@@ -1,9 +1,10 @@
 "use client";
 
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import type { ComponentType } from "react";
 import { isMarketPath, type MarketPath } from "@/lib/marketPaths";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, Scale } from "lucide-react";
+import { balancePath, balanceThrough, balanceTopics, plans } from "@/lib/balanceStudy";
 import Link from "@/components/WorkspaceLink";
 import Home from "./Home";
 import Etf from "./Etf";
@@ -12,17 +13,29 @@ import Lab from "./Lab";
 import Market from "./Market";
 import News from "./News";
 
-// The offline viewer renders Lab directly and does not ship this separate Next route.
-function OnlineLab() {
-  return <Lab experiment={
-    <Link href="/lab/balance" className="lab-balance-entry">
-      <strong>股债金试验</strong><span>比较标普、纳指与恒生的不同搭配</span><ChevronRight aria-hidden />
-    </Link>
-  } />;
+// Only the online workspace ships the standalone study. Keep both its entry
+// and its directory action out of the offline viewer, which renders Research directly.
+function OnlineResearch() {
+  const router = useRouter();
+  return <Research balance={{
+    open: () => router.push(balancePath),
+    entry: <nav className="balance-entry" aria-label="股债金试验">
+      <Link href={balancePath} className="balance-open">
+        <Scale aria-hidden />
+        <strong>股债金试验</strong>
+        <span>{plans.length} 组固定配比 · <time>{balanceThrough}</time> 快照</span>
+        <ChevronRight aria-hidden />
+      </Link>
+      <div className="balance-topics">
+        {balanceTopics.map(topic => <Link key={topic.href} href={topic.href}
+          aria-label={topic.description} title={topic.description}>{topic.name}</Link>)}
+      </div>
+    </nav>,
+  }} />;
 }
 
 const screens: Record<MarketPath, ComponentType> = {
-  "/": Home, "/etf": Etf, "/research": Research, "/lab": OnlineLab, "/market": Market, "/news": News,
+  "/": Home, "/etf": Etf, "/research": OnlineResearch, "/lab": Lab, "/market": Market, "/news": News,
 };
 
 // Account access is checked by AppShell, and independently by every underlying API.

@@ -1,5 +1,11 @@
-.balance-study .page-heading { flex-wrap: wrap; }
-.balance-study .page-heading > a { font-size: var(--text-ui); }
+.balance-heading { display: flex; align-items: center; gap: 8px; }
+.balance-heading > a {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 44px;
+  color: var(--muted); font-size: var(--text-body); font-weight: 550; white-space: nowrap;
+}
+.balance-heading > a:hover { color: #2451ae; }
+.balance-heading > a svg { width: 16px; height: 16px; }
+.balance-heading .page-heading { flex: 1; min-width: 0; }
 .balance-summary { scroll-margin-top: var(--gap); }
 .balance-controls {
   display: grid;
@@ -99,8 +105,8 @@
   .balance-list td:nth-child(3) { white-space: nowrap; }
 }
 @media (max-width: 620px) {
-  .balance-study .page-heading { gap: 6px; }
-  .balance-study .page-heading > a { padding-inline: 9px; min-height: 40px; }
+  .balance-heading { align-items: flex-start; gap: 2px; }
+  .balance-heading > a { min-height: 46px; gap: 4px; }
   .balance-study .page-heading .heading-name { flex-basis: 0; grid-template-columns: auto 1fr auto; }
   .balance-study .heading-name > span { grid-row: 2; grid-column: 1 / -1; }
   .balance-study .heading-name > button { grid-row: 1; }

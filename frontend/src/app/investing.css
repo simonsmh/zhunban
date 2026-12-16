@@ -756,6 +756,37 @@ details .contribution:hover, .attribution details[open] { background: #f8faff; }
   .capital-study .tools .text-btn, .capital-study .clean-table :is(th,td) { font-size: var(--text-micro); }
 }
 
+/* The dated comparison is independent of the model report and its date controls. */
+.balance-entry {
+  display: flex; align-items: center; gap: 4px 16px; padding: 6px 12px;
+  background: var(--bg-surface); border: 1px solid var(--line); border-radius: 12px;
+}
+.balance-open, .balance-topics, .balance-topics a { display: flex; align-items: center; }
+.balance-open { flex: 1; gap: 10px; min-height: 42px; border-radius: 6px; }
+.balance-open strong { font-size: var(--text-emphasis); white-space: nowrap; }
+.balance-open span { color: var(--muted); font-size: var(--text-note); }
+.balance-open time { white-space: nowrap; }
+.balance-open svg { width: 18px; height: 18px; flex: none; color: #2451ae; }
+.balance-open svg:last-child { width: 16px; color: var(--muted); }
+.balance-open:hover, .balance-open:hover svg { color: #2451ae; }
+.balance-topics { gap: 4px; }
+.balance-topics a {
+  padding: 0 12px; border-radius: 8px; min-height: var(--control-height); justify-content: center;
+  color: #2448ae; background: #f1f5ff; font-size: var(--text-ui); font-weight: 550;
+}
+.balance-topics a:hover { background: #e1eaff; }
+@media (max-width: 710px) {
+  .balance-entry { display: block; padding: 2px 9px 9px; }
+  .balance-open { gap: 6px; }
+  .balance-open strong { font-size: var(--text-body); }
+  .balance-open svg:last-child { margin-left: auto; }
+  .balance-topics a { flex: 1; padding: 0 4px; font-size: var(--text-note); }
+}
+@media (max-width: 375px) {
+  .balance-open svg:first-child { display: none; }
+  .balance-open span { font-size: var(--text-micro); }
+}
+
 /* Keep the study shortcuts visible independently from the page title. */
 .study-nav { display:flex; position:sticky; top:0; z-index:16; align-items:center; gap:clamp(14px,2vw,32px);
   background:var(--bg-canvas); padding-block:6px; border-bottom:1px solid var(--line); margin-block:-8px -4px; }

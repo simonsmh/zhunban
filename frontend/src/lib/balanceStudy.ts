@@ -14,6 +14,19 @@ export type Plan = keyof typeof scenarios;
 export type Chart = "nav" | "dd";
 export const plans = Object.keys(scenarios) as Plan[];
 
+// Links on the research page must not pull the daily NAV snapshot into the workspace shell.
+export const balancePath = "/lab/balance";
+export const balanceThrough = "2026-12-14";
+export const balanceTopics = (["C", "F", "G"] as const).map(plan => {
+  const { name, against: vs } = scenarios[plan];
+  const view: Chart = plan === "G" ? "dd" : "nav";
+  return {
+    name,
+    description: name + " 与" + scenarios[vs].name + (view === "dd" ? "：对比回撤" : "：对比净值"),
+    href: balancePath + "?" + new URLSearchParams({ plan, vs, view }),
+  };
+});
+
 export function selection(params: Pick<URLSearchParams, "get">) {
   const get = (key: string) => plans.find(id => id === params.get(key));
   const plan = get("plan") ?? "B";

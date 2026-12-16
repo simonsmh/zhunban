@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { plans, scenarios, selection, summarize } from "../src/lib/balanceStudy.ts";
+import { balancePath, balanceThrough, balanceTopics, plans, scenarios, selection, summarize } from "../src/lib/balanceStudy.ts";
 
 const file = readFileSync(new URL("../src/data/balance-20261214.json", import.meta.url));
 const snapshot = JSON.parse(file);
@@ -69,6 +69,22 @@ test("the two Hang Seng comparisons have different funding legs and matched refe
     assert.notEqual(choose("plan=" + id + "&vs=" + id).vs, id);
     assert.ok(plans.includes(scenarios[id].against));
   }
+});
+
+test("research shortcuts keep the standalone route, funding leg and intended chart", () => {
+  assert.equal(balancePath, "/lab/balance");
+  assert.equal(balanceThrough, dates.at(-1));
+  assert.deepEqual(balanceTopics.map(({ href, name }) => {
+    const url = new URL(href, "https://example.test");
+    assert.equal(url.pathname, balancePath);
+    const state = selection(url.searchParams);
+    assert.equal(name, scenarios[state.plan].name);
+    return state;
+  }), [
+    { plan: "C", vs: "B", view: "nav" },
+    { plan: "F", vs: "B", view: "nav" },
+    { plan: "G", vs: "C", view: "dd" },
+  ]);
 });
 
 test("drawdowns use only running peaks; shortening a path cannot change its past", () => {
