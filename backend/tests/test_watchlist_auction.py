@@ -15,7 +15,7 @@ from app import access as auth, main
 from app.access import Access, WORKSPACE, browser_grant, current_access
 from app.api import routes
 from app.config import Settings
-from app.db import scheduled
+from app.db import auction_audit, scheduled
 from app.db.models import AuctionLease, Base, WatchlistPlan
 from app.db.session import ScopedSession, get_db
 from app.engine.rules import RuleEngine
@@ -491,6 +491,8 @@ async def test_actual_cron_and_retry_triggers_are_independent(market, monkeypatc
     monkeypatch.setattr(main.lab, "run", AsyncMock())
     monkeypatch.setattr(market, "restore_index_closes", AsyncMock())
     async with main.lifespan(main.app):
+        assert scheduler.get_job("auction_audit_cleanup").func is auction_audit.prune
+        assert market.auctions.audit.enabled
         cron = scheduler.get_job("auction")
         retry = scheduler.get_job("auction_retry")
         assert cron.func is retry.func is main._scheduled_auction_tick
@@ -502,3 +504,113 @@ async def test_actual_cron_and_retry_triggers_are_independent(market, monkeypatc
             assert tick == initial + timedelta(seconds=20 * n)
             tick = cron.trigger.get_next_fire_time(tick, tick + timedelta(microseconds=1))
         assert tick == initial + timedelta(days=1)
+    assert not market.auctions.audit.enabled
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["page", "manual", "retry", "scheduled"])
+async def test_scheduled_telemetry_only_credits_its_own_new_ready_quote(market, monkeypatch, first):
+    db = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with db.begin() as conn:
+        await conn.run_sync(auction_audit.table.create)
+    monkeypatch.setattr(auction_audit, "engine", db)
+    monkeypatch.setattr(auction_audit, "datetime", Clock)
+    monkeypatch.setattr(main, "auction_targets", AsyncMock(return_value=["600519"]))
+    market.auctions.audit.enabled = True
+    market.fetch_final_auction_quotes.return_value = {"600519": quote(0)}
+    try:
+        if first in ("scheduled", "retry"):
+            await main._scheduled_auction_tick(retry=first == "retry")
+        else:
+            market.auctions.request(["600519"], Clock.at, source=first)
+        await main._scheduled_auction_tick()
+        await asyncio.gather(*set(market.auctions._tasks.values()))
+        await main._scheduled_auction_tick()
+        await market.stop()
+        public = (await auction_audit.summary(operator=False))["days"]
+        assert public == [{"date": Clock.at.date().isoformat(), "observed_slots": 1}]
+        stats = (await auction_audit.summary(operator=True))["days"][0]
+        assert stats["cached"] == stats["joined"] == 1
+        assert stats["fresh_quotes"] == stats["fresh_ready"] == stats["finished"] == int(first == "scheduled")
+        assert stats["queued"] == stats["attempted"] == stats["batches"] == int(first == "scheduled")
+    finally:
+        await db.dispose()
+
+
+@pytest.mark.asyncio
+async def test_cron_pulse_before_scan_skip_error_and_late_completion(market, monkeypatch):
+    db = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with db.begin() as conn:
+        await conn.run_sync(auction_audit.table.create)
+    monkeypatch.setattr(auction_audit, "engine", db)
+    monkeypatch.setattr(auction_audit, "datetime", Clock)
+    market.auctions.audit.enabled = True
+    targets = AsyncMock(side_effect=[None, [], RuntimeError("private"), ["600519", "600520", "600521"], ["600522"]])
+    monkeypatch.setattr(main, "auction_targets", targets)
+    try:
+        Clock.at = Clock.at.replace(minute=25)
+        for _ in range(3):
+            await main._scheduled_auction_tick()
+            Clock.at += timedelta(seconds=20)
+        with monkeypatch.context() as m:
+            m.setattr(main.etf_board, "plan_day", lambda: None)
+            await main._scheduled_auction_tick()
+        Clock.at = Clock.at.replace(minute=29, second=20)
+        market.live_orderbooks["600519"] = book(Clock.at, 103)
+
+        async def late_result(codes, *, issues):
+            Clock.at = Clock.at.replace(minute=30)
+            return {"600520": quote(10), "600521": quote(0)}
+
+        market.fetch_final_auction_quotes.side_effect = late_result
+        await main._scheduled_auction_tick()
+        await asyncio.gather(*set(market.auctions._tasks.values()))
+        # A second batch that did not start until 09:30 must only count as skipped.
+        Clock.at = Clock.at.replace(minute=29, second=40)
+        await main._scheduled_auction_tick()
+        Clock.at = Clock.at.replace(minute=30)
+        await asyncio.gather(*set(market.auctions._tasks.values()))
+        await main._scheduled_auction_tick()
+        await market.stop()
+        assert (await auction_audit.summary(operator=False))["days"] == [
+            {"date": Clock.at.date().isoformat(), "observed_slots": 6}]
+        stats = (await auction_audit.summary(operator=True))["days"][0]
+        assert stats["no_scope"] == stats["no_pending"] == stats["calendar_skip"] == stats["scan_error"] == 1
+        assert stats["batches"] == 2 and stats["finished"] == stats["skipped"] == 1
+        assert stats["attempted"] == stats["new_quotes"] == 3
+        assert stats["fresh_quotes"] == stats["ready"] == 2
+        assert stats["fresh_ready"] == stats["needs_book"] == stats["reused_book"] == 1
+        market.fetch_final_auction_quotes.assert_awaited_once()
+    finally:
+        await db.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["error", "cancelled"])
+async def test_incomplete_batch_never_credits_partial_evidence(market, monkeypatch, outcome):
+    db = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with db.begin() as conn:
+        await conn.run_sync(auction_audit.table.create)
+    monkeypatch.setattr(auction_audit, "engine", db)
+    monkeypatch.setattr(auction_audit, "datetime", Clock)
+    market.auctions.audit.enabled = True
+    monkeypatch.setattr(main, "auction_targets", AsyncMock(side_effect=[None, ["600519"]]))
+
+    async def incomplete(codes, now, reused):
+        market.auctions._cache[now.date(), codes[0]] = auction.Evidence("ready", quote(1))
+        if outcome == "cancelled":
+            raise asyncio.CancelledError()
+        raise RuntimeError("synthetic")
+
+    monkeypatch.setattr(market.auctions, "_collect", incomplete)
+    try:
+        await main._scheduled_auction_tick(retry=True)
+        assert (await auction_audit.summary(operator=True))["days"] == []
+        await main._scheduled_auction_tick()
+        await asyncio.gather(*set(market.auctions._tasks.values()), return_exceptions=True)
+        await market.stop()
+        stats = (await auction_audit.summary(operator=True))["days"][0]
+        assert stats["no_scope"] == stats["finished"] == stats["fresh_quotes"] == stats["ready"] == 0
+        assert stats["observed_slots"] == stats["batches"] == stats[outcome] == 1
+    finally:
+        await db.dispose()

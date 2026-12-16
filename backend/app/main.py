@@ -16,10 +16,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 
 from app.access import Access, attach_workspace, auth_router, authorize, grants, public_workspace
+from app.api.auction_audit import router as auction_audit_router
 from app.api.investing import router as investing_router
 from app.api.publication import NegotiatedGZip
 from app.api.routes import _get_analytics_summary, _get_used_position_pct, market_service, public_overview, router, rule_engine
 from app.config import get_settings
+from app.db.auction_audit import prune as prune_auction_audit
 from app.db.datasets import read_dataset, save_dataset
 from app.db.market_archive import archived_pools
 from app.db.models import Position, WatchlistPlan
@@ -102,6 +104,11 @@ async def _scheduled_auction_tick(*, retry: bool = False) -> None:
     source = "retry" if retry else "scheduled"
     if not time(9, 25) <= now.time() < time(15) or now.weekday() >= 5:
         return
+    opening_cron = not retry and now.time() < time(9, 30)
+    if opening_cron:
+        # This must precede the calendar and workspace checks. Neither outcome
+        # nor the presence of any target affects the public heartbeat.
+        market_service.auctions.audit.heartbeat(now)
     try:
         if not retry and now.time() >= time(9, 30):
             outcome = "outside_window"
@@ -115,11 +122,12 @@ async def _scheduled_auction_tick(*, retry: bool = False) -> None:
             outcome = "no_scope" if codes is None else "no_pending"
     except Exception:
         # No SQL parameters, exceptions or account identifiers in collection logs.
-        logger.warning("auction_dispatch source=%s at=%s outcome=scan_error queued=0",
-                       source, now.isoformat(timespec="seconds"))
-        return
-    logger.info("auction_dispatch source=%s at=%s outcome=%s queued=0",
-                source, now.isoformat(timespec="seconds"), outcome)
+        outcome = "scan_error"
+    if opening_cron:
+        market_service.auctions.audit.add(now.date(), **{outcome: 1})
+    logger.log(logging.WARNING if outcome == "scan_error" else logging.INFO,
+               "auction_dispatch source=%s at=%s outcome=%s queued=0",
+               source, now.isoformat(timespec="seconds"), outcome)
 
 
 async def _expire_auction_hints() -> None:
@@ -317,7 +325,10 @@ async def lifespan(_app: FastAPI):
     scheduler = AsyncIOScheduler(timezone=MARKET_TIMEZONE,
                                  job_defaults={"max_instances": 1, "coalesce": True, "misfire_grace_time": 30})
     first = datetime.now(MARKET_TIMEZONE)
+    scheduler.add_job(prune_auction_audit, "cron", hour=15, minute=5, id="auction_audit_cleanup",
+                      next_run_time=first)
     if settings.enable_live_upstream:
+        market_service.auctions.audit.enabled = True
         scheduler.add_job(_scheduled_market_tick, "interval", seconds=max(5, settings.market_poll_seconds),
                           id="market", next_run_time=first)
         scheduler.add_job(_scheduled_auction_tick, "cron", day_of_week="mon-fri", hour=9,
@@ -381,6 +392,7 @@ def create_app() -> FastAPI:
             return JSONResponse({"detail": "请检查授权或订阅参数"}, status_code=422)
         return await request_validation_exception_handler(request, exc)
 
+    app.include_router(auction_audit_router)  # Independent of browser/workspace access.
     app.include_router(auth_router)
     app.include_router(router, dependencies=[Depends(authorize)])
     app.include_router(investing_router, dependencies=[Depends(authorize)])

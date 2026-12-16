@@ -43,6 +43,7 @@ class Settings(BaseSettings):
 
     # Only SHA-256 digests of high-entropy access tokens belong in this JSON.
     strategy_access: SecretStr = SecretStr("[]")
+    auction_audit_token_sha256: SecretStr = SecretStr("")
     external_push_enabled: bool = False
     webhook_hosts: str = ""
     allow_public_market: bool = True

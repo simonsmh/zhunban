@@ -4,7 +4,8 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import UniqueConstraint, Boolean, Date, DateTime, Float, Integer, LargeBinary, Numeric, String, Text, func
+from sqlalchemy import (Boolean, Column, Date, DateTime, Float, Integer, LargeBinary, Numeric, String, Table, Text,
+                        UniqueConstraint, func)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -53,6 +54,22 @@ class WatchlistCandidateBatch(AccountRow, Base):
     stock_codes_json: Mapped[str] = mapped_column(Text, nullable=False)
     started_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     results_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+
+# Separate from both workspace data and exported public-market datasets. Only
+# the calendar day and the CRON occupancy mask may be projected anonymously.
+AUCTION_COUNTERS = (
+    "no_scope", "no_pending", "calendar_skip", "scan_error",
+    "dispatches", "queued", "cached", "joined", "backoff", "batches",
+    "finished", "skipped", "cancelled", "error",
+    "attempted", "new_quotes", "reused_book", "fresh_ready", "ready", "needs_book", "empty", "failed",
+)
+auction_audit_days = Table(
+    "auction_audit_days", Base.metadata,
+    Column("trade_date", Date, primary_key=True),
+    Column("slots", Integer, nullable=False, default=0),
+    *(Column(name, Integer, nullable=False, default=0) for name in AUCTION_COUNTERS),
+)
 
 
 class AuctionLease(Base):

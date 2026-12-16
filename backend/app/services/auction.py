@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Literal
 from cachetools import TTLCache
 import httpx
 
+from app.db.auction_audit import AuctionAudit
 from app.engine.calculator import calc_limit_up_price
 from app.services.adapters import DEFAULT_HEADERS, LiveOrderbookSnapshot, to_eastmoney_secid
 from app.services.fuyao import AUCTION_END, SHANGHAI, AuctionQuote
@@ -98,6 +99,7 @@ class AuctionFeed:
 
     def __init__(self, market: MarketDataService):
         self.market = market
+        self.audit = AuctionAudit()
         self._backup_after = 0.0
         self._cache: TTLCache[tuple[date, str], Evidence] = TTLCache(maxsize=8192, ttl=8 * 3600)
         self._retry: TTLCache[tuple[date, str], float] = TTLCache(maxsize=8192, ttl=300)
@@ -135,6 +137,9 @@ class AuctionFeed:
         if todo or source != "page":
             logger.info("auction_dispatch source=%s at=%s queued=%d cached=%d joined=%d backoff=%d",
                         source, now.isoformat(timespec="seconds"), len(todo), cached_count, joined, backoff)
+        if source == "scheduled" and now.time() < CONTINUOUS:
+            self.audit.add(day, dispatches=1, batches=int(bool(todo)), queued=len(todo),
+                           cached=cached_count, joined=joined, backoff=backoff)
         if todo:
             job = asyncio.create_task(self._load(day, todo, source))
             for code in todo:
@@ -168,12 +173,23 @@ class AuctionFeed:
             # Count only this batch's cache writes (not joins, retries of a
             # retained price, or completion of manual screening). No private data.
             states = Counter()
-            new_quotes = 0
+            new_quotes = fresh_ready = 0
             if started:
                 for code in codes:
                     evidence = self._cache.get((day, code))
                     states[evidence.state if evidence else "failed"] += 1
-                    new_quotes += int(code not in had_price and evidence is not None and evidence.quote is not None)
+                    if code not in had_price and evidence is not None and evidence.quote is not None:
+                        new_quotes += 1
+                        fresh_ready += int(code not in reused_books and evidence.state == "ready")
+            if source == "scheduled":
+                if outcome == "finished":
+                    # The guard above checks the actual start, not enqueue/end time.
+                    self.audit.add(day, finished=1, attempted=sum(states.values()), new_quotes=new_quotes,
+                                   reused_book=len(reused_books), fresh_ready=fresh_ready, ready=states["ready"],
+                                   needs_book=states["needs_book"], empty=states["missing"] + states["not_ready"],
+                                   failed=states["failed"])
+                else:
+                    self.audit.add(day, **{outcome: 1})
             logger.log(logging.WARNING if outcome == "error" else logging.INFO,
                        "auction_result source=%s started=%s ended=%s outcome=%s attempted=%d new_quotes=%d "
                        "reused_book=%d ready=%d needs_book=%d empty=%d failed=%d",
@@ -270,3 +286,4 @@ class AuctionFeed:
             job.cancel()
         await asyncio.gather(*jobs, return_exceptions=True)
         self._tasks.clear()
+        await self.audit.stop()
