@@ -28,6 +28,7 @@ from app.engine.position_tracking import EXIT_START
 from app.services.adapters import TencentMinuteSession, fetch_eastmoney_closing_limit_ups
 from app.services.etf_board import etf_board
 from app.services.fuyao import FuyaoMarketData, SHANGHAI
+from app.services.data_sources import Provider, closed_session, first_accepted
 from app.services.transport import provider_tls
 from app.services.portfolio_backtest import BacktestMarketUnavailable, fetch_backtest_quotes, recent_backtest_sessions
 
@@ -41,13 +42,20 @@ _recent_tapes: TTLCache[tuple[date, str], dict[date, TencentMinuteSession]] = TT
 async def closing_pool(
     client: httpx.AsyncClient, day: date, now: datetime, *, include_market_cap: bool = False,
 ) -> tuple[PoolSource, list[dict[str, Any]]] | None:
-    rows = await _fuyao.closing_limit_up_pool(client, day, now)
-    if rows is not None:
+    async def east():
+        # Historic empty pages can mean an expired provider window.
+        return (await _eastmoney_pool(client, day)) or None
+
+    result = await first_accepted((Provider.FUYAO, lambda: _fuyao.closing_limit_up_pool(client, day, now)),
+                                  (Provider.EASTMONEY, east), accept=lambda rows: rows is not None)
+    if not result:
+        return None
+    provider, rows = result
+    if provider == Provider.FUYAO:
         if include_market_cap and rows:
             rows = await _supplement_caps(client, day, "fuyao", rows)
         return "fuyao", rows
-    rows = await _eastmoney_pool(client, day)
-    return ("eastmoney", rows) if rows else None
+    return "eastmoney", rows
 
 
 @lru_cache(maxsize=64)
@@ -141,9 +149,7 @@ async def break_pool(client: httpx.AsyncClient, day: date, now: datetime, *, rep
     """Collect securities that touched a limit but closed below it. Keep the raw close for tape checks."""
     key = f"limit.break.v1.{day}"
     stored = await read_dataset(key)
-    can_fetch = get_settings().enable_live_upstream and (
-        day < now.date() or (day == now.date() and now.time() >= time(15, 10))
-    )
+    can_fetch = get_settings().enable_live_upstream and closed_session(day, now)
     if stored and stored.get("date") == day.isoformat():
         if repair_caps and can_fetch and any(_needs_cap(row) for row in stored["rows"]):
             rows = await _supplement_caps(client, day, "fuyao", stored["rows"], broken=True)

@@ -19,6 +19,7 @@ from app.db.scheduled import recipients
 from app.db.session import scoped_session
 from app.db.models import NewsDispatch, NewsEvent, NewsIdentity, Position, WatchlistPlan
 from app.services import feed_health
+from app.services.data_sources import recent_event
 from app.services.transport import provider_tls
 from app.services.feed_health import EAST, JIN10, SINA
 from app.services.fuyao import SHANGHAI
@@ -167,7 +168,8 @@ def serialize_news(e: NewsEvent) -> dict:
 async def _ingest(db: AsyncSession, raw: dict, now: datetime) -> tuple[NewsEvent, bool, bool] | None:
     source, external = raw["source_name"], raw["external_id"]
     stamp = raw["published_at"]
-    if (not external or len(external) > 160 or stamp > now + timedelta(seconds=30)
+    if (not external or len(external) > 160 or not recent_event(
+            stamp.replace(tzinfo=SHANGHAI), now.replace(tzinfo=SHANGHAI), future=timedelta(seconds=30))
             or not raw["origin_url"].startswith("https://") or not urlparse(raw["origin_url"]).netloc):
         return None
     headline = _plain(raw["title"])

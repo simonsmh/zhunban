@@ -7,12 +7,12 @@ import pytest
 
 from app.engine.rules import RuleEngine
 from app.services.market_data import (
-    BREADTH_CACHE_KEY,
     MARKET_TIMEZONE,
     POOLS_CACHE_KEY,
     MarketDataService,
     poll_mode_for,
 )
+from app.services.market_breadth import CACHE_KEY as BREADTH_CACHE_KEY
 
 
 def _pools_payload() -> dict:
@@ -133,7 +133,7 @@ async def test_after_close_memory_pools_written_back_to_redis() -> None:
     ):
         snap = await svc.refresh_market_snapshot()
     assert snap.broken_rate == 13.7
-    assert snap.emotion_temp is not None
+    assert snap.emotion_temp is None  # Undated width never becomes a closing observation.
     assert (POOLS_CACHE_KEY, 3600) in shared.set_calls
 
 
@@ -170,8 +170,7 @@ def _indices_payload_no_breadth() -> dict:
 
 
 @pytest.mark.asyncio
-async def test_after_close_live_breadth_written_to_redis() -> None:
-    """取到涨跌家数就写 Redis：收盘后 TTL 12 小时，键按交易日分."""
+async def test_after_close_index_counts_do_not_become_a_live_breadth_cache() -> None:
     svc = MarketDataService(RuleEngine())
     svc._pools_cache = _pools_payload()
     svc._pools_cache_date = date(2026, 11, 30)
@@ -193,20 +192,17 @@ async def test_after_close_live_breadth_written_to_redis() -> None:
         ),
     ):
         snap = await svc.refresh_market_snapshot()
-    assert snap.up_count == 4604
-    assert snap.down_count == 522
-    assert (f"{BREADTH_CACHE_KEY}:2026-11-30", 43200) in shared.set_calls
-    assert shared.store[f"{BREADTH_CACHE_KEY}:2026-11-30"]["up_count"] == 4604
+    assert snap.up_count is snap.down_count is None
+    assert not any(key.startswith(BREADTH_CACHE_KEY) for key, _ in shared.set_calls)
 
 
 @pytest.mark.asyncio
-async def test_breadth_falls_back_to_redis_cache_when_live_missing() -> None:
-    """东财没给宽度、选股宝也取不到时，用当日 Redis 缓存值兜底，情绪温度不归零."""
+async def test_legacy_breadth_cache_never_promoted_with_a_new_timestamp() -> None:
     svc = MarketDataService(RuleEngine())
     svc._pools_cache = _pools_payload()
     svc._pools_cache_date = date(2026, 11, 30)
     shared = _FakeSharedCache(
-        seed={f"{BREADTH_CACHE_KEY}:2026-11-30": {"up_count": 4604, "down_count": 522, "flat_count": 100}}
+        seed={"zhunban:breadth:v1:2026-11-30": {"up_count": 4604, "down_count": 522, "flat_count": 100}}
     )
     svc.shared_chart_cache = shared
     with (
@@ -229,10 +225,7 @@ async def test_breadth_falls_back_to_redis_cache_when_live_missing() -> None:
         ),
     ):
         snap = await svc.refresh_market_snapshot()
-    assert snap.up_count == 4604
-    assert snap.down_count == 522
-    assert snap.flat_count == 100
-    assert snap.emotion_temp is not None
+    assert snap.up_count is snap.down_count is snap.flat_count is snap.emotion_temp is None
 
 
 @pytest.mark.asyncio
@@ -302,7 +295,7 @@ async def test_incomplete_pools_not_cached_after_close() -> None:
 
         snap_good = await svc.refresh_market_snapshot()
     assert snap_good.limit_down_count == 0
-    assert snap_good.emotion_temp is not None
+    assert snap_good.emotion_temp is None  # Independent, dated breadth still required.
     assert svc._pools_cache is not None
     assert (POOLS_CACHE_KEY, 3600) in shared.set_calls
 
@@ -329,7 +322,7 @@ async def test_incomplete_redis_pools_treated_as_miss() -> None:
         snap = await svc.refresh_market_snapshot()
     assert pools_mock.call_count == 1
     assert snap.limit_down_count == 0
-    assert snap.emotion_temp is not None
+    assert snap.emotion_temp is None  # Recovering the pool alone is not enough.
     assert shared.store[POOLS_CACHE_KEY]["limit_down_count"] == 0
 
 

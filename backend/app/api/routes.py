@@ -57,9 +57,11 @@ from app.engine.position_tracking import DEFAULT_EXIT_TRACKING, ExitTrackingPara
 from app.engine.rules import MarketRiskEvaluation, PositionExitTick, RuleEngine, RuleSignal
 from app.services.transport import provider_tls
 from app.services.adapters import LiveOrderbookSnapshot, normalize_stock_code, search_a_share_symbols
-from app.services.market_data import MARKET_TIMEZONE, MarketDataService, evaluate_snapshot_risk, is_current_position_quote, is_recent_book
+from app.services.market_data import (MARKET_TIMEZONE, MarketDataService, entry_status, evaluate_snapshot_risk,
+                                      is_current_position_quote, is_recent_book)
 from app.services.breadth import breadth
 from app.services.etf_board import etf_board
+from app.services.market_breadth import BreadthSample, choose as choose_breadth
 from app.services import feed_health
 from app.services.research import research
 from app.services.news_service import serialize_news, sync_live_news_and_announcements, watched_codes
@@ -119,6 +121,7 @@ def _current_risk_eval() -> MarketRiskEvaluation:
 async def health() -> dict[str, Any]:
     cache = market_service.shared_chart_cache
     status = cache.status if cache else ("fallback" if get_settings().redis_url else "local")
+    now = datetime.now(MARKET_TIMEZONE)
     return {
         "status": "ok",
         "ws_clients": ws_manager.active_count,
@@ -127,7 +130,9 @@ async def health() -> dict[str, Any]:
         "annual_history": research.projection,
         "scenario": market_service.scenario,
         "data_source": market_service.latest_snapshot.data_source,
-        "timestamp": datetime.now(MARKET_TIMEZONE).isoformat(),
+        "data_feeds": {"market_breadth": market_service.breadth.health(now.date()),
+                       "short_entry": entry_status(evaluate_snapshot_risk(rule_engine, market_service.latest_snapshot, now))},
+        "timestamp": now.isoformat(),
     }
 
 
@@ -138,19 +143,35 @@ def _plan_day() -> date:
     return day
 
 
-def public_overview() -> dict[str, Any]:
+def public_overview(now: datetime | None = None) -> dict[str, Any]:
     """Identical public projection for HTTP and WS, never including account attributes."""
     snap = market_service.latest_snapshot
+    now = now or datetime.now(MARKET_TIMEZONE)
+    risk = evaluate_snapshot_risk(rule_engine, snap, now)
     payload = asdict(snap)
-    payload["risk"] = asdict(_current_risk_eval())
+    payload.pop("breadth_input", None)
+    payload["risk"] = asdict(risk)
+    payload["entry_status"] = entry_status(risk)
     point = breadth.point
-    payload["breadth"] = point if point and point["date"] == snap.trade_date else None
-    if payload["breadth"] and point["close"]:
-        # The after-close verified census is for review only, never an intraday trading input.
-        counts = point["markets"]["all"]
-        payload.update(up_count=counts["up"], down_count=counts["down"], flat_count=counts["flat"])
+    census = BreadthSample.census(point)
+    snapshot_day = date.fromisoformat(snap.trade_date) if snap.trade_date else now.date()
+    live = snap.live_breadth(now)
+    _, display = choose_breadth(snapshot_day, now, live or market_service.breadth.latest
+                               or BreadthSample.cached(snap.breadth_input), census)
+    # Only the exact observation used by this snapshot can be called live here.
+    # A newly received value cannot re-date a retained overview or its risk result.
+    diagnostic = display.public(now, snapshot_day) if display else None
+    if diagnostic and not live and diagnostic["status"] == "fresh":
+        diagnostic["status"] = "display_only"
+    payload["breadth_summary"] = (live.public(now, snapshot_day) if live else diagnostic)
+    payload["breadth"] = point if census and census.evidence.day <= snapshot_day else None
+    if snap.scenario == "live_feed" and not live:
+        payload.update(up_count=None, down_count=None, flat_count=None, emotion_temp=None)
+    if census and census.close and census is display and census.evidence.day == snapshot_day and not live:
+        # Preserve the dated review temperature without affecting the engine.
+        payload.update(up_count=census.up, down_count=census.down, flat_count=census.flat)
         payload["emotion_temp"] = calc_emotion_temperature(
-            counts["up"], counts["down"], snap.seal_rate, snap.max_streak, snap.streak_2plus_count,
+            census.up, census.down, snap.seal_rate, snap.max_streak, snap.streak_2plus_count,
             snap.yesterday_lu_avg_pct, snap.limit_down_count, snap.big_loss_count,
         )
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
@@ -208,13 +229,13 @@ async def get_market_overview(response: Response, db: AsyncSession = Depends(get
 
     analytics = await _get_display_analytics(db)
     used_pos_pct = await _get_used_position_pct(db)
-    risk = _current_risk_eval()
-    available_cap = max(0, risk.total_pos_cap - int(used_pos_pct))
+    payload = public_overview()
+    risk = payload["risk"]
+    available_cap = max(0, risk["total_pos_cap"] - int(used_pos_pct))
     effective_single_cap = calc_effective_single_pos_cap(
-        risk.single_pos_cap, available_cap, analytics["cooling_off_active"]
+        risk["single_pos_cap"], available_cap, analytics["cooling_off_active"]
     )
 
-    payload = public_overview()
     payload["private_account"] = True
     payload["plan_date"] = today.isoformat() if today else None
     payload["auction_valid_count"] = valid_plans_count
@@ -446,6 +467,7 @@ async def list_watchlist(tasks: BackgroundTasks, db: AsyncSession = Depends(get_
         "auction_ready": auction_ready,
         "auction_auto": auction_auto,
         "risk": asdict(risk),
+        "entry_status": entry_status(risk),
         "effective_single_cap": effective_single_cap,
         "cooling_off_active": analytics["cooling_off_active"],
         "data_source_label": snap.data_source_label,
@@ -1071,11 +1093,12 @@ async def list_positions(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
 
 @router.post("/api/positions")
 async def open_position(body: PositionCreate, db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
-    risk = _current_risk_eval()
-    snap = market_service.latest_snapshot
     analytics = await _get_analytics_summary(db)
     used_pos_pct = await _get_used_position_pct(db)
     capital = get_settings().default_account_capital
+    snap = market_service.latest_snapshot
+    now = datetime.now(MARKET_TIMEZONE)
+    risk = evaluate_snapshot_risk(rule_engine, snap, now)
 
     order_value = body.buy_price * body.shares
     order_pct = (order_value / capital) * 100.0 if capital > 0 else 100.0
@@ -1085,7 +1108,9 @@ async def open_position(body: PositionCreate, db: AsyncSession = Depends(get_db)
     )
 
     violations: list[str] = []
-    if risk.risk_p0_veto:
+    if entry_status(risk) == "data_missing":
+        violations.append("行情风控数据未通过核验，未获开仓信号")
+    elif risk.risk_p0_veto:
         violations.append("P0 大盘总闸门否决生效期间禁止开仓")
     if order_pct > effective_single_cap:
         violations.append(
@@ -1107,7 +1132,7 @@ async def open_position(body: PositionCreate, db: AsyncSession = Depends(get_db)
     pos = Position(
         stock_code=body.stock_code.strip(),
         stock_name=body.stock_name.strip(),
-        buy_date=datetime.now(MARKET_TIMEZONE).date(),
+        buy_date=now.date(),
         buy_price=to_decimal(body.buy_price),
         shares=body.shares,
         prev_close=pc,
@@ -1115,7 +1140,7 @@ async def open_position(body: PositionCreate, db: AsyncSession = Depends(get_db)
         was_sealed_yesterday=body.was_sealed_yesterday,
         board_position=body.board_position,
         trigger_mode=body.trigger_mode,
-        emotion_temp_at_buy=snap.emotion_temp,
+        emotion_temp_at_buy=(snap.emotion_temp if snap.scenario != "live_feed" or snap.live_breadth(now) else None),
         emotion_cycle_at_buy=risk.cycle_code,
         market_seal_rate_at_buy=snap.seal_rate,
         is_disciplined=len(violations) == 0,

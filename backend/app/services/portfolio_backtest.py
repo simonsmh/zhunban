@@ -20,6 +20,7 @@ from app.services.adapters import (
     TencentMinuteSession, fetch_tencent_recent_sessions, fetch_tencent_recent_trading_days, to_tencent_symbol,
 )
 from app.services.fuyao import FuyaoMarketData, SHANGHAI
+from app.services.data_sources import closed_session
 from app.services.seed_data import is_demo_position
 
 
@@ -60,7 +61,7 @@ async def recent_backtest_sessions(
         raise BacktestMarketUnavailable("近期交易日历或分时行情暂不可用，请稍后重试")
     completed = {
         day for day, tape in index.items()
-        if horizon in tape.points and (day < today or day == today and now >= until)
+        if horizon in tape.points and closed_session(day, now, final_at=until.time())
     }
     # The daily index can lag during the active session. The intraday window confirms this date.
     days = sorted(calendar | completed)

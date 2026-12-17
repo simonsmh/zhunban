@@ -5,7 +5,7 @@ This is a price observation, never a trade. Nothing here marks the day as closed
 from __future__ import annotations
 
 import asyncio
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from hashlib import sha256
 import json
 import math
@@ -13,6 +13,7 @@ import math
 import httpx
 
 from app.services.fund_minutes import dated_quotes
+from app.services.data_sources import Clock, Observation, Provider, Status
 from app.services.fuyao import FuyaoMarketData, SHANGHAI, _items, _number, _shanghai_datetime
 from app.services.research_data import UNIVERSE
 
@@ -22,6 +23,15 @@ OPEN_KEY = "research.openings.v1"
 def in_session(at: datetime) -> bool:
     t = at.astimezone(SHANGHAI).time()
     return time(9, 30) <= t <= time(11, 30) or time(13) <= t < time(15)
+
+
+def _opening_window(stamp: datetime, day: date, now: datetime, source: Provider) -> bool:
+    # Fuyao's capture timestamp is accepted only with the independent Tencent
+    # open AND the cross-source price agreement checked by the caller.
+    evidence = Observation(source, day, stamp, now,
+                           Clock.CAPTURE if source == Provider.FUYAO else Clock.EXCHANGE)
+    return evidence.status(now, day, max_age=timedelta(seconds=120), future=timedelta(seconds=5),
+                           window=in_session, allow_capture=True) == Status.FRESH
 
 
 def _hash(record: dict) -> str:
@@ -49,9 +59,7 @@ def validate(raw: dict, plans: list[dict], records: list[dict], *, symbols: tupl
                 stamp = datetime.fromisoformat(pair[source + "_at"])
                 price = pair[source]
                 if (type(price) not in (int, float) or not math.isfinite(price) or price <= 0
-                        or not stamp.tzinfo or not in_session(stamp)
-                        or stamp.astimezone(SHANGHAI).date() != date.fromisoformat(session)
-                        or not -5 <= (clock - stamp).total_seconds() <= 120):
+                        or not _opening_window(stamp, date.fromisoformat(session), clock, Provider(source))):
                     raise ValueError(f"{symbol} 开盘报价无效或时间不符")
             if abs(pair["fuyao"] - pair["tencent"]) > 0.00051:
                 raise ValueError(f"{symbol} 两个来源的开盘价不一致")
@@ -92,8 +100,8 @@ async def collect(plan: dict, api: FuyaoMarketData, *,
             return None
         stamp, opening = observed
         later = qq[symbol]["timestamp"]
-        if any(s.date() != today.date() or not in_session(s)
-               or not -5 <= (now - s).total_seconds() <= 120 for s in (stamp, later)):
+        if not (_opening_window(stamp, today.date(), now, Provider.FUYAO)
+                and _opening_window(later, today.date(), now, Provider.TENCENT)):
             return None
         if abs(qq[symbol]["open"] - opening) > 0.00051:
             return None

@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from app.config import get_settings
 from app.db.datasets import read_dataset, save_dataset
 from app.engine.rules import RuleSignal
-from app.services.fuyao import SHANGHAI
+from app.services.data_sources import SHANGHAI, recent_event
 from app.services.ws_manager import ws_manager
 
 KEY = "news.health.v1"
@@ -46,8 +46,8 @@ def observe(name: str, rows: list[dict], received: datetime) -> None:
     if name not in NAMES:
         return
     previous = _state.get(name, {})
-    stamps = [r["published_at"] for r in rows
-              if r["published_at"] <= received.replace(tzinfo=None) + timedelta(seconds=30)]
+    stamps = [r["published_at"] for r in rows if recent_event(
+        r["published_at"].replace(tzinfo=SHANGHAI), received, future=timedelta(seconds=30))]
     stamp = received.isoformat(timespec="seconds")
     record = {**previous, "first_check": previous.get("first_check", stamp), "checked_at": stamp,
               "ok": bool(stamps), "last_success": previous.get("last_success")}

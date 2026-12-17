@@ -17,6 +17,7 @@ from app.db.datasets import read_dataset, save_dataset
 from app.services.transport import provider_tls
 from app.services.fund_data import closed_sessions, trading_calendar
 from app.services.fuyao import FuyaoMarketData, SHANGHAI, STOCK_SYMBOL, _items, _number, _shanghai_datetime
+from app.services.market_breadth import BreadthSample
 
 KEY = "market.breadth.v1"
 PAGE = 100
@@ -165,6 +166,9 @@ class Breadth:
                 result = {"date": day.isoformat(), "captured_at": finished.isoformat(timespec="seconds"),
                           "close": not active, "checked": checked, "markets": markets,
                           "pages": math.ceil(len(rows) / PAGE), "source": "同花顺扶摇"}
+                observation = BreadthSample.census(result)
+                if observation is None or observation.close != result["close"]:
+                    raise ValueError("涨跌分布未通过发布校验")
                 await save_dataset(KEY, result)
                 self.point = result
                 self._retry = None

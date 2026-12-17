@@ -17,6 +17,8 @@ import httpx
 
 from app.engine.calculator import calc_limit_up_price, to_decimal
 from app.engine.position_tracking import CONTINUOUS_ENTRY_END, EXIT_START, minutes_from_open
+from app.services.data_sources import Status, epoch_timestamp
+from app.services.market_breadth import count as breadth_count
 
 logger = logging.getLogger(__name__)
 
@@ -283,11 +285,12 @@ class OrderbookStateTracker:
 class UpstreamCircuitBreaker:
     """3-strike sliding failure breaker with 60s half-open recovery (Tech Design 4.2)."""
 
-    def __init__(self, fail_threshold: int = 3, open_seconds: float = 60.0) -> None:
+    def __init__(self, fail_threshold: int = 3, open_seconds: float = 60.0, *, feed: str = "orderbook") -> None:
         self.fail_threshold = fail_threshold
         self.open_seconds = open_seconds
         self.fail_count = 0
         self.open_until = 0.0
+        self.feed = feed
 
     def allow_request(self) -> bool:
         return pytime.monotonic() >= self.open_until
@@ -301,7 +304,8 @@ class UpstreamCircuitBreaker:
         if self.fail_count >= self.fail_threshold:
             self.open_until = pytime.monotonic() + self.open_seconds
             logger.warning(
-                "EastMoney push2 circuit breaker OPEN for %.0fs after %d consecutive failures",
+                "EastMoney push2 feed=%s circuit breaker OPEN for %.0fs after %d consecutive failures",
+                self.feed,
                 self.open_seconds,
                 self.fail_count,
             )
@@ -602,32 +606,47 @@ async def fetch_sina_orderbooks_batch(
         return {}
 
 
-async def fetch_eastmoney_indices_and_breadth(
+def _eastmoney_breadth(rows: list[dict]) -> tuple[dict | None, Status]:
+    relevant = [row for row in rows if row.get("f12") in ("000001", "399001")]
+    if len(relevant) != 2 or {r["f12"] for r in relevant} != {"000001", "399001"}:
+        return None, Status.INVALID
+    stamps = [epoch_timestamp(row.get("f124")) for row in relevant]
+    if any(stamp is None for stamp in stamps):
+        return None, Status.UNVERIFIED
+    if max(stamps) - min(stamps) > timedelta(seconds=30) or stamps[0].date() != stamps[1].date():
+        return None, Status.INVALID
+    up, down, flat = [[breadth_count(row.get(key)) for row in relevant] for key in ("f104", "f105", "f106")]
+    if None in up or None in down or any(not (u + d + (f or 0)) for u, d, f in zip(up, down, flat)):
+        return None, Status.INVALID
+    return {"up_count": sum(up), "down_count": sum(down), "flat_count": sum(flat) if None not in flat else None,
+            "observed_at": min(stamps).isoformat(timespec="seconds"),
+            "newest_at": max(stamps).isoformat(timespec="seconds")}, Status.FRESH
+
+
+async def _eastmoney_index_frame(
     client: httpx.AsyncClient,
-) -> Optional[dict[str, Any]]:
+) -> tuple[dict | None, Status]:
     """Primary EastMoney index + SH/SZ turnover + up/down/flat breadth adapter."""
     url = "https://push2.eastmoney.com/api/qt/ulist.np/get"
     params = {
         "fltt": "2",
         "invt": "2",
-        "fields": "f2,f3,f4,f6,f12,f14,f104,f105,f106",
+        "fields": "f2,f3,f4,f6,f12,f14,f104,f105,f106,f124",
         "secids": "1.000001,0.399001,0.399006",
     }
     try:
         resp = await client.get(url, params=params, headers=DEFAULT_HEADERS, timeout=2.0)
+        if resp.status_code == 429:
+            return None, Status.THROTTLED
         if resp.status_code != 200:
-            return None
+            return None, Status.UPSTREAM_HTTP
         diff = resp.json().get("data", {}).get("diff", [])
-        if not diff:
-            return None
+        if not isinstance(diff, list) or not diff or not all(isinstance(v, dict) for v in diff):
+            return None, Status.INVALID
 
         indices = []
         sh_amt = 0.0
         sz_amt = 0.0
-        up_cnt = 0
-        down_cnt = 0
-        flat_cnt = 0
-        has_breadth = False
 
         for item in diff:
             code = str(item.get("f12", ""))
@@ -646,28 +665,33 @@ async def fetch_eastmoney_indices_and_breadth(
             elif code == "399001":
                 sz_amt = amt
 
-            if code in ("000001", "399001"):
-                u = _safe_float(item.get("f104"))
-                dn = _safe_float(item.get("f105"))
-                fl = _safe_float(item.get("f106"))
-                if u is not None and dn is not None:
-                    has_breadth = True
-                    up_cnt += int(u)
-                    down_cnt += int(dn)
-                    flat_cnt += int(fl or 0)
-
         turnover = round((sh_amt + sz_amt) / 1e12, 2) if (sh_amt + sz_amt) > 0 else None
+        breadth, breadth_status = _eastmoney_breadth(diff)
         return {
             "indices": indices,
             "turnover_trillion": turnover,
-            "up_count": up_cnt if has_breadth else None,
-            "down_count": down_cnt if has_breadth else None,
-            "flat_count": flat_cnt if has_breadth else None,
+            "breadth_sample": breadth,
+            "breadth_status": breadth_status.value,
             "source": "eastmoney_live",
-        }
-    except Exception as exc:
-        logger.debug("EastMoney indices fetch failed: %s", exc)
-        return None
+        }, Status.FRESH
+    except httpx.TimeoutException:
+        return None, Status.TIMEOUT
+    except httpx.HTTPError as exc:
+        logger.debug("EastMoney indices fetch failed: %s", type(exc).__name__)
+        return None, Status.UNAVAILABLE
+    except (TypeError, ValueError, AttributeError):
+        return None, Status.INVALID
+
+
+async def fetch_eastmoney_indices_and_breadth(client: httpx.AsyncClient) -> dict | None:
+    return (await _eastmoney_index_frame(client))[0]
+
+
+async def fetch_eastmoney_breadth(client: httpx.AsyncClient) -> tuple[object, Status]:
+    frame, status = await _eastmoney_index_frame(client)
+    if frame is None:
+        return None, status
+    return frame["breadth_sample"], Status(frame["breadth_status"])
 
 
 async def fetch_tencent_indices_and_turnover(
@@ -725,29 +749,36 @@ async def fetch_tencent_indices_and_turnover(
         return None
 
 
-async def fetch_market_breadth_xuangubao(client: httpx.AsyncClient) -> Optional[dict[str, int]]:
-    """Real-time A-share rise/fall count fallback via Xuangubao market indicator line."""
+async def fetch_market_breadth_xuangubao(client: httpx.AsyncClient) -> tuple[object, Status]:
+    """A historical/undated indicator line cannot substitute for current data."""
     url = "https://flash-api.xuangubao.cn/api/market_indicator/line"
     params = {"fields": "rise_count,fall_count,limit_up_count,limit_down_count,limit_up_broken_count"}
     try:
         resp = await client.get(url, params=params, headers={"User-Agent": DEFAULT_HEADERS["User-Agent"]}, timeout=3.0)
+        if resp.status_code == 429:
+            return None, Status.THROTTLED
         if resp.status_code != 200:
-            return None
+            return None, Status.UPSTREAM_HTTP
         arr = resp.json().get("data")
-        if not isinstance(arr, list) or not arr:
-            return None
+        if not isinstance(arr, list) or not arr or not isinstance(arr[-1], dict):
+            return None, Status.INVALID
         latest = arr[-1]
-        rise = _safe_float(latest.get("rise_count"))
-        fall = _safe_float(latest.get("fall_count"))
-        if rise is None or fall is None:
-            return None
+        stamp = epoch_timestamp(latest.get("timestamp"))
+        if stamp is None:
+            return None, Status.UNVERIFIED
+        if latest.get("trade_date") is not None and trading_date_iso(latest["trade_date"]) != stamp.date().isoformat():
+            return None, Status.WRONG_SESSION
         return {
-            "up_count": int(rise),
-            "down_count": int(fall),
-        }
-    except Exception as exc:
-        logger.debug("Xuangubao breadth fetch failed: %s", exc)
-        return None
+            "up_count": latest.get("rise_count"), "down_count": latest.get("fall_count"),
+            "observed_at": stamp.isoformat(timespec="seconds"),
+        }, Status.FRESH
+    except httpx.TimeoutException:
+        return None, Status.TIMEOUT
+    except httpx.HTTPError as exc:
+        logger.debug("Xuangubao breadth fetch failed: %s", type(exc).__name__)
+        return None, Status.UNAVAILABLE
+    except (TypeError, ValueError, AttributeError):
+        return None, Status.INVALID
 
 
 async def fetch_eastmoney_topic_pool(

@@ -7,9 +7,7 @@ from decimal import Decimal
 import logging
 import math
 import re
-from time import monotonic
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from cachetools import TTLCache
 import httpx
@@ -19,9 +17,9 @@ from app.services.adapters import (
     PRIOR_SAMPLE_LIMIT, PriorWinners, _enrich_kline_indicators, summarize_limit_pools,
     tencent_prior_winners, trading_date_iso, usable_winner_quote, winner_codes,
 )
+from app.services.data_sources import ProviderQuota, SHANGHAI
 
 logger = logging.getLogger(__name__)
-SHANGHAI = ZoneInfo("Asia/Shanghai")
 FUYAO_URL = "https://fuyao.aicubes.cn"
 LIMIT_POOLS = "/api/a-share/special-data"
 AUCTION_END = time(9, 25)
@@ -32,6 +30,13 @@ MARKET_INDICES = {
     "399001.SZ": ("399001", "深证成指"),
     "399006.SZ": ("399006", "创业板指"),
 }
+_quota = ProviderQuota(capacity=10)
+
+
+def _background_request(path: str, params: dict[str, Any]) -> bool:
+    return ("/historical" in path or "/performance/" in path
+            or "/constituents/" in path
+            or path == "/api/a-share/prices/snapshot" and "offset" in params)
 
 
 @dataclass(frozen=True)
@@ -137,7 +142,6 @@ class FuyaoMarketData:
         self._sessions: TTLCache[date, list[date]] = TTLCache(maxsize=2, ttl=3600)
         self._closing_pools: TTLCache[date, list[dict[str, Any]]] = TTLCache(maxsize=3, ttl=3600)
         self._industries: TTLCache[str, str] = TTLCache(maxsize=1024, ttl=86400)
-        self._retry_after = 0.0
 
     @property
     def enabled(self) -> bool:
@@ -147,7 +151,7 @@ class FuyaoMarketData:
         self, client: httpx.AsyncClient, path: str, params: dict[str, Any]
     ) -> dict[str, Any]:
         key = get_settings().hithink_finance_api_key.get_secret_value().strip()
-        if not key or monotonic() < self._retry_after:
+        if not key or not _quota.acquire(background=_background_request(path, params)):
             return {}
         try:
             response = await client.get(
@@ -158,17 +162,20 @@ class FuyaoMarketData:
                 timeout=3.0,
             )
             if response.status_code == 429:
-                self._retry_after = monotonic() + 30
+                hint = response.headers.get("Retry-After", "")
+                _quota.throttle(min(3600, int(hint)) if hint.isascii() and hint.isdigit() and len(hint) <= 5 else 0)
                 return {}
             envelope = response.json()
         except (httpx.HTTPError, ValueError) as exc:
             logger.debug("Fuyao %s failed: %s", path, type(exc).__name__)
             return {}
+        finally:
+            _quota.release()
         if isinstance(envelope, dict):
             code = envelope.get("code")
             data = envelope.get("data")
             if code == 4001:
-                self._retry_after = monotonic() + 30
+                _quota.throttle()
             if response.status_code == 200 and code == 0 and isinstance(data, dict):
                 return data
             logger.debug(

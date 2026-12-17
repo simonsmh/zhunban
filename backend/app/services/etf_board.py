@@ -20,6 +20,7 @@ from app.services.fund_charts import ChartPack, encode_charts
 from app.services.fund_disclosures import NASDAQ100, SP500, disclosures
 from app.services.research_data import UNIVERSE
 from app.services import fund_minutes
+from app.services.data_sources import Clock, Observation, Provider, Status
 
 logger = logging.getLogger(__name__)
 CATALOG = json.loads((Path(__file__).parents[1] / "data/etfs.json").read_text(encoding="utf-8"))
@@ -358,10 +359,17 @@ class EtfBoard:
                 or (self._last_live and now - self._last_live < timedelta(minutes=8))):
             return
 
-        def fresh(stamp: datetime | None) -> bool:
-            return bool(stamp and stamp.date() == now.date() and _live_slot(stamp)
-                        and -60 <= (stamp - now).total_seconds() <= 60
-                        and -5 <= (datetime.now(SHANGHAI) - stamp).total_seconds() <= 90)
+        def fresh(stamp: datetime | None, provider: Provider = Provider.TENCENT) -> bool:
+            if stamp is None or abs((stamp - now).total_seconds()) > 60:
+                return False
+            received = datetime.now(SHANGHAI)
+            clock = Clock.CAPTURE if provider == Provider.FUYAO else Clock.EXCHANGE
+            # Capture time is acceptable only here, for indicator samples after
+            # the independent Tencent quote/minute tape confirmed this session.
+            evidence = Observation(provider, stamp.date(), stamp, received, clock)
+            return evidence.status(received, now.date(), max_age=timedelta(seconds=90),
+                                   future=timedelta(seconds=5), window=lambda t: bool(_live_slot(t)),
+                                   allow_capture=True) == Status.FRESH
 
         active = [code for code in FUNDS if not retired_since(code, day)]
         quotes = {}
@@ -370,8 +378,8 @@ class EtfBoard:
         prior = await read_dataset(f"{SLOT_PREFIX}{previous}.{slot}") or {}
 
         def capture(code: str, stamp: datetime | None, amount: float | None, price: float | None,
-                    pct: float | None, source: str) -> None:
-            if not fresh(stamp) or not price or price <= 0 or not amount or amount <= 0:
+                    pct: float | None, source: str, provider: Provider) -> None:
+            if not fresh(stamp, provider) or not price or price <= 0 or not amount or amount <= 0:
                 return
             # Fuyao timestamps can indicate request time. Reject an unchanged closing snapshot.
             closed = self.archive.get("quotes", {}).get(code)
@@ -399,7 +407,7 @@ class EtfBoard:
                 return
         for code, row in qq.items():
             capture(code, row["timestamp"], row["amount"], row["price"],
-                    round((row["price"] / row["previous"] - 1) * 100, 4), "腾讯行情")
+                    round((row["price"] / row["previous"] - 1) * 100, 4), "腾讯行情", Provider.TENCENT)
 
         targets = sorted((code for code in active if FUNDS[code]["sampled"]), key=lambda code: code in UNIVERSE)
 
@@ -410,7 +418,7 @@ class EtfBoard:
                 ts = _shanghai_datetime(payload.get("timestamp"))
                 row = next((it for it in _items(payload) if it.get("thscode") == code), {})
                 capture(code, ts, _number(row.get("turnover")), _number(row.get("last_price")),
-                        _number(row.get("price_change_ratio_pct")), "同花顺扶摇")
+                        _number(row.get("price_change_ratio_pct")), "同花顺扶摇", Provider.FUYAO)
 
         await asyncio.gather(collect(), collect())
         if not quotes:

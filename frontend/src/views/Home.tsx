@@ -11,6 +11,7 @@ import { fundChartKey } from "@/lib/fundCharts";
 import { groupHeadlines, sourceCount, sourceLabel } from "@/lib/headlines";
 import { funds as assetNames, symbols } from "@/lib/lab";
 import { useResource, useView } from "@/lib/resource";
+import { entryLabels, entryState } from "@/lib/dataStatus";
 
 const labels = ["上证指数", "深证成指", "创业板指"];
 const assets = symbols.map((code,i) => [code,assetNames[i]] as const);
@@ -32,8 +33,8 @@ export default function Home() {
   const chart = isAnchor ? board?.anchor : detail.data?.thscode === code ? detail.data : undefined;
   const date = market?.trade_date || board?.date;
   const risk = market?.risk;
-  const closed = risk?.cycle_label === "非交易时段";
-  const status = closed ? "休市 · 暂停信号" : risk?.risk_p0_veto ? "防守 · 暂停信号" : !risk ? "等待行情" : risk.cycle_label;
+  const state = risk ? entryState(risk, market?.entry_status) : null;
+  const status = state !== null && state !== "open" ? entryLabels[state] : risk?.cycle_label || "等待行情";
   const messages = feed.data?.items;
   const initial = session?.home?.headlines;
   const headlines = useMemo(() => {

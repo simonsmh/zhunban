@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { auctionLabel } from "@/lib/auction";
+import { entryLabels, entryState } from "@/lib/dataStatus";
 import { reconcileWatchlistRemoval, useResource, refresh, invalidate } from "@/lib/resource";
 import { fmtAlertTime } from "@/lib/format";
 import { useMarket, useSession } from "@/components/MarketProvider";
@@ -155,7 +156,11 @@ export default function WatchlistPage() {
   const sharesInput = useRef<HTMLInputElement>(null);
   const [targetId, setOrderTarget] = useState<number | null>(null);
   const orderTarget = data?.items.find(item => item.id === targetId);
-  const marketBlocked = !!(data?.risk.risk_p0_veto || overview?.risk.risk_p0_veto);
+  const riskState = data && entryState(data.risk, data.entry_status);
+  const overviewState = overview && entryState(overview.risk, overview.entry_status);
+  const blockedState = overviewState && overviewState !== "open" ? overviewState :
+    riskState && riskState !== "open" ? riskState : null;
+  const marketBlocked = blockedState !== null;
   const ready = !!(canRecord && !error && overview?.private_account && data && !marketBlocked && !data.is_snapshot_delayed);
   const eligible = (item: WatchlistItem) => Boolean(ready && item.live && !item.live.stale
     && !item.live.p0_blocked && item.live.status !== "REVERSE_VETO" && item.is_active
@@ -671,7 +676,9 @@ export default function WatchlistPage() {
               {item.risk_announcements.map(a => <a key={a.id} href={a.origin_url} target="_blank" rel="noreferrer" className="warning">{a.title}<ExternalLink /></a>)}
             </article>;
             const st = item.live.status;
-            const isP0Blocked = marketBlocked || item.live.p0_blocked || st === "P0_BLOCKED";
+            const isP0Blocked = blockedState === "p0_veto" || (!blockedState && st === "P0_BLOCKED");
+            const blockedText = blockedState ? entryLabels[blockedState] :
+              st === "DATA_BLOCKED" ? entryLabels.data_missing : st === "CAP_BLOCKED" ? entryLabels.cap_zero : null;
             const isReverseVeto = st === "REVERSE_VETO";
             const isExcluded =
               item.auction_status === "EXCLUDED_ONE_WORD" || item.auction_status === "EXCLUDED_LOW_OPEN";
@@ -719,6 +726,7 @@ export default function WatchlistPage() {
                           <AlertOctagon className="w-3 h-3" /> P0 大盘否决屏蔽
                         </span>
                       )}
+                      {!isP0Blocked && blockedText && <span className="short-note text-amber-800">{blockedText}</span>}
                       {isReverseVeto && (
                         <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-900 text-white short-note font-bold">
                           <ShieldBan className="w-3 h-3" /> 个股反向否决
@@ -786,7 +794,7 @@ export default function WatchlistPage() {
                         className={canTrigger ? "button primary" : "button"}
                       >
                         {canTrigger ? "记录持仓" : !canRecord ? "只读" : item.live.stale ? "暂停信号" :
-                          isAuctionPending ? "待竞价核对" : isP0Blocked ? "P0 已锁定" : isReverseVeto ? "已否决" :
+                          isAuctionPending ? "待竞价核对" : isP0Blocked ? "P0 已锁定" : blockedText ? "暂停信号" : isReverseVeto ? "已否决" :
                           isExcluded ? "竞价未通过" : !item.is_active ? "预案未启用" : "暂停信号"}
                       </button>
 

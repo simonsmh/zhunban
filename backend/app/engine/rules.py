@@ -153,6 +153,10 @@ class RuleEngine:
         now_str: str,
     ) -> Optional[RuleSignal]:
         """P0 状态切换时生成熔断通知或解除通知；持续期间每 30 分钟提醒一次。"""
+        # Retain the last confirmed veto through feed gaps. Missing temperature
+        # doesn't hide a real measured threshold crossing, nor clear an old one.
+        if risk.risk_data_anomaly or (not risk.risk_p0_veto and risk.cycle_code == "UNKNOWN"):
+            return None
         prev = self.last_p0_veto
         self.last_p0_veto = risk.risk_p0_veto
 
@@ -268,9 +272,12 @@ class RuleEngine:
                     p2_detail = f"回落 {tick.max_pullback_after_break_pct:.2f}% 后放量回封，封单 {tick.seal_amount_wan:,.0f}万"
 
         # 检查 P3 准备条件
+        data_blocked = risk.risk_data_anomaly or (not risk.risk_p0_veto and risk.cycle_code == "UNKNOWN")
         p3_matched = (
             tick.is_in_active_watchlist
             and not risk.risk_p0_veto
+            and effective_single_cap > 0
+            and not data_blocked
             and (tick.pct_change >= 8.0 or dist_to_lu_pct <= 2.0)
         )
 
@@ -279,6 +286,10 @@ class RuleEngine:
 
         if reverse_veto is not None:
             status = "REVERSE_VETO"
+        elif data_blocked:
+            status = "DATA_BLOCKED"
+        elif not risk.risk_p0_veto and effective_single_cap <= 0:
+            status = "CAP_BLOCKED"
         elif p2_matched:
             if risk.risk_p0_veto:
                 status = "P0_BLOCKED"

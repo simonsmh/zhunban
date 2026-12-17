@@ -251,6 +251,7 @@ async def test_late_backup_requires_a_dated_executed_print(market, rows, state):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("status", "state"), [(200, "not_ready"), (429, "failed"), (401, "failed")])
 async def test_provider_unavailable_vs_not_ready_and_batching(market, monkeypatch, status, state):
+    monkeypatch.setattr(fuyao, "_quota", fuyao.ProviderQuota(capacity=10))
     monkeypatch.setattr(fuyao, "get_settings", lambda: Settings(hithink_finance_api_key="fixture"))
     batches = []
     def respond(request):

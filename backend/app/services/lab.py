@@ -15,6 +15,7 @@ from app.engine.lab import PRICE_KEY as KEY, SYMBOLS, project, validate_prices
 from app.engine.risk_model import CUT, PRIOR
 from app.services.transport import provider_tls
 from app.services.ai_shadow import Paper
+from app.services.data_sources import PinnedEdition
 from app.services.fund_data import east_bars
 from app.services.fund_disclosures import disclosures
 from app.services.lab_turnover import Turnover
@@ -78,7 +79,9 @@ class Lab:
         if version == self._version or not report and self._version is not None:
             return
         raw = await read_dataset(DATA_KEY)
-        if not raw or report and raw["hash"] != report["hash"]:
+        if not raw or report and not PinnedEdition(latest, report["hash"]).matches(
+            through=raw["end"], data_hash=raw["hash"],
+        ):
             return  # A close is being verified. Never mix old and new publications.
         prices = await restore_prices()
         if not prices:

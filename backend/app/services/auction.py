@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 from collections import Counter
 from dataclasses import dataclass, replace
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal, DecimalException
 import logging
 import math
@@ -18,6 +18,7 @@ import httpx
 from app.db.auction_audit import AuctionAudit
 from app.engine.calculator import calc_limit_up_price
 from app.services.adapters import DEFAULT_HEADERS, LiveOrderbookSnapshot, to_eastmoney_secid
+from app.services.data_sources import Clock, Observation, Status, book_provider, session_timestamp
 from app.services.fuyao import AUCTION_END, SHANGHAI, AuctionQuote
 from app.services.transport import provider_tls
 
@@ -45,9 +46,15 @@ class Evidence:
 def opening_book(book: LiveOrderbookSnapshot | None, code: str, now: datetime) -> bool:
     if not book or not book.quote_at:
         return False
-    stamp = book.quote_at.astimezone(SHANGHAI) if book.quote_at.tzinfo else book.quote_at.replace(tzinfo=SHANGHAI)
-    return (stamp.date() == now.date() and AUCTION_END <= stamp.time() < CONTINUOUS and stamp <= now
-            and book.stock_code == code and math.isfinite(book.amount_wan) and book.amount_wan > 0
+    stamp = session_timestamp(book.quote_at) if book.quote_at.tzinfo else book.quote_at.replace(tzinfo=SHANGHAI)
+    if stamp is None:
+        return False
+    source = book_provider(getattr(book, "source", None))
+    accepted = Observation(source, stamp.date(), stamp, now, Clock.EXCHANGE).status(
+        now, now.date(), max_age=timedelta(days=1), window=lambda t: AUCTION_END <= t.time() < CONTINUOUS,
+    )
+    return (accepted == Status.FRESH
+            and getattr(book, "stock_code", None) == code and math.isfinite(book.amount_wan) and book.amount_wan > 0
             and all(v is not None and v.is_finite() and v > 0
                     for v in (book.reported_prev_close, book.reported_open_price)))
 

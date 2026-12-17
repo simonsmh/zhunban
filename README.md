@@ -76,7 +76,7 @@ Redis 为可选的共享行情缓存。只给后端设置 `REDIS_URL`。使用 U
 
 在 Vercel 设置 `NEXT_PUBLIC_API_BASE_URL` 为后端的 HTTPS 源地址，`NEXT_PUBLIC_WS_URL` 为同一服务的 WSS 地址加 `/ws`。前端从同源 `/api` 读取数据和下载文件，Next.js 代理到后端。显式设置的 `API_PROXY_TARGET` 优先于 `NEXT_PUBLIC_API_BASE_URL`。跨域实时连接使用同源签发、绑定来源、60 秒内有效的一次性连接凭据，浏览器无需开启第三方 Cookie。修改构建变量后要重新部署前端。
 
-首次启动时，快讯、行情、ETF、长期和短线研究分别就绪，可能需要数分钟。可在站点的 `/api/health` 查看后端状态，分别打开 ETF 和年化研究查看数据日期。健康检查通过仅代表服务可访问。
+首次启动时，快讯、行情、ETF、长期和短线研究分别就绪，可能需要数分钟。可在站点的 `/api/health` 查看后端状态，分别打开 ETF 和年化研究查看数据日期。健康检查通过仅代表服务可访问。见[全平台数据源、实时风控与研究版本](docs/data-sources.md)。
 
 ## 长期组合与 AI 观察
 

@@ -18,6 +18,22 @@ export interface MarketRisk {
   strategy_advice: string;
 }
 
+export type ShortEntryStatus = "closed" | "p0_veto" | "data_missing" | "cap_zero" | "open";
+
+export interface BreadthSummary {
+  provider: "eastmoney" | "xuangubao" | "fuyao";
+  day: string;
+  observed_at: string | null;
+  received_at: string;
+  up_count: number;
+  down_count: number;
+  flat_count: number | null;
+  label: string;
+  scope: "sh_sz" | "provider_a" | "all_a";
+  status: "fresh" | "closed" | "stale" | "unverified" | "wrong_session" | "outside_window" | "display_only";
+  clock: "exchange" | "capture" | "corroborated" | "unverified";
+}
+
 export interface MarketBreadth {
   date: string;
   close: boolean;
@@ -31,6 +47,8 @@ export interface MarketBreadth {
 export interface MarketOverview {
   version: string;
   breadth?: MarketBreadth | null;
+  breadth_summary?: BreadthSummary | null;
+  entry_status?: ShortEntryStatus;
   plan_date?: string | null;
   observed_at: string;
   private_account: boolean;
@@ -209,7 +227,7 @@ export interface WatchlistItem {
     broken_count: number;
     max_pullback_after_break_pct: number;
     stale: boolean;
-    status: "STALE" | "WATCHING" | "P3_PREPARE" | "P2_TRIGGER" | "P0_BLOCKED" | "REVERSE_VETO";
+    status: "STALE" | "WATCHING" | "P3_PREPARE" | "P2_TRIGGER" | "P0_BLOCKED" | "DATA_BLOCKED" | "CAP_BLOCKED" | "REVERSE_VETO";
     reverse_veto_reason: string | null;
     p0_blocked: boolean;
     bids?: OrderbookLevel[];
@@ -224,6 +242,7 @@ export interface WatchlistResponse {
   auction_ready: boolean;
   auction_auto?: boolean;
   risk: MarketRisk;
+  entry_status?: ShortEntryStatus;
   effective_single_cap: number;
   cooling_off_active: boolean;
   data_source_label: string;

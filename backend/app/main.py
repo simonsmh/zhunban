@@ -96,7 +96,9 @@ async def _scheduled_market_tick(*, force: bool = False) -> None:
             await push_service.enqueue(signal)
     await ws_manager.market_update(public_overview)
     if snap.observed_at and snap.trade_date and snap.data_source != "missing" and (mode != "fast" or force):
-        await save_dataset(MARKET_KEY, asdict(snap))
+        payload = asdict(snap)
+        payload.pop("breadth_input", None)  # overview.v2 must still load after a rollback.
+        await save_dataset(MARKET_KEY, payload)
 
 
 async def _scheduled_auction_tick(*, retry: bool = False) -> None:

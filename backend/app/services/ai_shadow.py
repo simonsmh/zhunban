@@ -9,6 +9,7 @@ from app.db.datasets import compare_and_save, read_dataset, read_datasets
 from app.engine import ai_shadow
 from app.engine.forward import opportunity
 from app.engine.lab import PRICE_KEY
+from app.services.data_sources import PinnedEdition
 from app.services.fuyao import SHANGHAI
 from app.services.research import DATA_KEY, research
 
@@ -61,7 +62,8 @@ class Paper:
         raw, prices, old = (snapshot.get(key) for key in keys)
         if report is not research.report:
             return
-        if not raw or raw["hash"] != report["hash"] or not prices:
+        edition = PinnedEdition(report["as_of"], report["hash"])
+        if not raw or not edition.matches(through=raw["end"], data_hash=raw["hash"]) or not prices:
             raise ValueError("等待发布一致的预测输入")
         if self.state and (not old or self.state["records"] != old["records"][:len(self.state["records"])]
                            or self.state["through"] > old["through"]):

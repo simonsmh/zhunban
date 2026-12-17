@@ -9,7 +9,6 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any, Optional
 from weakref import WeakValueDictionary
-from zoneinfo import ZoneInfo
 
 from cachetools import TTLCache
 import httpx
@@ -29,6 +28,7 @@ from app.services.adapters import (
     OrderbookStateTracker,
     UpstreamCircuitBreaker,
     fetch_daily_kline_bars,
+    fetch_eastmoney_breadth,
     fetch_eastmoney_indices_and_breadth,
     fetch_eastmoney_orderbook_single,
     fetch_intraday_minute_bars,
@@ -44,11 +44,13 @@ from app.services.adapters import (
 )
 from app.services.auction import AuctionFeed, opening_book
 from app.services.chart_cache import SharedChartCache
+from app.services.data_sources import Clock, Observation, Provider, SHANGHAI, Status, book_provider, session_timestamp
 from app.services.fuyao import AUCTION_END, MARKET_INDICES, AuctionQuote, FuyaoMarketData
 from app.services.fund_minutes import MINUTES as SESSION_MINUTES
+from app.services.market_breadth import BreadthSample, LiveBreadth, choose as choose_breadth
 
 logger = logging.getLogger(__name__)
-MARKET_TIMEZONE = ZoneInfo("Asia/Shanghai")
+MARKET_TIMEZONE = SHANGHAI
 
 # 交易时段轮询档位（源站限流防护：东财公开接口无明文限额，盘后空转是 502 主因之一）
 # fast: 盘中 09:15-15:05，高频轮询；slow: 收盘后/盘前，每 5 分钟刷新一次收盘定稿；
@@ -70,12 +72,6 @@ def _is_complete_pools_bundle(pools: dict[str, Any] | None) -> bool:
         pools.get(key) is not None
         for key in ("limit_down_count", "broken_rate", "seal_rate", "limit_up_count")
     )
-# 涨跌家数缓存键（按交易日分键，避免跨日串值）：收盘后选股宝宽度接口
-# 时有时无，取到就存，取不到时用当日缓存值兜底，避免情绪温度直接归零。
-# （Portainer 轮询自动部署冒烟测试 2026-11-30；探测 3：Source interval 已开，确认轮询生效）
-BREADTH_CACHE_KEY = "zhunban:breadth:v1"
-
-
 def poll_mode_for(now: datetime) -> str:
     """返回当前时刻的轮询档位：fast | slow | off。`now` 须带 Asia/Shanghai 时区。"""
     if now.weekday() >= 5:
@@ -90,7 +86,10 @@ def is_recent_book(book: LiveOrderbookSnapshot | None, now: datetime) -> bool:
     if not book or not book.quote_at:
         return False
     stamp = book.quote_at.replace(tzinfo=MARKET_TIMEZONE) if book.quote_at.tzinfo is None else book.quote_at
-    return stamp.date() == now.date() and timedelta(0) <= now - stamp <= timedelta(seconds=45)
+    provider = book_provider(getattr(book, "source", None))
+    return Observation(provider, stamp.astimezone(SHANGHAI).date(), stamp, now, Clock.EXCHANGE).status(
+        now, now.date(), max_age=timedelta(seconds=45)
+    ) == Status.FRESH
 
 
 def is_current_position_quote(book: LiveOrderbookSnapshot | None, now: datetime) -> bool:
@@ -131,6 +130,7 @@ class MarketOverviewSnapshot:
     turnover_trillion: Optional[float] = None
     # 3. 情绪仪表盘
     emotion_temp: Optional[float] = None
+    breadth_input: dict[str, Any] | None = None
     # 4. 市场宽度区
     up_count: Optional[int] = None
     down_count: Optional[int] = None
@@ -166,6 +166,11 @@ class MarketOverviewSnapshot:
         # Normalize on load as well, before comparing them with dated exchange archives.
         self.trade_date = trading_date_iso(self.trade_date)
 
+    def live_breadth(self, now: datetime) -> BreadthSample | None:
+        sample = BreadthSample.cached(self.breadth_input)
+        return sample if (sample and not self.is_snapshot_delayed and self.trade_date == now.date().isoformat()
+                          and sample.live_status(now, now.date()) == Status.FRESH) else None
+
 
 def _current_winner_sample(sample: dict[str, Any] | None, now: datetime) -> bool:
     if not isinstance(sample, dict):
@@ -185,9 +190,9 @@ def evaluate_snapshot_risk(
 ) -> MarketRiskEvaluation:
     if snapshot.scenario == "live_feed":
         inactive = poll_mode_for(now) != "fast" or not (AUCTION_END <= now.time() < time(15))
+        observed = session_timestamp(snapshot.observed_at)
         expired = (snapshot.is_snapshot_delayed or snapshot.trade_date != now.date().isoformat()
-                   or not snapshot.observed_at
-                   or not timedelta(0) <= now - datetime.fromisoformat(snapshot.observed_at) <= timedelta(seconds=90))
+                   or observed is None or not timedelta(0) <= now - observed <= timedelta(seconds=90))
         if inactive or expired:
             risk = rule_engine.evaluate_market_p0(None, None, None, None)
             risk.cycle_label = "非交易时段" if inactive else "等待当日行情"
@@ -201,8 +206,20 @@ def evaluate_snapshot_risk(
             return risk
     return rule_engine.evaluate_market_p0(
         snapshot.broken_rate, snapshot.limit_down_count,
-        snapshot.yesterday_lu_big_loss_ratio, snapshot.emotion_temp,
+        snapshot.yesterday_lu_big_loss_ratio,
+        snapshot.emotion_temp if snapshot.scenario != "live_feed" or snapshot.live_breadth(now) else None,
     )
+
+
+def entry_status(risk: MarketRiskEvaluation) -> str:
+    """A safety lock due to incomplete data is not a measured P0 market veto."""
+    if risk.cycle_label == "非交易时段":
+        return "closed"
+    if risk.risk_p0_veto and not risk.risk_data_anomaly:
+        return "p0_veto"
+    if risk.risk_data_anomaly or risk.cycle_code == "UNKNOWN":
+        return "data_missing"
+    return "cap_zero" if min(risk.single_pos_cap, risk.total_pos_cap) <= 0 else "open"
 
 
 def _can_cache_pools(pools: dict[str, Any] | None, now: datetime) -> bool:
@@ -273,6 +290,8 @@ class MarketDataService:
         self.rule_engine = rule_engine
         self.scenario = "live_feed"
         self.em_breaker = UpstreamCircuitBreaker(fail_threshold=3, open_seconds=60.0)
+        self._index_breaker = UpstreamCircuitBreaker(fail_threshold=3, open_seconds=60.0, feed="index")
+        self.breadth = LiveBreadth()
         self.orderbook_tracker = OrderbookStateTracker()
         self._fuyao = FuyaoMarketData()
         self.auctions = AuctionFeed(self)
@@ -364,20 +383,23 @@ class MarketDataService:
         self._pool_by_code = {}
 
     async def _fetch_indices_and_breadth(
-        self, client: httpx.AsyncClient, shared: SharedChartCache | None
-    ) -> tuple[dict[str, Any] | None, dict[str, int] | None]:
+        self, client: httpx.AsyncClient, shared: SharedChartCache | None, now: datetime,
+    ) -> dict[str, Any] | None:
         cache_key = f"{INDICES_CACHE_KEY}:fuyao" if self._fuyao.enabled else INDICES_CACHE_KEY
         idx_payload: Optional[dict[str, Any]] = None
         if shared is not None:
             idx_payload = await shared.get_json(cache_key)
+        east_frame = None
+        east_attempted = False
         if idx_payload is None:
             idx_payload = await self._fuyao.index_snapshot(client)
-            if idx_payload is None and self.em_breaker.allow_request():
-                idx_payload = await fetch_eastmoney_indices_and_breadth(client)
+            if idx_payload is None and self._index_breaker.allow_request():
+                east_attempted = True
+                idx_payload = east_frame = await fetch_eastmoney_indices_and_breadth(client)
                 if idx_payload:
-                    self.em_breaker.record_success()
+                    self._index_breaker.record_success()
                 else:
-                    self.em_breaker.record_failure()
+                    self._index_breaker.record_failure()
 
             if idx_payload is None:
                 idx_payload = await fetch_tencent_indices_and_turnover(client)
@@ -385,16 +407,20 @@ class MarketDataService:
             if idx_payload is not None and shared is not None:
                 await shared.set_json(cache_key, idx_payload, 5)
 
-        breadth = None
-        if idx_payload is None or idx_payload.get("up_count") is None or idx_payload.get("down_count") is None:
-            breadth = await fetch_market_breadth_xuangubao(client)
-            if breadth is None and (idx_payload or {}).get("source") == "fuyao_index" and self.em_breaker.allow_request():
-                breadth = await fetch_eastmoney_indices_and_breadth(client)
-                if breadth:
-                    self.em_breaker.record_success()
-                else:
-                    self.em_breaker.record_failure()
-        return idx_payload, breadth
+        async def east():
+            # Index and breadth may share a response, not validation/health state.
+            frame = east_frame if east_attempted else idx_payload
+            if frame and "breadth_status" in frame and frame.get("source") == "eastmoney_live":
+                return frame.get("breadth_sample"), Status(frame["breadth_status"])
+            if east_attempted:
+                return None, Status.UNAVAILABLE
+            return await fetch_eastmoney_breadth(client)
+
+        await self.breadth.refresh(now, shared, {
+            Provider.EASTMONEY: east,
+            Provider.XUANGUBAO: lambda: fetch_market_breadth_xuangubao(client),
+        }, received_clock=lambda: datetime.now(MARKET_TIMEZONE))
+        return idx_payload
 
     async def _fetch_preferred_pools(
         self, client: httpx.AsyncClient, now: datetime, sessions: tuple[date, ...],
@@ -451,8 +477,8 @@ class MarketDataService:
             pools_key = f"{POOLS_CACHE_KEY}:fuyao" if self._fuyao.enabled else POOLS_CACHE_KEY
             async with httpx.AsyncClient(verify=provider_tls(), follow_redirects=True) as client:
                 # A remote pool lookup must not serialize the index and minute requests behind it.
-                (idx_payload, breadth_fallback), (pools, pools_from_redis), chart = await asyncio.gather(
-                    self._fetch_indices_and_breadth(client, shared),
+                idx_payload, (pools, pools_from_redis), chart = await asyncio.gather(
+                    self._fetch_indices_and_breadth(client, shared, now_dt),
                     self._snapshot_pools(client, now_dt, shared, pools_key, sessions),
                     fetch_intraday_minute_bars(client, "000001", is_index=True),
                 )
@@ -529,37 +555,10 @@ class MarketDataService:
                     IndexQuote("399006", "创业板指", None, None, None, "MISSING"),
                 ]
 
-            up_count = (idx_payload or {}).get("up_count")
-            down_count = (idx_payload or {}).get("down_count")
-            flat_count = (idx_payload or {}).get("flat_count")
-            if (up_count is None or down_count is None) and isinstance(breadth_fallback, dict):
-                up_count = breadth_fallback.get("up_count")
-                down_count = breadth_fallback.get("down_count")
-                flat_count = breadth_fallback.get("flat_count")
-            if not is_today:
-                up_count = down_count = flat_count = None
-
-            # 宽度兜底：取到了就写 Redis（盘中 5 分钟 TTL，收盘后 12 小时——
-            # 收盘值是当日定稿，整晚复用都有效）；取不到且当日有缓存就用缓存值。
-            breadth_key = f"{BREADTH_CACHE_KEY}:{trade_date_str}"
-            if up_count is not None and down_count is not None:
-                if shared is not None:
-                    breadth_ttl = 43200 if now_dt.time() >= MARKET_CLOSE else 300
-                    await shared.set_json(
-                        breadth_key,
-                        {"up_count": up_count, "down_count": down_count, "flat_count": flat_count},
-                        breadth_ttl,
-                    )
-            elif shared is not None:
-                cached_breadth = await shared.get_json(breadth_key)
-                if isinstance(cached_breadth, dict):
-                    if up_count is None:
-                        up_count = cached_breadth.get("up_count")
-                    if down_count is None:
-                        down_count = cached_breadth.get("down_count")
-                    if flat_count is None:
-                        flat_count = cached_breadth.get("flat_count")
-                    logger.debug("Breadth fallback to Redis cache for %s", trade_date_str)
+            live_breadth, _ = choose_breadth(date.fromisoformat(trade_date_str), datetime.now(MARKET_TIMEZONE),
+                                             self.breadth.latest, None)
+            up_count, down_count, flat_count = (live_breadth.up, live_breadth.down, live_breadth.flat
+                                                ) if live_breadth else (None, None, None)
 
             seal_rate = (pools or {}).get("seal_rate")
             broken_rate = (pools or {}).get("broken_rate")
@@ -622,6 +621,7 @@ class MarketDataService:
                 indices=indices,
                 turnover_trillion=(idx_payload or {}).get("turnover_trillion"),
                 emotion_temp=emotion_temp,
+                breadth_input=live_breadth.stored() if live_breadth else None,
                 up_count=up_count,
                 down_count=down_count,
                 flat_count=flat_count,

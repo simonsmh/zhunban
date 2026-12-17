@@ -13,6 +13,7 @@ import { direction, localTime, number, percent } from "@/lib/investing";
 import { useView } from "@/lib/resource";
 import type { KlineResponse, MarketBreadth, MarketOverview } from "@/lib/types";
 import { fmtCurrency } from "@/lib/format";
+import { entryLabels, entryState } from "@/lib/dataStatus";
 
 export default function MarketPage() {
   return <Suspense fallback={<Message text="同步指数…" />}><Market /></Suspense>;
@@ -47,7 +48,7 @@ function Breadth({ point }: { point: MarketBreadth }) {
   return <section className="panel list-panel census" id="market-breadth" aria-label="涨跌分布">
     <div className="row-between wrap">
       <h2>涨跌分布</h2>
-      <span className="footnote">{point.date} {point.close ? "收盘" : localTime(point.captured_at)} · {number(group.total,0)} 只</span>
+      <span className="footnote">{point.date} {point.close ? "收盘" : localTime(point.captured_at)} · {number(group.total,0)} 只 · 仅供复盘</span>
       <Segments value={key} set={m => { select(m); focus(null); }} items={options} label="分布市场" />
     </div>
     <div className="tools">
@@ -111,8 +112,9 @@ function snapshotFor(market: MarketOverview | null): KlineResponse | undefined {
 
 function RiskPanel({ market, closed }: { market: MarketOverview; closed: boolean }) {
   const { risk, account, auction_total_count: plans, auction_valid_count: valid } = market;
-  const locked = risk.risk_p0_veto;
-  const RiskIcon = closed ? ShieldMinus : locked ? ShieldAlert : ShieldCheck;
+  const state = entryState(risk, market.entry_status);
+  const locked = state !== "closed" && state !== "open";
+  const RiskIcon = state === "open" ? ShieldCheck : state === "p0_veto" ? ShieldAlert : ShieldMinus;
   const reasons = locked ? risk.veto_reasons : [];
   const advice = risk.strategy_advice;
   const separateAdvice = advice && !reasons.includes(advice);
@@ -120,7 +122,7 @@ function RiskPanel({ market, closed }: { market: MarketOverview; closed: boolean
     <div className="row-between wrap">
       <h2><RiskIcon aria-hidden />短线风控</h2>
       <span role="status" className="market-status" data-locked={locked && !closed}>
-        {closed ? "休市 · 暂停信号" : locked ? "P0 已锁定" : "P0 放行"}
+        {entryLabels[state]}
       </span>
     </div>
     {!closed && locked && reasons.length > 0 && <details className="market-warning">
@@ -133,7 +135,7 @@ function RiskPanel({ market, closed }: { market: MarketOverview; closed: boolean
       <dl className="facts">
         <div><dt>总仓位上限</dt><dd>{risk.total_pos_cap}%</dd></div>
         <div><dt>{account ? "有效单票上限" : "市场单票上限"}</dt>
-          <dd>{account?.effective_single_cap ?? risk.single_pos_cap}%</dd></div>
+          <dd>{Math.min(account?.effective_single_cap ?? risk.single_pos_cap, risk.single_pos_cap)}%</dd></div>
       </dl>
     </div>
     {closed && <p className="market-review">非交易时段，情绪温度仅供复盘。</p>}
@@ -181,6 +183,24 @@ function MarketNumbers({ market }: { market: MarketOverview }) {
         <p>{market.big_loss_definition}</p>
       </details>}
     </div>
+  </section>;
+}
+
+function BreadthCounts({ market }: { market: MarketOverview }) {
+  const summary = market.breadth_summary;
+  if (!summary) return !market.breadth && <section className="panel">
+    <div className="row-between wrap"><h2>涨跌家数</h2><span>暂无已核验数据</span></div>
+  </section>;
+  const scope = { sh_sz: "沪深", all_a: "沪深北", provider_a: "A 股（来源口径）" }[summary.scope];
+  const stamp = summary.observed_at || summary.received_at;
+  const label = summary.status === "fresh" ? "有效实盘" : summary.status === "closed" ? "收盘复盘" : "仅供参考，不用于开仓";
+  return <section className="panel list-panel" aria-label="涨跌家数">
+    <div className="row-between wrap">
+      <h2>涨跌家数</h2>
+      <span>上涨 {number(summary.up_count,0)} · 下跌 {number(summary.down_count,0)} · 平盘 {number(summary.flat_count,0)}</span>
+    </div>
+    <p className="footnote">{summary.label} · {scope} · {summary.day}{" "}
+      {summary.status !== "closed" && localTime(stamp, true)} · {label}</p>
   </section>;
 }
 
@@ -233,10 +253,8 @@ function Market() {
       <RiskPanel market={market} closed={closed} />
     </div>
     <MarketNumbers market={market} />
-    {market.breadth ? <Breadth point={market.breadth} /> :
-      <section className="panel"><div className="row-between wrap"><h2>涨跌家数</h2>
-        <span>上涨 {number(market.up_count,0)} · 下跌 {number(market.down_count,0)}</span></div>
-        <p className="footnote">全市场分布暂未核实，缺少的行情留空。</p></section>}
+    <BreadthCounts market={market} />
+    {market.breadth && <Breadth point={market.breadth} />}
     <section className="panel list-panel">
       <div className="row-between wrap"><h2>连板梯队</h2><span className="muted">{market.top_sector_source}
         {market.top_sector && " · 领先板块 " + market.top_sector + " · " + number(market.top_sector_count,0) + " 家涨停"}</span></div>

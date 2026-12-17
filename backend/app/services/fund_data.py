@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 
 from app.services.adapters import DEFAULT_HEADERS, to_tencent_symbol
+from app.services.data_sources import Basis, Provider, closed_session, first_accepted
 from app.services.fuyao import FuyaoMarketData, SHANGHAI, _items, _shanghai_datetime
 
 
@@ -36,8 +37,9 @@ def _bar(day: str, opening: Any, close: Any, amount: Any) -> Bar | None:
 async def east_bars(client: httpx.AsyncClient, symbol: str, start: date, end: date, *, adjusted: bool) -> list[Bar]:
     """Request the entire series in one basis. Never splice raw and adjusted prices."""
     ticker, exchange = symbol.split(".")
+    basis = Basis.ADJUSTED if adjusted else Basis.RAW
     params = {
-        "secid": f"{1 if exchange == 'SH' else 0}.{ticker}", "klt": 101, "fqt": int(adjusted),
+        "secid": f"{1 if exchange == 'SH' else 0}.{ticker}", "klt": 101, "fqt": int(basis == Basis.ADJUSTED),
         "fields1": "f1,f2,f3,f4,f5,f6", "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61",
         "beg": start.strftime("%Y%m%d"), "end": end.strftime("%Y%m%d"), "lmt": 5000,
     }
@@ -100,10 +102,18 @@ async def fund_bars(client: httpx.AsyncClient, api: FuyaoMarketData, symbol: str
                 if bar:
                     rows.append(bar)
     rows.sort(key=lambda row: row.day)
-    if len(rows) >= 2 and rows[-1].day == end.isoformat() and all(a.day < b.day for a, b in zip(rows, rows[1:])):
-        return "同花顺扶摇", rows
-    fallback = await east_bars(client, symbol, start, end, adjusted=True)
-    return ("东方财富", fallback) if fallback else ("同花顺扶摇", rows)
+    # Fuyao fund charts are provider-adjusted, not raw execution prices. Keep
+    # the whole display series per provider, including its own older history.
+    async def primary() -> list[Bar]:
+        return rows if (len(rows) >= 2 and rows[-1].day == end.isoformat()
+                        and all(a.day < b.day for a, b in zip(rows, rows[1:]))) else []
+
+    found = await first_accepted((Provider.FUYAO, primary),
+                                 (Provider.EASTMONEY, lambda: east_bars(client, symbol, start, end, adjusted=True)),
+                                 accept=bool)
+    if found and found[0] == Provider.EASTMONEY:
+        return "东方财富", found[1]
+    return "同花顺扶摇", rows
 
 
 async def trading_calendar(client: httpx.AsyncClient, api: FuyaoMarketData, now: datetime) -> tuple[str, list[date]]:
@@ -117,4 +127,4 @@ async def trading_calendar(client: httpx.AsyncClient, api: FuyaoMarketData, now:
 
 
 def closed_sessions(days: list[date], now: datetime) -> list[date]:
-    return [day for day in days if day < now.date() or (day == now.date() and now.time() >= time(15, 10))]
+    return [day for day in days if closed_session(day, now)]
