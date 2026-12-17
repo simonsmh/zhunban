@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import date
+from datetime import date, datetime
 from hashlib import sha256
 import logging
 
@@ -15,7 +15,8 @@ from app.engine.lab import PRICE_KEY as KEY, SYMBOLS, project, validate_prices
 from app.engine.risk_model import CUT, PRIOR
 from app.services.transport import provider_tls
 from app.services.ai_shadow import Paper
-from app.services.data_sources import PinnedEdition
+from app.services.data_sources import PinnedEdition, SHANGHAI
+from app.services.product_shadow import shadow
 from app.services.fund_data import east_bars
 from app.services.fund_disclosures import disclosures
 from app.services.lab_turnover import Turnover
@@ -101,11 +102,14 @@ class Lab:
         self._study = await asyncio.to_thread(encode, data)
         self._version = version
         self._publish("新收盘尚未完成跨市场核验，暂用上次结果" if latest > data["through"] else None)
+        if shadow.enabled:
+            shadow.observe(shadow.queue_portfolio, raw, data, datetime.now(SHANGHAI))
 
     async def run(self) -> None:
         try:
             await self._run()
         finally:
+            await shadow.stop_portfolio()
             if task := self.turnover.task:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)

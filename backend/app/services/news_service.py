@@ -19,10 +19,11 @@ from app.db.scheduled import recipients
 from app.db.session import scoped_session
 from app.db.models import NewsDispatch, NewsEvent, NewsIdentity, Position, WatchlistPlan
 from app.services import feed_health
-from app.services.data_sources import recent_event
+from app.services.data_sources import Provider, recent_event
 from app.services.transport import provider_tls
 from app.services.feed_health import EAST, JIN10, SINA
 from app.services.fuyao import SHANGHAI
+from app.services.product_shadow import shadow
 from app.services.etf_board import etf_board
 from app.services.adapters import (
     fetch_eastmoney_fast_news,
@@ -280,6 +281,8 @@ async def _save_batch(session: AsyncSession, source: str, rows: list[dict], rece
     changed = {}
     pending = {}
     clock = received.replace(tzinfo=None)
+    shadow_posted = None
+    shadow_original_source = (shadow.enabled and source in feed_health.NAMES)
     for payload in sorted(rows, key=lambda x: x["published_at"]):
         if payload["source_name"] != source or payload["external_id"] in seen:
             continue
@@ -287,6 +290,8 @@ async def _save_batch(session: AsyncSession, source: str, rows: list[dict], rece
         result = await _ingest(session, payload, clock)
         if result:
             event, created, promoted = result
+            if shadow_original_source and shadow_posted is None:
+                shadow_posted = payload["published_at"]
             seen.add(payload["external_id"])
             inserted += int(created)
             changed[event.id] = event
@@ -297,6 +302,11 @@ async def _save_batch(session: AsyncSession, source: str, rows: list[dict], rece
         await session.merge(NewsDispatch(news_id=news_id, expires_at=expires))
     await session.commit()
     feed_health.observe(source, rows, received)
+    if shadow_posted is not None:
+        # Explicitly exclude issuer announcements sourced from watched holdings.
+        provider = {EAST: Provider.EASTMONEY, JIN10: Provider.JIN10, SINA: Provider.SINA}.get(source)
+        if provider:
+            shadow.observe(shadow.public_news, provider, shadow_posted, received)
     if changed:
         await asyncio.gather(_notify_changed(changed, received), _drain_news(session))
     return inserted

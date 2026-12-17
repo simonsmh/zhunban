@@ -48,6 +48,7 @@ from app.services.data_sources import Clock, Observation, Provider, SHANGHAI, St
 from app.services.fuyao import AUCTION_END, MARKET_INDICES, AuctionQuote, FuyaoMarketData
 from app.services.fund_minutes import MINUTES as SESSION_MINUTES
 from app.services.market_breadth import BreadthSample, LiveBreadth, choose as choose_breadth
+from app.services.product_shadow import shadow
 
 logger = logging.getLogger(__name__)
 MARKET_TIMEZONE = SHANGHAI
@@ -522,6 +523,7 @@ class MarketDataService:
                 self.latest_snapshot = snap
                 self.last_snapshot_at = datetime.now(MARKET_TIMEZONE)
                 self._pool_by_code = {}
+                self._observe_products(snap, self.last_snapshot_at)
                 return snap
 
             if (pools is None and prior.trade_date == day and prior.pools_source
@@ -649,7 +651,13 @@ class MarketDataService:
                 self.rule_engine, self.latest_snapshot, datetime.now(MARKET_TIMEZONE)
             ))
             self.last_snapshot_at = datetime.now(MARKET_TIMEZONE)
+            self._observe_products(self.latest_snapshot, self.last_snapshot_at)
             return self.latest_snapshot
+
+    def _observe_products(self, snap: MarketOverviewSnapshot, now: datetime) -> None:
+        if shadow.enabled:
+            shadow.observe(shadow.market_breadth, self.breadth.latest, now.date(), now,
+                           current=snap.live_breadth(now) is not None, attempts=self.breadth.health(now.date()))
 
     async def refresh_live_orderbooks(
         self,

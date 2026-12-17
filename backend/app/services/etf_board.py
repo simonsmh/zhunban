@@ -21,6 +21,7 @@ from app.services.fund_disclosures import NASDAQ100, SP500, disclosures
 from app.services.research_data import UNIVERSE
 from app.services import fund_minutes
 from app.services.data_sources import Clock, Observation, Provider, Status
+from app.services.product_shadow import shadow
 
 logger = logging.getLogger(__name__)
 CATALOG = json.loads((Path(__file__).parents[1] / "data/etfs.json").read_text(encoding="utf-8"))
@@ -423,6 +424,15 @@ class EtfBoard:
         await asyncio.gather(collect(), collect())
         if not quotes:
             return
+        if shadow.enabled:
+            # One bounded check for each already-selected source in this slot,
+            # no extra fund query or scope-specific observation.
+            seen = set()
+            checked = datetime.now(SHANGHAI)
+            for row in quotes.values():
+                if row["source"] not in seen:
+                    shadow.observe(shadow.selected_etf, row, now.date(), checked)
+                    seen.add(row["source"])
         board = build_board(quotes, day, previous.isoformat(), slot, self.calendar_source)
         for row in board["items"]:
             code = row["thscode"]

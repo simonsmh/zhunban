@@ -22,6 +22,7 @@ class Provider(StrEnum):
     TENCENT = "tencent"
     SINA = "sina"
     XUANGUBAO = "xuangubao"
+    JIN10 = "jin10"
 
 
 class Clock(StrEnum):
@@ -29,6 +30,7 @@ class Clock(StrEnum):
     CORROBORATED = "corroborated"
     CAPTURE = "capture"
     UNVERIFIED = "unverified"
+    PUBLICATION = "publication"
 
 
 class Status(StrEnum):
