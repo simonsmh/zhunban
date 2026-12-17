@@ -15,7 +15,6 @@ from app.engine.forward import advance_tracker, check_plans, opportunity
 from app.services import opening_check, paired_tracking
 from app.services.fuyao import FuyaoMarketData, SHANGHAI
 from app.services.research_data import DATA_FORMAT, fetch_research_data
-from app.services.product_shadow import shadow
 from app.services.ws_manager import ws_manager
 
 logger = logging.getLogger(__name__)
@@ -128,8 +127,6 @@ class Research:
             except (KeyError, TypeError, ValueError, IndexError):
                 report["paired_warning"] = "跨市场登记或账本未通过核验，保留原始记录，暂停追加"
         encoded = await asyncio.to_thread(_payloads, report)
-        if shadow.enabled:
-            shadow.observe(shadow.annual, raw, report, datetime.now(SHANGHAI))
         updates = {DATA_KEY: raw} if save else {}
         if state is not previous:
             updates[TRACK_KEY] = state

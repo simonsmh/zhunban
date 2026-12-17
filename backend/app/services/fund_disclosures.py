@@ -12,6 +12,8 @@ from app.db.datasets import read_dataset, save_dataset
 from app.engine.rules import RuleSignal
 from app.services.transport import provider_tls
 from app.services.adapters import DEFAULT_HEADERS
+from app.services.data_products import select_etf_valuation
+from app.services.data_sources import Basis
 from app.services.fund_data import closed_sessions, east_bars, tencent_unadjusted
 from app.services.fuyao import FuyaoMarketData, SHANGHAI, _items, _number, _shanghai_datetime
 from app.services.research_data import UNIVERSE
@@ -95,12 +97,11 @@ async def comparison(client: httpx.AsyncClient, api: FuyaoMarketData, symbol: st
         raw = await tencent_unadjusted(client, symbol, start, closed)
         prices = {day: pair[1] for day, pair in raw.items()}
         source = "腾讯"
-    matched = values.keys() & prices.keys()
-    if not matched:
+    match = select_etf_valuation(values, prices, closed, basis=Basis.RAW)
+    if match is None:
         return None
-    day = max(matched)
-    return {"day": day, "close": prices[day], "nav": values[day], "source": source,
-            "gap_pct": round((prices[day] / values[day] - 1) * 100, 4)}
+    return {"day": match.day, "close": match.close, "nav": match.nav, "source": source,
+            "gap_pct": round((match.close / match.nav - 1) * 100, 4)}
 
 
 class Disclosures:

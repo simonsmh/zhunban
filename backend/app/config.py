@@ -59,7 +59,6 @@ class Settings(BaseSettings):
     # Account defaults
     default_account_capital: float = 200000.0
     enable_live_upstream: bool = True
-    data_products_shadow: bool = False  # Compare already-produced public data in memory.
     hithink_finance_api_key: SecretStr = Field(default_factory=_read_fuyao_key)
 
     @property

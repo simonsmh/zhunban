@@ -12,7 +12,7 @@ import sys
 from app.config import get_settings
 from app.db.datasets import read_dataset, save_dataset
 from app.engine.annual import BENCHMARK, research_report
-from app.services.data_sources import PinnedEdition
+from app.services.data_products import Product, matched_raw_edition
 from app.services.research_data import data_digest
 
 logger = logging.getLogger(__name__)
@@ -53,9 +53,9 @@ def _identity(raw: dict) -> str:
 
 def _read(cache: dict, identity: str, raw: dict) -> dict | None:
     report = cache["report"]
-    edition = PinnedEdition(raw["end"], raw["hash"])
     if (cache["identity"] == identity and set(report) == FIELDS
-            and edition.matches(through=report["as_of"], data_hash=report["hash"])
+            and matched_raw_edition(Product.ANNUAL, raw["end"], raw["hash"],
+                                    through=report["as_of"], data_hash=report["hash"])
             and report["fetched_at"] == raw["fetched_at"]
             and _digest(report) == cache["digest"]):
         return report

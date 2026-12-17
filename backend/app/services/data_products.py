@@ -1,14 +1,14 @@
 """Data-product contracts. No HTTP, stores, provider routing, account access or pushes."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 from types import MappingProxyType
 import re
 
-from app.services.data_sources import Basis, Clock, Provider, SHANGHAI, session_timestamp
+from app.services.data_sources import Basis, Clock, PinnedEdition, Provider, SHANGHAI, session_timestamp
 
 
 class Product(StrEnum):
@@ -203,3 +203,27 @@ def resolve(product: Product, proof: Proof | None, requirement: Requirement) -> 
     if requirement.max_age and now - stamp > requirement.max_age:
         return Result.STALE
     return Result.READY
+
+@dataclass(frozen=True, slots=True)
+class DatedValuation:
+    day: str
+    close: float
+    nav: float
+
+
+def select_etf_valuation(navs: Mapping[str, float], closes: Mapping[str, float],
+                         latest_closed: date, *, basis: Basis) -> DatedValuation | None:
+    """Pick one same-session raw close and dated unit NAV, not two latest values."""
+    if basis != POLICIES[Product.ETF_NAV].basis:
+        return None
+    cutoff = latest_closed.isoformat()
+    day = max((session for session in navs.keys() & closes.keys() if session <= cutoff), default=None)
+    return DatedValuation(day, closes[day], navs[day]) if day is not None else None
+
+
+def matched_raw_edition(product: Product, archive_through: str, archive_hash: str, *,
+                        through: str, data_hash: str) -> bool:
+    """Match the full verified archive, not the valid shorter prefix of a different publication."""
+    policy = POLICIES[product]
+    return (Purpose.PINNED in policy.purposes and policy.basis == Basis.RAW
+            and PinnedEdition(archive_through, archive_hash).matches(through=through, data_hash=data_hash))
